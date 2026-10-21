@@ -10,19 +10,39 @@ config LCD_BACKLIGHT_CONTROL_PIN
     int
     default 70
     
-config CAMERA_I2C_DEVICE_NAME
-    string
-    default "i2c2"
 
 config EPD_TPS_I2C_DEVICE_NAME
     string
     default "i2c1"
-    
-menu "SF32LB57-SPI-HDK Configuration"
 
 config BSP_USING_CAMERA1
     bool "Camera 1"
-    select BSP_USING_GC032A
     default n
+    help
+      Camera connector is populated on this board. Enabling it pulls the
+      camera_framework component through
+      customer/peripherals/camera/sf-pkg.yaml.
 
-endmenu    
+if BSP_USING_CAMERA1 && PKG_USING_CAMERA_FRAMEWORK
+    choice SENSOR_MODEL
+        default SENSOR_USING_GC032A
+    endchoice
+
+    choice CAMERA_GC032A_INTERFACE
+        default CAMERA_GC032A_INTERFACE_DVP
+    endchoice
+
+    configdefault CAMERA_I2C_DEVICE_NAME
+        default "i2c2"
+
+    # Camera MCLK is fixed board wiring: PA30 -> GPTIM2_CH1 in bsp_pinmux.c.
+    # Keep the PWM device/channel in sync with that mux.
+    configdefault CAMERA_XCLK_ENABLE
+        default y
+
+    configdefault CAMERA_XCLK_PWM_DEVICE_NAME
+        default "pwmt2"
+
+    configdefault CAMERA_XCLK_PWM_CHANNEL
+        default 1
+endif

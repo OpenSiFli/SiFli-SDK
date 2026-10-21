@@ -24,10 +24,6 @@ config LCD_BACKLIGHT_CONTROL_PIN
     default 11 if BSP_LCDC_USING_DIRECT_EPD
     default 45 if BSP_LCDC_USING_QADSPI
     default 20
-    
-config CAMERA_I2C_DEVICE_NAME
-    string
-    default "i2c1"
 
 config EPD_TPS_I2C_DEVICE_NAME
     string
@@ -45,12 +41,43 @@ config EPD_TPS_PWRUP_PIN
     int
     default 26
 
-
-
+# Board-local facts only: DVP pin routing is board hardware, not a Camera
+# module setting. The Camera 1 menu and all module definitions live in
+# customer/peripherals/camera/Kconfig.
 
 menu "SF32LB57-SPI-HDK Configuration"
 
-choice 
+config BSP_USING_CAMERA1
+    bool "Camera 1"
+    default n
+    help
+      Camera 1 connector is populated on this board. Enabling it pulls the
+      camera_framework component, which owns the camera model/interface menu
+      and the camera hardware settings.
+
+if BSP_USING_CAMERA1 && PKG_USING_CAMERA_FRAMEWORK
+    choice SENSOR_MODEL
+        default SENSOR_USING_OV2640
+    endchoice
+
+    choice CAMERA_OV2640_INTERFACE
+        default CAMERA_OV2640_INTERFACE_DVP
+    endchoice
+
+    configdefault CAMERA_I2C_DEVICE_NAME
+        default "i2c1"
+
+    configdefault CAMERA_XCLK_ENABLE
+        default y
+
+    configdefault CAMERA_XCLK_PWM_DEVICE_NAME
+        default "pwmt2"
+
+    configdefault CAMERA_XCLK_PWM_CHANNEL
+        default 1
+endif
+
+choice
     prompt "TP&CAMERA I2C Pinmap"
     default BOARD_TP_CAMERA_I2C_PINMAP_0
     config BOARD_TP_CAMERA_I2C_PINMAP_0
@@ -59,7 +86,7 @@ choice
         bool "TP&CAMERA I2C on PA51/PA57"
 endchoice
 
-choice 
+choice
     prompt "DVP Pinmap"
     default BOARD_DVP_PINMAP_0
     config BOARD_DVP_PINMAP_0
@@ -67,14 +94,5 @@ choice
     config BOARD_DVP_PINMAP_1
         bool "TDVP_VSYNC on PA26"
 endchoice
-
-config BSP_USING_CAMERA1
-    bool "Camera 1"
-    select BSP_USING_GC032A
-    default n
-
-config USE_PTM_DVP_8WIRE
-     bool "Use PTM simulated DVP 8wire interface"
-     default n
 
 endmenu
