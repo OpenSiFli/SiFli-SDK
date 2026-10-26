@@ -44,6 +44,11 @@ void HAL_MspInit(void)
 #define AVRCP_PREVIOUS_CMD    (0)
 #define AVRCP_NEXT_CMD        (1)
 
+#define A2DP_MTU_SIZE         (672)
+
+#define MIN_BITPOOL           (2)
+#define MAX_BITPOOL           (25)
+
 #define CO_BIT(pos) (1UL<<(pos))
 
 typedef struct
@@ -56,6 +61,8 @@ static rt_mailbox_t g_bt_app_mb;
 
 static struct rt_ringbuffer32 transfor_rb;
 static rt_uint8_t mempool[TRANSFOR_BUFFER_SIZE];
+
+static U8 g_discard_data[1024];
 
 static bt_app_t *bt_app_get_env(void)
 {
@@ -163,6 +170,22 @@ static int bt_app_interface_event_handle(uint16_t type, uint16_t event_id, uint8
         case BT_NOTIFY_COMMON_BT_STACK_READY:
         {
             rt_mb_send(g_bt_app_mb, BT_APP_READY);
+            av_set_stream_mtu(A2DP_MTU_SIZE);
+            bt_av_set_sbc_bitpool(MIN_BITPOOL, MAX_BITPOOL);
+        }
+        break;
+        case BT_NOTIFY_COMMON_ACL_CONNECT_IND:
+        {
+            bt_notify_device_conn_request_t *conn_request = (bt_notify_device_conn_request_t *)data;
+
+            if (conn_request->link_type == BT_LINK_EARPHONE)
+            {
+                bt_interface_acpt_connect_req((unsigned char *)&conn_request->mac, BT_LINK_MASTER, conn_request->link_type);
+            }
+            else
+            {
+                bt_interface_acpt_connect_req((unsigned char *)&conn_request->mac, BT_LINK_SLAVE, conn_request->link_type);
+            }
         }
         break;
         case BT_NOTIFY_COMMON_SCO_CONNECTED:
@@ -185,16 +208,24 @@ static int bt_app_interface_event_handle(uint16_t type, uint16_t event_id, uint8
     }
     else if (type == BT_NOTIFY_A2DP)
     {
+        bts2s_av_inst_data *inst = bt_av_get_inst_data();
+
         switch (event_id)
         {
         case BT_NOTIFY_A2DP_PROFILE_CONNECTED:
         {
             bt_notify_profile_state_info_t *profile_info = (bt_notify_profile_state_info_t *)data;
+
             if (profile_info->res == BTS2_SUCC)
             {
                 if (profile_info->profile_role == AV_AUDIO_SRC)
                 {
                     LOG_I("A2DP source connected");
+
+#if !defined(CFG_AV_SHARING) && defined(AUDIO_USING_MANAGER)
+                    if (bt_av_get_src_connected_number() == 1)
+                        audio_server_select_private_audio_device(AUDIO_TYPE_LOCAL_MUSIC, AUDIO_DEVICE_A2DP_SINK);
+#endif
 
                     bt_cm_device_manager_t *env = bt_cm_get_env();
                     BTS2S_BD_ADDR   bd_addr;
@@ -211,36 +242,39 @@ static int bt_app_interface_event_handle(uint16_t type, uint16_t event_id, uint8
 
                     bt_interface_conn_to_source_ext((unsigned char *)&profile_info->mac, BT_PROFILE_HFP);
 
-                    uint8_t con_idx;
-                    bts2s_av_inst_data *inst = bt_av_get_inst_data();
-                    uint8_t should_trigger = 0;
                     //!If the sink is already playing when the source is connected,
                     //!it needs to be played by trigger source
-                    for (con_idx = 0; con_idx < MAX_CONNS; con_idx++)
+                    if (bt_av_get_sink_streaming_number() > 0)
                     {
-                        if (inst->con[con_idx].st == avconned_streaming && inst->con[con_idx].cfg == AV_AUDIO_SNK)
+                        for (uint8_t con_idx = 0; con_idx < MAX_CONNS; con_idx++)
                         {
-                            should_trigger = 1;
-                            break;
-                        }
-                    }
-
-                    if (should_trigger)
-                    {
-                        for (con_idx = 0; con_idx < MAX_CONNS; con_idx++)
-                        {
-                            if (inst->con[con_idx].st == avconned_open && inst->con[con_idx].cfg == AV_AUDIO_SRC)
+                            if (bd_eq(&inst->con[con_idx].av_rmt_addr, &bd_addr))
                             {
-                                if (bt_av_get_src_streaming_number() == 0)
-                                    need_trigger = 1;
                                 bt_av_start_stream(con_idx);
+                                break;
                             }
                         }
                     }
+
+                    if (bt_av_get_src_streaming_number() == 0)
+                        need_trigger = 1;
+
                 }
                 else if (profile_info->profile_role == AV_AUDIO_SNK)
                 {
+                    BTS2S_BD_ADDR   bd_addr;
+                    bt_addr_convert_to_bts((bd_addr_t *)&profile_info->mac, &bd_addr);
+
                     LOG_I("A2DP sink connected");
+
+                    for (uint8_t con_idx = 0; con_idx < MAX_CONNS; con_idx++)
+                    {
+                        if (bd_eq(&inst->con[con_idx].av_rmt_addr, &bd_addr))
+                        {
+                            bt_av_set_slience_filter_enable(FALSE, con_idx);
+                            break;
+                        }
+                    }
                 }
             }
             else
@@ -255,18 +289,24 @@ static int bt_app_interface_event_handle(uint16_t type, uint16_t event_id, uint8
             if (profile_info->profile_role == AV_AUDIO_SRC)
             {
                 LOG_I("A2DP source disconnected %d", profile_info->res);
+#ifdef CFG_AV_SHARING
                 //!all source disconnect should reset ringbuffer
-                if (bt_av_get_src_streaming_number() == 0)
+                if (bt_av_get_src_connected_number() == 0)
                 {
                     rt_ringbuffer32_reset(&transfor_rb);
                 }
+#endif
+
+#if !defined(CFG_AV_SHARING) && defined(AUDIO_USING_MANAGER)
+                if (bt_av_get_src_connected_number() == 0)
+                    audio_server_select_private_audio_device(AUDIO_TYPE_LOCAL_MUSIC, AUDIO_DEVICE_SPEAKER);
+#endif
             }
             else if (profile_info->profile_role == AV_AUDIO_SNK)
             {
                 LOG_I("A2DP sink disconnected %d", profile_info->res);
-
+#ifdef CFG_AV_SHARING
                 uint8_t con_idx;
-                bts2s_av_inst_data *inst = bt_av_get_inst_data();
 
                 //!If the source is already playing when the sink is disconnected,
                 //!it needs to be paused by trigger source
@@ -277,42 +317,40 @@ static int bt_app_interface_event_handle(uint16_t type, uint16_t event_id, uint8
                         bt_av_suspend_stream(con_idx);
                     }
                 }
+
+                rt_ringbuffer32_reset(&transfor_rb);
+#endif
             }
         }
         break;
+#ifdef CFG_AV_SHARING
         case BT_NOTIFY_A2DP_START_IND:
         {
             uint8_t stream_hdl = *(uint8_t *)data;
             uint8_t con_idx;
-            bts2s_av_inst_data *inst = bt_av_get_inst_data();
 
             for (con_idx = 0; con_idx < MAX_CONNS; con_idx++)
             {
                 if (inst->con[con_idx].st == avconned_open && inst->con[con_idx].cfg == AV_AUDIO_SRC)
                 {
-                    if (bt_av_get_src_streaming_number() == 0)
-                        need_trigger = 1;
                     bt_av_start_stream(con_idx);
+                    break;
                 }
             }
-        }
-        break;
-        case BT_NOTIFY_A2DP_START_CFM:
-        {
-            LOG_I("a2dp transfor start...");
+
+            if (bt_av_get_src_streaming_number() == 0)
+                need_trigger = 1;
         }
         break;
         case BT_NOTIFY_A2DP_SUSPEND_IND:
         {
             uint8_t stream_hdl = *(uint8_t *)data;
             uint8_t con_idx;
-            bts2s_av_inst_data *inst = bt_av_get_inst_data();
 
             for (con_idx = 0; con_idx < MAX_CONNS; con_idx++)
             {
                 if (inst->con[con_idx].st == avconned_streaming && inst->con[con_idx].cfg == AV_AUDIO_SRC)
                 {
-                    LOG_I("a2dp transfor suspend...");
                     bt_av_suspend_stream(con_idx);
                     break;
                 }
@@ -321,25 +359,13 @@ static int bt_app_interface_event_handle(uint16_t type, uint16_t event_id, uint8
         break;
         case BT_NOTIFY_A2DP_SUSPEND_CFM:
         {
-            uint8_t con_idx;
-            bts2s_av_inst_data *inst = bt_av_get_inst_data();
-
-            for (con_idx = 0; con_idx < MAX_CONNS; con_idx++)
-            {
-                if (inst->con[con_idx].st == avconned_streaming && inst->con[con_idx].cfg == AV_AUDIO_SRC)
-                {
-                    LOG_I("a2dp transfor suspend...");
-                    bt_av_suspend_stream(con_idx);
-                    break;
-                }
-            }
+            LOG_I("a2dp transfor suspend...");
         }
         break;
         case BT_NOTIFY_A2DP_DATA_IND:
         {
             bt_notify_a2dp_data_t *media_data = (bt_notify_a2dp_data_t *)data;
             uint8_t con_idx;
-            bts2s_av_inst_data *inst = bt_av_get_inst_data();
 
             con_idx = bt_av_get_idx_from_shdl(inst, media_data->stream_handle);
 
@@ -353,25 +379,32 @@ static int bt_app_interface_event_handle(uint16_t type, uint16_t event_id, uint8
                 {
                     need_trigger = 0;
                     LOG_I("a2dp transfor data start...");
-#ifdef CFG_AV_SHARING
                     bt_avsrc_sharing(&transfor_rb);
-#endif
                 }
 
                 if (rt_ringbuffer32_space_len(&transfor_rb) < media_data->data_length + 2)
                 {
                     LOG_I("a2dp transfor buffer overflow");
-                }
-                else
-                {
-                    uint16_t pkt_len = media_data->data_length;
-                    rt_ringbuffer32_put(&transfor_rb, (uint8_t *)&pkt_len, sizeof(pkt_len));
-                    rt_size_t len = rt_ringbuffer32_put(&transfor_rb, media_data->data, media_data->data_length);
 
-                    if (len != media_data->data_length)
+                    do
                     {
-                        LOG_I("a2dp transfor ringbuffer error...");
+                        uint16_t pkt_len = 0;
+                        rt_ringbuffer32_get(&transfor_rb, (U8 *)&pkt_len, sizeof(pkt_len));
+                        if (pkt_len < sizeof(g_discard_data))
+                            rt_ringbuffer32_get(&transfor_rb, g_discard_data, pkt_len);
+                        else
+                            RT_ASSERT(0);
                     }
+                    while (rt_ringbuffer32_space_len(&transfor_rb) < media_data->data_length + 2);
+                }
+
+                uint16_t pkt_len = media_data->data_length;
+                rt_ringbuffer32_put(&transfor_rb, (uint8_t *)&pkt_len, sizeof(pkt_len));
+                rt_size_t len = rt_ringbuffer32_put(&transfor_rb, media_data->data, media_data->data_length);
+
+                if (len != media_data->data_length)
+                {
+                    LOG_I("a2dp transfor ringbuffer error...");
                 }
             }
             else
@@ -383,10 +416,17 @@ static int bt_app_interface_event_handle(uint16_t type, uint16_t event_id, uint8
             bfree(media_data->data);
         }
         break;
+#endif
+        case BT_NOTIFY_A2DP_START_CFM:
+        {
+            LOG_I("a2dp transfor start...");
+        }
+        break;
         }
     }
     else if (type == BT_NOTIFY_AVRCP)
     {
+        bts2s_av_inst_data *inst = bt_av_get_inst_data();
         switch (event_id)
         {
         case BT_NOTIFY_AVRCP_PROFILE_CONNECTED:
@@ -394,7 +434,6 @@ static int bt_app_interface_event_handle(uint16_t type, uint16_t event_id, uint8
             LOG_I("AVRCP connected");
             bt_notify_profile_state_info_t *profile_info = (bt_notify_profile_state_info_t *)data;
             BTS2S_BD_ADDR bd_addr;
-            bts2s_av_inst_data *inst = bt_av_get_inst_data();
             uint8_t con_idx;
             uint8_t avrcp_role;
 
@@ -446,16 +485,21 @@ static int bt_app_interface_event_handle(uint16_t type, uint16_t event_id, uint8
         case BT_NOTIFY_AVRCP_PLAY_STATUS:
         {
             uint8_t *play_status_notify = (uint8_t *)data;
-            bts2s_av_inst_data *inst = bt_av_get_inst_data();
             int con_idx;
 
-            con_idx = bt_avsrc_get_plyback_conn(inst);
+            for (con_idx = 0; con_idx < MAX_CONNS; con_idx++)
+            {
+                if (inst->con[con_idx].st >= avconned_open && inst->con[con_idx].cfg == AV_AUDIO_SNK)
+                {
+                    break;
+                }
+            }
 
-            if (con_idx == - 1)
+            if (con_idx == MAX_CONNS)
                 break;
 
             bt_notify_device_mac_t bd_addr_c;
-            bt_addr_convert_to_general(&inst->con[1 - con_idx].av_rmt_addr, (bd_addr_t *)&bd_addr_c);
+            bt_addr_convert_to_general(&inst->con[con_idx].av_rmt_addr, (bd_addr_t *)&bd_addr_c);
 
             switch (*play_status_notify)
             {
@@ -479,16 +523,21 @@ static int bt_app_interface_event_handle(uint16_t type, uint16_t event_id, uint8
         case BT_NOTIFY_AVRCP_TRACK_CHANGE_STATUS:
         {
             uint8_t *track_change = (uint8_t *)data;
-            bts2s_av_inst_data *inst = bt_av_get_inst_data();
             int con_idx;
 
-            con_idx = bt_avsrc_get_plyback_conn(inst);
+            for (con_idx = 0; con_idx < MAX_CONNS; con_idx++)
+            {
+                if (inst->con[con_idx].st >= avconned_open && inst->con[con_idx].cfg == AV_AUDIO_SNK)
+                {
+                    break;
+                }
+            }
 
-            if (con_idx == - 1)
+            if (con_idx == MAX_CONNS)
                 break;
 
             bt_notify_device_mac_t bd_addr_c;
-            bt_addr_convert_to_general(&inst->con[1 - con_idx].av_rmt_addr, (bd_addr_t *)&bd_addr_c);
+            bt_addr_convert_to_general(&inst->con[con_idx].av_rmt_addr, (bd_addr_t *)&bd_addr_c);
 
             switch (*track_change)
             {
@@ -548,8 +597,13 @@ static int bt_app_interface_event_handle(uint16_t type, uint16_t event_id, uint8
 #ifdef BT_DEVICE_NAME
     static const char *local_name = BT_DEVICE_NAME;
 #else
-    static const char *local_name = "sifli_a2dp_transfor";
+    static const char *local_name = "a2dp_transfor";
 #endif
+
+uint8_t bt_is_auto_request_connect(void)
+{
+    return 0; // 0:it doesn't need check
+}
 
 int main(void)
 {
@@ -578,7 +632,9 @@ int main(void)
     else
         LOG_I("BT/BLE stack and profile init failed");
 
+#ifdef CFG_AV_SHARING
     rt_ringbuffer32_init(&transfor_rb, mempool, TRANSFOR_BUFFER_SIZE);
+#endif
 
     bt_hfp_relay_mgr_init();
 
@@ -590,7 +646,7 @@ int main(void)
 }
 
 
-#if defined(SF32LB52X_58)|| (defined(SF32LB52X) && (defined(SF32LB52X_REV_B) || defined(SF32LB52X_REV_AUTO)))
+#if defined(SF32LB52X_58)|| (defined(SF32LB52X) && (defined(SF32LB52X_REV_B) || defined(SF32LB52X_REV_AUTO))) || defined(SF32LB57X)
 
 void lcpu_rom_config_default(void);
 uint16_t g_em_offset[HAL_LCPU_CONFIG_EM_BUF_MAX_NUM] =
@@ -617,6 +673,8 @@ void lcpu_rom_config(void)
     HAL_LCPU_CONFIG_set(HAL_LCPU_CONFIG_BT_ACT_CFG, &act_cfg, sizeof(hal_lcpu_bluetooth_act_configt_t));
 
     hal_lcpu_bluetooth_rom_config_t config = {0};
+    uint16_t cfg_len = sizeof(config);
+    HAL_LCPU_CONFIG_get(HAL_LCPU_CONFIG_BT_CONFIG, (uint8_t *)&config, &cfg_len);
     config.bit_valid |= 1 << 2 | 1 << 13;
     config.lld_prog_delay = 3;
     config.sco_cfg = 2;
