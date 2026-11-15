@@ -1,0 +1,141 @@
+# acpu_task runs on two cores: the HCPU shell sends `run_acpu <n>`, the
+# acpu_ctrl middleware forwards the request to the ACPU, and the ACPU sends a
+# result string back that the HCPU prints. Only the HCPU console is observed --
+# the ACPU has its own uart4, which is not wired to this bench -- so the whole
+# check is the strings that reach the HCPU shell.
+#
+# `run_acpu` is a blocking call: it waits up to 1000 ms for the result and
+# RT_ASSERTs on timeout, so a failed dispatch shows up as a missing prompt
+# rather than as an error line.
+#
+# `platform_allow` is matched verbatim against the testbed's `platform:` value
+# (the board name, not the testbed `id:`), and names the only board this case is
+# wired and built for. ACPU exists only on 57X/58X parts, and this bench is a
+# 58X. `integration_platforms` is deliberately not set: it would add carriers
+# this case has not been built or wired for.
+#
+# The bench must open the console before it resets the board (the Lab Agent does
+# so when its reset method is `jlink`); the first test reads the boot banner
+# from that retained transcript and does not reset the board itself. A bench
+# whose reset method is `auto` boots the image before the console opens, so the
+# banner is not observable there.
+#
+# `timeout` is the harness's own run window. The build and the flash happen
+# before it, so it does not have to cover them.
+#
+# Run it with:
+#     sdk.py test run -T example/multicore -t acpu_task.pytest -p sf32lb58-lcd_n16r32n1_qspi
+#
+# Negative verification -- executed on 2026-11-16 on testbed
+# sf32lb58-lcd_n16r32n1_qspi_01 (COM6, reset=jlink, flash=jlink). The hashes
+# before and after every sabotage were: pytest/test_acpu_task.py
+# f7a807242f382f056db9365a5ddbdab419c38a84, middleware/acpu_ctrl/acpu_main.c
+# 1706f2e57377e1469bac5bff0319b7beb4cb1b30, this file
+# 916d04a673997d524fe645e9f1f0c7c9e416ae6a (before this block was added).
+# Every sabotage was undone and `git hash-object` returned the same value
+# again.
+#
+# Exit code: capture `$LASTEXITCODE` inside the PowerShell command itself. A
+# POSIX shell that passes the command as a double-quoted string expands
+# `$LASTEXITCODE` to nothing, leaving a bare `exit`, which is 0 -- that is how
+# the first saboteur runs (A and B) recorded 0 while the case had failed. Both
+# `sdk.py test run ...` (the exported function) and `python tools/sdk.py test
+# run ...` propagate the code once the shell stops eating it; the saboteur runs
+# below used the latter and reported 1.
+#
+# Positive run `sdk.py test run ... -i` (test-out/2026-11-16T00-13-10):
+# [PASS]; its exit code was not captured (see above). It reported
+# `1 test(s): 1 passed, 0 failed, 0 errored, 0 skipped  in 205.6s`
+# ([PASS] 205.4s), pytest `4 passed in 15.81s`, console 4508 bytes, build.log
+# 86082 bytes. Real device.log lines (numbers from the 00-26-05 run below; the
+# 00-13-10 run has the same lines with different timestamps):
+#   line 5   : `- SiFli Corporation`
+#   line 6   : ` / | \     build on Nov 16 2026, 2.5.0 build 171804b8`
+#   line 80  : `msh />run_acpu 0`
+#   line 81  : `acpu mem total=359072 used=7636`
+#   line 83  : `[18415] I/main tshell: task_0` (LOG_I is `I/main tshell:`)
+#   line 87  : `msh />run_acpu 1`
+#   line 88  : `[190359] I/main tshell: task_1`
+#   line 105 : `msh />run_acpu 2`
+#   line 106 : `acpu: unknown task id 3`
+#   line 108 : `[363132] I/main tshell: unknown task`
+# The `acpu mem total=359072 used=7636` line does appear on this board, so the
+# :114 assertion is a positive check, not a skipped one.
+#
+# After all restorations the same command with a rebuild
+# (test-out/2026-11-16T00-26-05) passed again: exit 0, [PASS] 67.7s,
+# `1 test(s): 1 passed ... in 67.9s`, pytest `4 passed in 15.93s`, console
+# 4508 bytes, build.log 7268 bytes -- only the ACPU project recompiled
+# (acpu/output/acpu.bin rewritten at 00:26:23) because the sabotages were all
+# in acpu_main.c; the HCPU main.bin did not change. A final `--no-build` run
+# (test-out/2026-11-16T00-33-11) passed on that same image: exit 0, pytest
+# `4 passed in 15.80s`, [PASS] 39.2s. That image is what the board holds.
+#
+#   * A (test side, no rebuild, `--no-build`): the `task_0` expectation in
+#     `test_task0_returns_its_string` changed to `task_1` (test_acpu_task.py
+#     hash 279426612045ccc7f94f062f975f7c13442cdf74).
+#     test-out/2026-11-16T00-31-55, exit 1, pytest `1 failed, 3 passed in
+#     16.04s`: only `test_task0_returns_its_string` fails, at
+#     test_acpu_task.py:111, with the window it read: `run_acpu 0` /
+#     `acpu mem total=359072 used=7636` / `[19142] I/main tshell: task_0` /
+#     `msh />` -- the firmware answered, the expectation was wrong.
+#   * B (firmware): `acpu_main.c:234` `(uint32_t)"task_0"` ->
+#     `(uint32_t)"task_x"` (hash cf4565c8323e04e0776a9be5f2114eb441fab91b),
+#     rebuilt and flashed. test-out/2026-11-16T00-20-49, exit 1, pytest
+#     `1 failed, 3 passed in 16.20s`: `test_task0_returns_its_string` fails at
+#     :111 with `[18505] I/main tshell: task_x`, while
+#     `test_task1_returns_its_string` still passes -- the string assertion
+#     follows the ACPU's answer.
+#   * C (firmware): `acpu_main.c:233` `"acpu mem total=%d used=%d\n"` ->
+#     `"acpu mem sizes=%d %d\n"`
+#     (hash 4ee697c78d99f292ea198fc829942aae58911436), rebuilt and flashed.
+#     test-out/2026-11-16T00-22-36, exit 1, pytest
+#     `1 failed, 3 passed in 16.05s`: only `test_task0_returns_its_string`
+#     fails, at :114, with `acpu mem sizes=359080 7636` in the window; the
+#     `task_0` assertion above it still matched, so the printf assertion has
+#     its own liveness.
+#   * D (firmware): `acpu_main.c:421` `"acpu: unknown task id %d\n"` ->
+#     `"acpu: bad task %d\n"` (hash 9ea997024f2ddb84c24d6e65a13a7e836390b2fc),
+#     rebuilt and flashed. test-out/2026-11-16T00-24-21, exit 1, pytest
+#     `1 failed, 3 passed in 15.96s`: only `test_unknown_task_is_reported`
+#     fails, at :149, on `assert 'acpu: unknown task id 3' in 'run_acpu 2
+#     \r\nacpu: bad task 3\r\n\r\n[361503] I/main tshell: unknown task\r\r\n
+#     msh />...'`; the `I/main...unknown task` assertion above it still
+#     matched, so the two halves of that test fail independently.
+#
+# Single tests with one `pytest_args` entry in `harness_config` and
+# `--no-build`; all four exited 0 and none needed the boot test to run first:
+#   `-k test_boot_and_shell`           test-out/2026-11-16T00-27-47,
+#     `1 passed, 3 deselected in 0.10s`, case [PASS] 23.6s, console 3266
+#     bytes: the retained transcript carries the banner (device.log line 5)
+#     even though the board was reset before pytest started.
+#   `-k test_task1_returns_its_string` test-out/2026-11-16T00-28-44,
+#     `1 passed, 3 deselected in 5.31s`, case [PASS] 28.7s, console 3349
+#     bytes: `_wait_prompt` gets its prompt from the boot the runner had
+#     already performed.
+#   `-k test_task0_returns_its_string` test-out/2026-11-16T00-29-37,
+#     `1 passed, 3 deselected in 5.30s`, case [PASS] 28.4s.
+#   `-k test_unknown_task_is_reported` test-out/2026-11-16T00-30-30,
+#     `1 passed, 3 deselected in 5.32s`, case [PASS] 28.6s.
+# The `pytest_args` line was then removed; `git hash-object` returned
+# 916d04a6... for this file again.
+#
+# Not proved by this case (recorded rather than skipped):
+#   * that the returned string came from the ACPU rather than from the HCPU
+#     printing a fixed string itself. The ACPU's uart4 is not connected, so a
+#     firmware that faked the result on the HCPU side would look the same.
+#   * that the ACPU image programmed by this run is the one that answered. It
+#     is the image download.jlink carries, but the ACPU side is not observable.
+#   * the numeric values in `acpu mem total=...`; the assertion pins the format
+#     and the presence of the forwarded parameters, not their values.
+#
+tests:
+  - id: acpu_task.pytest
+    description: Dispatch ACPU_TASK_0, ACPU_TASK_1 and an unknown task through run_acpu and assert the ACPU-returned strings on the HCPU console.
+    harness: pytest
+    tags: [pytest, multicore, acpu]
+    timeout: 240
+    project_dir: project/hcpu
+    platform_allow: sf32lb58-lcd_n16r32n1_qspi
+    harness_config:
+      pytest_root: pytest
