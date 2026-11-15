@@ -1,0 +1,167 @@
+# data_service runs on two cores: the LCPU registers the "test" data service,
+# the HCPU subscribes to it at boot and then sends `request` messages, and the
+# LCPU answers with a counter that the HCPU prints as `data rsp:<n>`. The HCPU
+# also receives the LCPU's periodic pushes as `data2 ind:<n>` and
+# `data ntf:<n>`. Only the HCPU console is observed -- the LCPU has no console
+# of its own on the bench -- so the whole check is the lines that reach the HCPU
+# shell.
+#
+# The LCPU is powered on by the example's own data-service init path, not by a
+# shell command, so this suite never types `lcpu on`.
+#
+# The HCPU subscribes in `main()` and prints `Subscribe result:0` on success
+# (`-1` on failure). A `request` sent before that subscription completed leaves
+# `client_handle` unusable: `datac_send_msg` returns an error and the firmware
+# RT_ASSERTs, which kills the tshell thread: the console goes silent and no
+# prompt returns. The suite therefore reads the boot window
+# first and only then types `request`. A `Subscribe result:-1` is a race
+# between the HCPU's subscribe and the LCPU's service registration -- it is a
+# defect in the example and must fail this case, not be skipped or relaxed.
+#
+# The LCPU main loop alternates every 5 s: `trigger2` (`data2 ind:<n>`) on the
+# first pass, `trigger` (`data ntf:<n>`) on the second, so a clean reset starts
+# at `data2 ind:1` and `data ntf:2`.
+#
+# `platform_allow` is deliberately absent: the example's README lists 55x, 56x
+# and 58x boards, and an allow list can only name boards verbatim. The board is
+# therefore selected with `-p`, which also means any `-p` is attempted -- the
+# operator has to name a board the example supports.
+#
+# The bench must open the console before it resets the board (the Lab Agent does
+# so when its reset method is `jlink`); the first test reads the boot banner
+# from that retained transcript and does not reset the board itself. A bench
+# whose reset method is `auto` boots the image before the console opens, so the
+# banner is not observable there.
+#
+# `timeout` is the harness's own run window. The build and the flash happen
+# before it, so it does not have to cover them.
+#
+# Run it with:
+#     sdk.py test run -T example/multicore -t data_service.pytest -p sf32lb58-lcd_n16r32n1_qspi
+#
+# Negative verification -- executed on 2026-11-16 on testbed
+# sf32lb58-lcd_n16r32n1_qspi_01 (COM6, reset=jlink, flash=jlink). Suite hashes
+# before any sabotage: test_data_service.py
+# 1daad5cf88d4a3977cefefa55ef4ea49cfce0a52, lcpu/main.c
+# 1c7d9dee5b60fe438fd82b9677ead4f6b813e4eb, hcpu/main.c
+# 286f1f13f924677896f936a52ec7c27c287e5488, this file
+# ebba20186032793a3716aab2ff813e8971bf3a24 (before this block was added).
+# Every sabotage was undone and `git hash-object` returned the same value
+# again. `sdk.py` exits 1 when a case fails; that code reaches the shell only
+# because the wrapper does `exit $LASTEXITCODE`.
+#
+# Positive run `sdk.py test run ... -i` (test-out/2026-11-16T01-22-13): exit 0,
+# `1 test(s): 1 passed, 0 failed, 0 errored, 0 skipped  in 203.8s` ([PASS]
+# 203.6s), pytest `3 passed in 75.57s`, console 3320 bytes. Real device.log
+# lines:
+#   line 4   : `- SiFli Corporation`
+#   line 78  : `msh />Subscribe result:0`
+#   line 79  : `data2 ind:1`
+#   line 80  : `data ntf:2`
+#   line 88  : `msh />data rsp:6`
+#   line 93  : `msh />data rsp:9`
+# After all restorations the same command with a rebuild
+# (test-out/2026-11-16T01-41-59) passed again: exit 0, [PASS] 111.6s,
+# `1 test(s): 1 passed ... in 111.8s`, pytest `3 passed in 75.59s`, console
+# 3320 bytes, same six lines. That build is the image left on the board.
+# Between the two positive runs a plain `scons --board=... -j8` was used to
+# rebuild the restored sources before the `--no-build` single runs, because
+# `--no-build` skips the compile but the backend still flashes the build
+# directory -- without that rebuild it would have flashed the last sabotaged
+# image.
+#
+#   * A (test side, no rebuild, `--no-build`): in
+#     `test_boot_subscribe_and_first_notifications` the lookahead
+#     `data2 ind:1` was changed to `data2 ind:3` (hash
+#     127bc4cfe3a482da2942ccc1c908054e039d184b). test-out/2026-11-16T01-27-38,
+#     exit 1, pytest `1 failed, 2 passed in 75.75s`: only
+#     `test_boot_subscribe_and_first_notifications` fails, but at
+#     test_data_service.py:127 `assert first.start() < second.start()` with
+#     `assert 3061 < 3049` -- `data2 ind:3` does exist later in the transcript,
+#     after `data ntf:2`, so the presence assertion passes and the ordering
+#     assertion is what catches the wrong expectation. The other two tests
+#     pass.
+#   * B (test side, `--no-build`): the first reply lookup became
+#     `re.search(r"data rspx:(\d+)", text)` (hash
+#     e13a0b06065ed25cf4d43f0c1fb2eb9cbea84c65).
+#     test-out/2026-11-16T01-29-34, exit 1, pytest `1 failed, 2 passed in
+#     65.86s`: only `test_request_response_and_counter_increases` fails, at
+#     :147 `assert first` with `assert None`, while its text contains
+#     `msh />data rsp:6`.
+#   * C (firmware): lcpu/main.c `test_counter++` in the DATA_REQ branch became
+#     `test_counter = 1` (hash a37c2c134bd176353b4a7dbb99d47ee0cf703668),
+#     rebuilt and flashed (build log 6234 bytes).
+#     test-out/2026-11-16T01-31-17, exit 1, pytest `1 failed, 2 passed in
+#     75.75s`: only `test_request_response_and_counter_increases` fails at
+#     :156 `assert v2 > v1` with `(1, 1, ...data rsp:1...)`, i.e. both replies
+#     are the frozen value.
+#   * D (firmware): the `datas_push_msg_to_client(...)` call in `trigger2()` was
+#     commented out and `result` set to 0 (hash
+#     90ba63bd9cb6362aa6dac68d58d5b4a7cb45c2b2), rebuilt and flashed.
+#     test-out/2026-11-16T01-33-35, exit 1, pytest `2 failed, 1 passed in
+#     75.70s`: `test_boot_subscribe_and_first_notifications` fails at :125
+#     `assert first` (console has `Subscribe result:0`, `data ntf:2`,
+#     `data ntf:4`, no `data2 ind`); `test_later_notifications_are_monotonic`
+#     fails at :179 `assert ind` with `assert []` after the `ntf` list
+#     `[12, 14, 16]` passed its strictly-increasing check and its length check;
+#     `test_request_response_and_counter_increases` still passes, so the
+#     `data ntf`/`data rsp` paths are not what D breaks.
+#   * E (firmware): `datas_register("test", ...)` became
+#     `datas_register("test2", ...)` (hash
+#     2cb37d6e02b615c05e219f064fabf515362fa964), rebuilt and flashed.
+#     test-out/2026-11-16T01-35-57, pytest `3 failed in 70.46s`. The asserted
+#     case is `test_boot_subscribe_and_first_notifications` at :116
+#     `assert int(match.group(1)) == 0` with `assert -1 == 0`, and device.log
+#     line 78 is `msh />Subscribe result:-1`. The other two fail collaterally:
+#     with no subscription `client_handle` is unusable, the first `request`
+#     trips `Assertion failed at function:request, line number:74 ,(RT_EOK ==
+#     err)` (device.log line 82) and the tshell thread dies (device.log line
+#     172 `fatal error on thread: tshell`), so no prompt returns; then
+#     `test_request_response_and_counter_increases` fails at :147 and
+#     `test_later_notifications_are_monotonic` in `_wait_prompt`
+#     (`expected /msh [^>\n]*>/ within 30s`). `sdk.py` itself exited 10 instead
+#     of 1 in this run: the report writer hit `'gbk' codec can't encode
+#     character '�'` while printing the crashed board's console, after the
+#     harness had already recorded the failure in runner.log; that is a
+#     reporting-path encoding fault, not a test verdict.
+#
+# Single test with `pytest_args: [-k, "<name>"]` and `--no-build`, one run per
+# test, all on the rebuilt restored image:
+#   * `test_boot_subscribe_and_first_notifications`
+#     (test-out/2026-11-16T01-39-02, exit 0): `1 passed, 2 deselected in
+#     30.03s`, case [PASS] 49.4s.
+#   * `test_request_response_and_counter_increases`
+#     (test-out/2026-11-16T01-40-05, exit 0): `1 passed, 2 deselected in
+#     21.43s`, case [PASS] 38.4s.
+#   * `test_later_notifications_are_monotonic`
+#     (test-out/2026-11-16T01-40-56, exit 0): `1 passed, 2 deselected in
+#     26.42s`, case [PASS] 43.5s.
+# The `pytest_args` line was then removed; `git hash-object` returned
+# ebba2018... again and only this evidence block is new.
+#
+# Not proved by this case (recorded rather than skipped):
+#   * that `data rsp:<n>` was produced by the LCPU's handler rather than by the
+#     HCPU printing an increasing counter of its own. The reply carries no
+#     attribution, and the bench sees only the HCPU console; the two requests
+#     prove each request is answered, not who answered it.
+#   * that the pushes observed on the HCPU console were generated by the LCPU.
+#     The LCPU has no console on this bench, so its own `rt_kprintf` lines
+#     (`receive msg DATA_REQ`, `push DATA_NTF_IND to all clients`) are
+#     invisible; the counter and the alternating order are the only evidence.
+#   * a bench whose reset method is `auto` boots the image before the console
+#     opens, so the boot banner is not observable and
+#     `test_boot_subscribe_and_first_notifications` cannot pass there.
+#   * negative A shows that changing one expected counter to another value that
+#     also appears later is caught by the ordering assertion rather than the
+#     presence assertion; a value absent from the whole transcript (B, and D's
+#     missing kind) is what exercises the presence assertions.
+#
+tests:
+  - id: data_service.pytest
+    description: Assert the HCPU subscription, request/response counter, and the periodic LCPU notifications with increasing counters.
+    harness: pytest
+    tags: [pytest, multicore, data_service]
+    timeout: 300
+    project_dir: project/hcpu
+    harness_config:
+      pytest_root: pytest
