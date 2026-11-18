@@ -21,20 +21,33 @@
 #ifndef _WIFI_IF_H_
 #define _WIFI_IF_H_
 
+#include <rtthread.h>
+
+enum wifi_sdio_num_flag
+{
+    WIFI_SDIO_SDHCI1,
+    WIFI_SDIO_SDHCI2,
+    WIFI_SDIO_LINE,
+    WIFI_SDIO_LINE2
+};
 int wifi_if_sdio_init(void);
 void wifi_if_sdio_exit(void);
 
 int wifi_if_sdio_suspend(void);
 int wifi_if_sdio_resume(void);
 
-void wifi_open(void);
+rt_err_t wifi_open(void);
 void wifi_close(void);
 void wifi_if_power_on(void);
 void wifi_if_power_off(void);
+/* Pulse the wake pin only (no sdio rebuild). Used to wake the module out of
+   LIGHT sleep, where the sdio link is kept. For DEEP sleep use wifi_if_sdio_resume(). */
+void wifi_if_wakeup(void);
 
 /* Standalone re-detection: re-enumerate the SDIO card (callable on cold boot or after OTA). */
 int wifi_if_sdio_detect(void);
-/* Start timer-based detection polling: call wifi_if_sdio_detect() periodically until the card is found or timeout. */
-void wifi_if_sdio_detect_poll_start(void);
+/* Start timer-based detection polling: call wifi_if_sdio_detect() periodically until the card is found or timeout.
+ * delay_sec is the OTA flash-erase/decompress settle time in seconds, derived from the bin size. */
+void wifi_if_sdio_detect_poll_start(uint32_t delay_sec);
 
 #endif /* _WIFI_IF_H_ */
