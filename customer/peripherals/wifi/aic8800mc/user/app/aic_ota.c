@@ -183,7 +183,7 @@ int aic_host_ota(struct rwnx_hw *rwnx_hw, uint8_t *file_addr, uint32_t file_len,
         if (OTA_STEP_FR_PKG_WRITE_OK != cfm.status && OTA_STEP_LT_PKG_WRITE_OK != cfm.status)
         {
             DBG_APP_ERR("fhcustmsg_host_ota_req step: %d, fail %d\n", step, cfm.status);
-            return -1;
+            return -4;
         }
     }
 
@@ -216,7 +216,7 @@ int aic_host_ota(struct rwnx_hw *rwnx_hw, uint8_t *file_addr, uint32_t file_len,
         {
             DBG_APP_ERR("upgrade-image version is not newer than current\n");
         }
-        return -1;
+        return -6;
     }
 
     return 0;
