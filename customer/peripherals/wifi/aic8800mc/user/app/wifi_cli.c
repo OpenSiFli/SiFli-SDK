@@ -19,8 +19,6 @@
  */
 
 #include <rtthread.h>
-#include <wlan_dev.h>
-#include <wlan_mgnt.h>
 #include "wifi_cli.h"
 #include "wifi_if.h"
 #include "osal_debug.h"
@@ -28,6 +26,8 @@
 #include <stdio.h>
 #include <string.h>
 #include "rwnx_msg_tx.h"
+#include "fhostif_cmd.h"
+#include "aic8800mc_wlan_port.h"
 #include "aic_ota.h"
 #include "lwip/netif.h"
 #include "netdev.h"
@@ -555,28 +555,28 @@ static void cmd_wifi_set_sn(int argc, char **argv)
     }
 
     len = strlen(argv[1]);
-    if (len <= 0 || len > RT_WLAN_SN_MAX_LENGTH)
+    if (len <= 0 || len > SN_LEN)
     {
-        DBG_APP_ERR("SN length %d out of range (1~%d)\n", len, RT_WLAN_SN_MAX_LENGTH);
+        DBG_APP_ERR("SN length %d out of range (1~%d)\n", len, SN_LEN);
         return;
     }
 
-    ret = rt_wlan_set_sn((rt_uint8_t *)argv[1], len);
+    ret = aic8800mc_wlan_set_sn((const rt_uint8_t *)argv[1], (rt_uint8_t)len);
     DBG_APP_INF("set sn result %d\n", ret);
 }
 
 static void cmd_wifi_get_sn(int argc, char **argv)
 {
-    rt_uint8_t sn[RT_WLAN_SN_MAX_LENGTH + 1] = {0};
+    rt_uint8_t sn[SN_LEN + 1] = {0};
     rt_uint8_t sn_len = sizeof(sn);     /* in: buffer capacity, out: SN length read */
     int ret;
 
     WIFI_NOT_ON_EXIT();
 
-    ret = rt_wlan_get_sn(sn, &sn_len);
-    if (ret != RT_EOK)
+    ret = aic8800mc_wlan_get_sn(sn, &sn_len);
+    if (ret != 0)
     {
-        DBG_APP_ERR("rt_wlan_get_sn fail: %d\n", ret);
+        DBG_APP_ERR("get sn fail: %d\n", ret);
         return;
     }
 

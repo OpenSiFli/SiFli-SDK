@@ -23,10 +23,6 @@
 #define WLAN_DEV_NAME "wlan0"
 extern struct rwnx_plat *g_rwnx_plat;
 
-#if SN_LEN != RT_WLAN_SN_MAX_LENGTH
-    #error "SN_LEN must be equal to RT_WLAN_SN_MAX_LENGTH"
-#endif
-
 static struct rt_wlan_device aic8800mc_wlan_dev;
 static rt_wlan_mode_t aic8800mc_wlan_mode = RT_WLAN_NONE;
 
@@ -412,7 +408,7 @@ static rt_err_t aic8800mc_wlan_dev_get_mac(struct rt_wlan_device *wlan, rt_uint8
     return RT_EOK;
 }
 
-static rt_err_t aic8800mc_wlan_dev_set_sn(struct rt_wlan_device *wlan, const rt_uint8_t *sn, rt_uint8_t sn_len)
+int aic8800mc_wlan_set_sn(const rt_uint8_t *sn, rt_uint8_t sn_len)
 {
     struct rwnx_hw *rwnx_hw;
     struct fhcustmsg_set_sn_cfm cfm;
@@ -451,7 +447,7 @@ static rt_err_t aic8800mc_wlan_dev_set_sn(struct rt_wlan_device *wlan, const rt_
     return RT_EOK;
 }
 
-static rt_err_t aic8800mc_wlan_dev_get_sn(struct rt_wlan_device *wlan, rt_uint8_t *sn, rt_uint8_t *sn_len)
+int aic8800mc_wlan_get_sn(rt_uint8_t *sn, rt_uint8_t *sn_len)
 {
     struct rwnx_hw *rwnx_hw;
     struct fhcustmsg_get_sn_cfm cfm;
@@ -546,8 +542,6 @@ static const struct rt_wlan_dev_ops aic8800mc_wlan_ops =
     NULL,
     NULL,
 #endif
-    aic8800mc_wlan_dev_set_sn,
-    aic8800mc_wlan_dev_get_sn,
 };
 
 void aic8800mc_wlan_report_event(rt_wlan_dev_event_t event, void *buff, int len)

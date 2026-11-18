@@ -13,6 +13,11 @@
 #endif
 
 int aic8800mc_wlan_init(void);
+/* Driver-private SN read/write interface, used only by this driver's configuration
+   commands; it is not a public WLAN component API. */
+int aic8800mc_wlan_set_sn(const rt_uint8_t *sn, rt_uint8_t sn_len);
+int aic8800mc_wlan_get_sn(rt_uint8_t *sn, rt_uint8_t *sn_len);
+void aic8800mc_wlan_report_event(rt_wlan_dev_event_t event, void *buff, int len);
 void aic8800mc_wlan_report_connect(void);
 void aic8800mc_wlan_report_disconnect(void);
 void aic8800mc_wlan_report_connect_fail(void);
