@@ -159,6 +159,7 @@ int aicwf_sdio_flow_ctrl(struct aic_sdio_dev *sdiodev)
         {
             fc_reg = fc_reg & SDIOWIFI_FLOWCTRL_MASK_REG;
         }
+        //rt_kprintf("aicwf_sdio_readb ret = %d, fc_reg = %d;\n", ret, fc_reg);
 
         if (fc_reg > DATA_FLOW_CTRL_THRESH)
         {
@@ -920,13 +921,16 @@ static int aicwf_sdio_bus_txdata(void *bus_data, u8 *pkt, uint pktlen)
             break;
         }
         node = aicwf_bustx_buf_alloc(pktlen);
-        if ((node == NULL) || (node->buf == NULL))
+        if (node == NULL)
         {
-            DBG_SDIO_ERR("tx node/buf alloc fail(len=%d),node=%p,buf=%p\r\n", pktlen, node, node->buf);
-            if (node)
-            {
-                aicwf_bustx_buf_free(node);
-            }
+            DBG_SDIO_ERR("tx node alloc fail(len=%d)\r\n", pktlen);
+            ret = -2;
+            break;
+        }
+        if (node->buf == NULL)
+        {
+            DBG_SDIO_ERR("tx buf alloc fail(len=%d),node=%p,buf=%p\r\n", pktlen, node, node->buf);
+            aicwf_bustx_buf_free(node);
             ret = -2;
             break;
         }
@@ -1467,13 +1471,15 @@ void aicwf_sdio_hal_irqhandler(struct sdio_func *func)
                     uint8_t *buf_rx;
                     uint32_t data_len = sdiodev->rx_priv->data_len;
                     struct aicwf_buf_node_s *node = aicwf_busrx_buf_alloc(data_len);
-                    if ((node == NULL) || (node->buf == NULL))
+                    if (node == NULL)
                     {
-                        DBG_SDIO_ERR("node/buf alloc fail(len=%d),node=%p,buf=%p!!!\n", data_len, node, node->buf);
-                        if (node)
-                        {
-                            aicwf_busrx_buf_free(node);
-                        }
+                        DBG_SDIO_ERR("node alloc fail(len=%d)!!!\n", data_len);
+                        break;
+                    }
+                    if (node->buf == NULL)
+                    {
+                        DBG_SDIO_ERR("buf alloc fail(len=%d),node=%p,buf=%p!!!\n", data_len, node, node->buf);
+                        aicwf_busrx_buf_free(node);
                         break;
                     }
                     buf_rx = node->buf;

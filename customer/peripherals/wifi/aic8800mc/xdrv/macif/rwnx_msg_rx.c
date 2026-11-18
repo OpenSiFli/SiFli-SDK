@@ -1146,14 +1146,14 @@ static inline int rwnx_fhcustmsg_connect_result_cfm(struct rwnx_hw *rwnx_hw,
         DBG_MACIF_INF("connect_result: wrong passwd\n");
         DBG_MACIF_INF("ssid: \'%s\'\n", cfm->ussid);
     }
-    else
+
+#if defined(CONFIG_VNET_MODE) && defined(RT_USING_WIFI)
+    if (cfm->status == WLAN_CONN_FAIL || cfm->status == WLAN_PSWD_WRONG)
     {
-        return 0;
+        /* Preserve authentication failure so the synchronous caller will not retry it. */
+        rt_err_t reason = (cfm->status == WLAN_PSWD_WRONG) ? -RT_EINVAL : -RT_ERROR;
+        aic8800mc_wlan_report_event(RT_WLAN_DEV_EVT_CONNECT_FAIL, &reason, sizeof(reason));
     }
-#ifdef RT_USING_WIFI
-    /* Report the failure to wlan mgnt, so that rt_wlan_connect() can return
-     * immediately instead of waiting for its own timeout. */
-    aic8800mc_wlan_report_connect_fail();
 #endif
     return 0;
 }
@@ -1185,8 +1185,6 @@ static inline int rwnx_fhcustmsg_connect_ind(struct rwnx_hw *rwnx_hw,
 #if defined(CONFIG_VNET_MODE)
 #ifdef RT_USING_WIFI
     {
-        aic8800mc_wlan_report_connect();
-
 #ifdef RT_USING_NETDEV
         g_custom_msg_vnet.ip = ind->ip;
         g_custom_msg_vnet.mk = ind->mk;
@@ -1220,6 +1218,9 @@ static inline int rwnx_fhcustmsg_connect_ind(struct rwnx_hw *rwnx_hw,
             }
             if (netdev)
             {
+                ip_addr_set_ip4_u32(&netdev->ip_addr, ind->ip);
+                ip_addr_set_ip4_u32(&netdev->netmask, ind->mk);
+                ip_addr_set_ip4_u32(&netdev->gw, ind->gw);
                 ip_addr_t dns1, dns2;
                 ip_addr_set_ip4_u32(&dns1, ind->dns1);
                 ip_addr_set_ip4_u32(&dns2, ind->dns2);
@@ -1227,17 +1228,9 @@ static inline int rwnx_fhcustmsg_connect_ind(struct rwnx_hw *rwnx_hw,
                 netdev_set_dns_server(netdev, 1, &dns2);
             }
         }
-
-        if (!aic8800mc_ip_set_timer_inited)
-        {
-            rt_timer_init(&aic8800mc_ip_set_timer, "ip_set",
-                          aic8800mc_set_static_ip_timeout, RT_NULL,
-                          rt_tick_from_millisecond(3000),
-                          RT_TIMER_FLAG_ONE_SHOT | RT_TIMER_FLAG_SOFT_TIMER);
-            aic8800mc_ip_set_timer_inited = RT_TRUE;
-        }
-        rt_timer_start(&aic8800mc_ip_set_timer);
 #endif
+
+        aic8800mc_wlan_report_connect();
     }
 #else
     {
@@ -1576,6 +1569,8 @@ static inline int rwnx_fhcustmsg_wifi_scan_ind(struct rwnx_hw *rwnx_hw,
                 info.security = SECURITY_OPEN;
                 break;
             case 1:
+                info.security = SECURITY_OPEN;
+                break;
             case 2:
                 info.security = SECURITY_WEP_PSK;
                 break;
@@ -1587,6 +1582,10 @@ static inline int rwnx_fhcustmsg_wifi_scan_ind(struct rwnx_hw *rwnx_hw,
             case 6:
             case 7:
             case 8:
+                info.security = SECURITY_WPA2_AES_PSK;
+                break;
+            case 512 :
+            case 520 :
                 info.security = SECURITY_WPA2_AES_PSK;
                 break;
             default:

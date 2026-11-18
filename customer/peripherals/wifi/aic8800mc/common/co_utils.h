@@ -75,9 +75,31 @@
 #define CHAR_LEN    (CHAR_BIT/8)
 
 /// Pack a structure field
-#define __PACKED16 __attribute__ ((__packed__))
-#ifndef __PACKED
-    #define __PACKED __attribute__ ((__packed__))
+#if defined(__CC_ARM) || defined(__ARMCC_VERSION)
+    #ifndef __PACKED
+        #define __PACKED __attribute__((packed))
+    #endif
+    #ifndef __PACKED16
+        #define __PACKED16 __attribute__((packed))
+    #endif
+#elif defined(__GNUC__) || defined(__clang__)
+    #ifndef __PACKED
+        #define __PACKED __attribute__((__packed__))
+    #endif
+    #ifndef __PACKED16
+        #define __PACKED16 __attribute__((__packed__))
+    #endif
+#else
+    #ifndef __PACKED
+        #define __PACKED
+    #endif
+    #ifndef __PACKED16
+        #define __PACKED16
+    #endif
+#endif
+
+#ifndef __packed
+    #define __packed __PACKED
 #endif
 
 /**
