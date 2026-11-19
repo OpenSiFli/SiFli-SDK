@@ -2972,6 +2972,7 @@ uint32_t lv_gpu_render_start(lv_disp_drv_t *disp_drv)
             drv_epic_operation *o = drv_epic_alloc_op(&render_buf);
             RT_ASSERT(o != NULL);
             o->op = DRV_EPIC_DRAW_FILL;
+            o->desc.fill.type = DRV_EPIC_FILL_SOLID;
             lv_area_to_EPIC_area(disp_drv->draw_ctx->buf_area, &o->clip_area);
             HAL_EPIC_LayerConfigInit(&o->mask);
             o->desc.fill.r = 0;
