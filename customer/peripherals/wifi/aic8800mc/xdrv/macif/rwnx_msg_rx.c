@@ -57,6 +57,25 @@ extern uint8_t mac_vif_index;
 
 #ifdef RT_USING_WIFI
 #ifdef RT_USING_NETDEV
+#if defined(CONFIG_VNET_MODE)
+/* Find the lwIP netif that belongs to the AP role (device name "w1").
+ * netif_find() cannot be used here: it derives the index from name[2], so
+ * "w00" matches the STA netif w0 while "w1" matches nothing. */
+static struct netif *aic8800mc_find_ap_netif(void)
+{
+    struct netif *net_if;
+
+    for (net_if = netif_list; net_if != RT_NULL; net_if = net_if->next)
+    {
+        if ((net_if->name[0] == 'w') && (net_if->name[1] == '1'))
+        {
+            return net_if;
+        }
+    }
+
+    return RT_NULL;
+}
+#endif
 static struct rt_timer aic8800mc_ip_set_timer;
 static rt_bool_t aic8800mc_ip_set_timer_inited = RT_FALSE;
 
@@ -1449,7 +1468,7 @@ static inline int rwnx_fhcustmsg_start_ap_ind(struct rwnx_hw *rwnx_hw,
 #if defined(CONFIG_VNET_MODE) && defined(RT_USING_WIFI)
 #ifdef RT_USING_NETDEV
     {
-        struct netif *net_if = netif_find("w00");
+        struct netif *net_if = aic8800mc_find_ap_netif();
         if (net_if)
         {
             ip4_addr_t addr_ip, addr_nm, addr_gw;
@@ -1458,10 +1477,21 @@ static inline int rwnx_fhcustmsg_start_ap_ind(struct rwnx_hw *rwnx_hw,
             ip4_addr_set_u32(&addr_gw, ind->gw);
             netif_set_addr(net_if, &addr_ip, &addr_nm, &addr_gw);
             netifapi_netif_set_link_up(net_if);
+            /* The AP netif is the only active link in AP mode: make it the
+             * default for both lwIP and the RT-Thread netdev layer, otherwise
+             * sockets are still created against the inactive station netdev. */
+            netif_set_default(net_if);
+            {
+                struct netdev *nd = netdev_get_by_name("w1");
+                if (nd != RT_NULL)
+                {
+                    netdev_set_default(nd);
+                }
+            }
         }
         else
         {
-            DBG_MACIF_WRN("ap_ind: netif \"w00\" not found\n");
+            DBG_MACIF_WRN("ap_ind: AP netif not found\n");
         }
     }
 #endif
@@ -1469,6 +1499,10 @@ static inline int rwnx_fhcustmsg_start_ap_ind(struct rwnx_hw *rwnx_hw,
      * with a valid address. Note: when LWIP_USING_DHCPD is enabled, dhcpd_start()
      * overwrites this with CONFIG_DHCPD_SERVER_IP. */
     aic8800mc_wlan_report_ap_start();
+    /* The firmware starts the AP in CONFIG mode, which keeps DHCP and all AP
+     * traffic inside the chip. Switch it to DIRECT mode so the AP data is
+     * bridged to the host, otherwise the host never sees any client frame. */
+    aic8800mc_wlan_ap_started();
 #endif
 
     return 0;
@@ -1485,14 +1519,28 @@ static inline int rwnx_fhcustmsg_stop_ap_ind(struct rwnx_hw *rwnx_hw,
 #if defined(CONFIG_VNET_MODE) && defined(RT_USING_WIFI)
 #ifdef RT_USING_NETDEV
     {
-        struct netif *net_if = netif_find("w00");
+        struct netif *net_if = aic8800mc_find_ap_netif();
         if (net_if)
         {
             netifapi_netif_set_link_down(net_if);
+
+            /* AP is gone: fall back to the station netif as default. */
+            net_if = netif_find("w00");
+            if (net_if)
+            {
+                netif_set_default(net_if);
+            }
+            {
+                struct netdev *nd = netdev_get_by_name("w0");
+                if (nd != RT_NULL)
+                {
+                    netdev_set_default(nd);
+                }
+            }
         }
         else
         {
-            DBG_MACIF_WRN("ap_ind: netif \"w00\" not found\n");
+            DBG_MACIF_WRN("ap_ind: AP netif not found\n");
         }
     }
 #endif

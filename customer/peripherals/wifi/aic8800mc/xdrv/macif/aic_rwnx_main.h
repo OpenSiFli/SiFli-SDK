@@ -214,4 +214,16 @@ struct fhcustmsg_ap_status_ind
     uint32_t mask;                     // Subnet mask
 };
 
+// AP data path mode reported by CUSTOM_MSG_CHANGE_AP_MODE_CFM
+enum AIC_AP_MODE
+{
+    AIC_AP_MODE_CONFIG = 2,            // firmware runs the AP network stack (own DHCP server)
+    AIC_AP_MODE_DIRECT = 3,            // AP data bridged between host and firmware
+};
+
+struct fhcustmsg_change_ap_mode_cfm
+{
+    int8_t status;                     // enum AIC_AP_MODE
+};
+
 #endif /* _AIC_RWNX_MAIN_H_ */

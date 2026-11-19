@@ -90,6 +90,8 @@ enum CUSTOM_MSG_TAG
     CUSTOM_MSG_SET_SN_CFM,
     CUSTOM_MSG_GET_SN_REQ,
     CUSTOM_MSG_GET_SN_CFM,
+    /* STA_CFG message IDs stay after the SN messages so the firmware message
+     * numbering of the existing entries is not changed. */
     CUSTOM_MSG_STA_CFG_REQ,
     CUSTOM_MSG_STA_CFG_CFM,
     // User defined message

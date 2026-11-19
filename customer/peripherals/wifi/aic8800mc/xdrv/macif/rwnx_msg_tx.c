@@ -1852,6 +1852,21 @@ int rwnx_send_fhcustmsg_stop_ap_req(struct rwnx_hw *rwnx_hw)
     return rwnx_host_send_msg(rwnx_hw, req, 1, CUSTOM_MSG_STOP_AP_CFM, NULL);
 }
 
+int rwnx_send_fhcustmsg_change_ap_mode_req(struct rwnx_hw *rwnx_hw,
+        struct fhcustmsg_change_ap_mode_cfm *cfm)
+{
+    void *req;
+
+    RWNX_DBG(RWNX_FN_ENTRY_STR);
+
+    /* No payload: the firmware toggles the AP data path mode on every request */
+    req = rwnx_msg_zalloc(CUSTOM_MSG_CHANGE_AP_MODE_REQ, TASK_DBG, DRV_TASK_ID, 1);
+    if (!req)
+        return -12;//ENOMEM;
+
+    return rwnx_host_send_msg(rwnx_hw, req, 1, CUSTOM_MSG_CHANGE_AP_MODE_CFM, cfm);
+}
+
 int rwnx_send_msg_tx(struct rwnx_hw *rwnx_hw, lmac_task_id_t dst_id, lmac_msg_id_t msg_id, uint16_t msg_len, void *msg, int reqcfm, lmac_msg_id_t reqid, void *cfm)
 {
     int ret = 0;

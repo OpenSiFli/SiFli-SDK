@@ -28,5 +28,7 @@ void aic8800mc_wlan_report_ap_stop(void);
 void aic8800mc_wlan_report_ap_assoc(rt_uint8_t mac[]);
 void aic8800mc_wlan_report_ap_disassoc(rt_uint8_t mac[]);
 void aic8800mc_wlan_rx_data(void *buff, int len);
+/* Request the firmware to bridge AP data to the host (direct mode). */
+void aic8800mc_wlan_ap_started(void);
 
 #endif

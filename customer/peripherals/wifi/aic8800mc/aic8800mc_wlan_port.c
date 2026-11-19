@@ -24,9 +24,91 @@
 extern struct rwnx_plat *g_rwnx_plat;
 
 static struct rt_wlan_device aic8800mc_wlan_dev;
+static struct rt_wlan_device aic8800mc_wlan_dev_ap;
 static rt_wlan_mode_t aic8800mc_wlan_mode = RT_WLAN_NONE;
+static struct rt_wlan_device *aic8800mc_wlan_ap_dev = RT_NULL;
 
 static struct rt_device wifi_device;
+
+#define AIC8800MC_AP_MODE_STACK_SIZE  1024
+
+static struct rt_semaphore aic8800mc_ap_mode_sem;
+static struct rt_thread aic8800mc_ap_mode_thread;
+static rt_uint8_t aic8800mc_ap_mode_stack[AIC8800MC_AP_MODE_STACK_SIZE] __attribute__((aligned(8)));
+static rt_bool_t aic8800mc_ap_mode_ready = RT_FALSE;
+
+static void aic8800mc_ap_mode_thread_entry(void *parameter)
+{
+    (void)parameter;
+
+    while (1)
+    {
+        struct fhcustmsg_change_ap_mode_cfm cfm;
+        struct rwnx_hw *rwnx_hw;
+        int ret = -1;
+        int i;
+
+        if (rt_sem_take(&aic8800mc_ap_mode_sem, RT_WAITING_FOREVER) != RT_EOK)
+        {
+            continue;
+        }
+
+        if ((g_rwnx_plat == RT_NULL) || (g_rwnx_plat->sdiodev == RT_NULL))
+        {
+            continue;
+        }
+
+        rwnx_hw = g_rwnx_plat->sdiodev->rwnx_hw;
+        if (rwnx_hw == RT_NULL)
+        {
+            continue;
+        }
+
+        /* The firmware toggles between CONFIG and DIRECT mode on each request.
+         * CONFIG keeps the AP network stack inside the chip, DIRECT bridges the
+         * AP data to the host, which is what the WLAN framework expects. */
+        for (i = 0; i < 2; i++)
+        {
+            rt_memset(&cfm, 0, sizeof(cfm));
+            ret = rwnx_send_fhcustmsg_change_ap_mode_req(rwnx_hw, &cfm);
+            if ((ret == 0) && (cfm.status == AIC_AP_MODE_DIRECT))
+            {
+                LOG_I("softap data path: direct to host\n");
+                break;
+            }
+        }
+
+        if (i == 2)
+        {
+            LOG_E("softap failed to set direct data path, status=%d ret=%d\n", cfm.status, ret);
+        }
+    }
+}
+
+static void aic8800mc_ap_mode_thread_init(void)
+{
+    if (aic8800mc_ap_mode_ready)
+    {
+        return;
+    }
+
+    rt_sem_init(&aic8800mc_ap_mode_sem, "aic_apmd", 0, RT_IPC_FLAG_FIFO);
+    rt_thread_init(&aic8800mc_ap_mode_thread, "aic_apmd",
+                   aic8800mc_ap_mode_thread_entry, RT_NULL,
+                   aic8800mc_ap_mode_stack, sizeof(aic8800mc_ap_mode_stack),
+                   20, 10);
+    rt_thread_startup(&aic8800mc_ap_mode_thread);
+    aic8800mc_ap_mode_ready = RT_TRUE;
+}
+
+/* Called from the AP START indication (RX context). The command itself has to
+ * be sent from a thread, otherwise the command manager deadlocks on the SDIO
+ * RX context. */
+void aic8800mc_wlan_ap_started(void)
+{
+    aic8800mc_ap_mode_thread_init();
+    rt_sem_release(&aic8800mc_ap_mode_sem);
+}
 
 static rt_err_t aic8800mc_wlan_dev_init(struct rt_wlan_device *wlan)
 {
@@ -37,6 +119,18 @@ static rt_err_t aic8800mc_wlan_dev_init(struct rt_wlan_device *wlan)
 static rt_err_t aic8800mc_wlan_dev_mode(struct rt_wlan_device *wlan, rt_wlan_mode_t mode)
 {
     LOG_E("aic8800mc wlan set mode: %d\n", mode);
+
+    /* Remember which device currently owns the AP role so AP events and RX
+     * data can be delivered to the matching rt_wlan_device (wlan0 or wlan1). */
+    if (mode == RT_WLAN_AP)
+    {
+        aic8800mc_wlan_ap_dev = wlan;
+    }
+    else if (wlan == aic8800mc_wlan_ap_dev)
+    {
+        aic8800mc_wlan_ap_dev = RT_NULL;
+    }
+
     aic8800mc_wlan_mode = mode;
     return RT_EOK;
 }
@@ -142,6 +236,19 @@ static rt_err_t aic8800mc_wlan_dev_softap(struct rt_wlan_device *wlan, struct rt
     {
         rt_memcpy(password, ap_info->key.val, ap_info->key.len);
         password[ap_info->key.len] = '\0';
+    }
+
+    /* The firmware uses the configured MAC as the AP address, so make sure the
+     * MAC applied to this AP device is (re)sent before starting the AP. */
+    if (g_custom_msg_vnet.mac_addr[0] || g_custom_msg_vnet.mac_addr[1] ||
+            g_custom_msg_vnet.mac_addr[2] || g_custom_msg_vnet.mac_addr[3] ||
+            g_custom_msg_vnet.mac_addr[4] || g_custom_msg_vnet.mac_addr[5])
+    {
+        ret = rwnx_send_fhcustmsg_set_mac_addr_req(rwnx_hw, g_custom_msg_vnet.mac_addr);
+        if (ret)
+        {
+            LOG_E("set mac before softap failed: %d\n", ret);
+        }
     }
 
     /* AIC8800MC is 2.4G only, so band is always 0. */
@@ -495,8 +602,16 @@ static int aic8800mc_wlan_dev_recv(struct rt_wlan_device *wlan, void *buff, int 
 
 void aic8800mc_wlan_rx_data(void *buff, int len)
 {
-    /* single wlan device (wlan0) serves both STA and P2P/AP roles */
-    aic8800mc_wlan_dev_recv(&aic8800mc_wlan_dev, buff, len);
+    struct rt_wlan_device *wlan = &aic8800mc_wlan_dev;
+
+    /* The chip has a single radio mode; in AP mode all RX frames belong to the
+     * AP device, otherwise they belong to the station device. */
+    if ((aic8800mc_wlan_mode == RT_WLAN_AP) && (aic8800mc_wlan_ap_dev != RT_NULL))
+    {
+        wlan = aic8800mc_wlan_ap_dev;
+    }
+
+    aic8800mc_wlan_dev_recv(wlan, buff, len);
 }
 
 static int aic8800mc_wlan_dev_send(struct rt_wlan_device *wlan, void *buff, int len)
@@ -547,9 +662,26 @@ static const struct rt_wlan_dev_ops aic8800mc_wlan_ops =
 void aic8800mc_wlan_report_event(rt_wlan_dev_event_t event, void *buff, int len)
 {
     struct rt_wlan_buff wlan_buff;
+    struct rt_wlan_device *wlan = &aic8800mc_wlan_dev;
+
+    switch (event)
+    {
+    case RT_WLAN_DEV_EVT_AP_START:
+    case RT_WLAN_DEV_EVT_AP_STOP:
+    case RT_WLAN_DEV_EVT_AP_ASSOCIATED:
+    case RT_WLAN_DEV_EVT_AP_DISASSOCIATED:
+        if (aic8800mc_wlan_ap_dev != RT_NULL)
+        {
+            wlan = aic8800mc_wlan_ap_dev;
+        }
+        break;
+    default:
+        break;
+    }
+
     wlan_buff.data = buff;
     wlan_buff.len = len;
-    rt_wlan_dev_indicate_event_handle(&aic8800mc_wlan_dev, event, &wlan_buff);
+    rt_wlan_dev_indicate_event_handle(wlan, event, &wlan_buff);
 }
 
 void aic8800mc_wlan_report_connect(void)
@@ -620,13 +752,14 @@ int aic8800mc_wlan_init(void)
     rt_err_t ret;
 
     /*
-     * Single wlan device (wlan0) serves both STA and P2P/AP roles.
-     * The role is switched at runtime via rt_wlan_set_mode(), so the
-     * device is registered without RT_WLAN_FLAG_STA_ONLY/AP_ONLY.
+     * Register both framework devices: wlan0 for the station role and wlan1
+     * (RT_WLAN_DEVICE_AP_NAME) for the AP role. The chip keeps a single global
+     * mode, but rt_wlan_start_ap()/AP events require a dedicated AP device.
+     * wlan0 keeps flags 0 so the CLI can still switch it to AP mode at runtime.
      */
     rt_memset(&aic8800mc_wlan_dev, 0, sizeof(aic8800mc_wlan_dev));
     ret = rt_wlan_dev_register(&aic8800mc_wlan_dev,
-                               WLAN_DEV_NAME,
+                               RT_WLAN_DEVICE_STA_NAME,
                                &aic8800mc_wlan_ops,
                                0,
                                RT_NULL);
@@ -635,7 +768,29 @@ int aic8800mc_wlan_init(void)
         LOG_E("wlan dev register failed: %d\n", ret);
         return -1;
     }
-    LOG_E("aic8800mc wlan device registered: %s\n", WLAN_DEV_NAME);
+
+    rt_memset(&aic8800mc_wlan_dev_ap, 0, sizeof(aic8800mc_wlan_dev_ap));
+    ret = rt_wlan_dev_register(&aic8800mc_wlan_dev_ap,
+                               RT_WLAN_DEVICE_AP_NAME,
+                               &aic8800mc_wlan_ops,
+                               RT_WLAN_FLAG_AP_ONLY,
+                               RT_NULL);
+    if (ret != RT_EOK)
+    {
+        LOG_E("wlan ap dev register failed: %d\n", ret);
+        return -1;
+    }
+
+    /* Initialize the AP device right away: rt_wlan_dev_register() only registers
+     * the device, while its mutex is created in the device init callback. Callers
+     * such as the SoftAP example apply the AP MAC with rt_wlan_dev_set_mac()
+     * before rt_wlan_set_mode(), which would take an uninitialized mutex.
+     * rt_device_init() is idempotent (RT_DEVICE_FLAG_ACTIVATED), so the later
+     * rt_wlan_dev_init() from rt_wlan_set_mode() only runs the mode control. */
+    rt_device_init(&aic8800mc_wlan_dev_ap.device);
+
+    LOG_E("aic8800mc wlan device registered: %s(STA) + %s(AP)\n",
+          RT_WLAN_DEVICE_STA_NAME, RT_WLAN_DEVICE_AP_NAME);
 
     return 0;
 }
@@ -645,6 +800,9 @@ INIT_PRE_APP_EXPORT(aic8800mc_wlan_init);
 int aic8800mc_wifi_init(void)
 {
     rt_err_t ret;
+
+    aic8800mc_ap_mode_thread_init();
+
     ret = rt_wlan_set_mode(WLAN_DEV_NAME, RT_WLAN_STATION);
     if (ret != RT_EOK)
     {
