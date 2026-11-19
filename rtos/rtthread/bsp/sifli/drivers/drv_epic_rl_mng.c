@@ -1046,7 +1046,9 @@ rt_err_t drv_epic_commit_op(drv_epic_operation *op)
             drv_epic_operation *prev_op = rt_list_entry(op->list.prev, drv_epic_operation, list);
             drv_epic_operation *curr_op = op;
 
-            if ((DRV_EPIC_DRAW_FILL == prev_op->op) && (prev_op->desc.fill.opa >= OPA_MAX) && (NULL == prev_op->mask.data)
+            if ((DRV_EPIC_DRAW_FILL == prev_op->op) &&
+                    (DRV_EPIC_FILL_SOLID == prev_op->desc.fill.type) &&
+                    (prev_op->desc.fill.opa >= OPA_MAX) && (NULL == prev_op->mask.data)
                     && (DRV_EPIC_DRAW_IMAGE == op->op) && (EPIC_BLEND_MODE_FIXED_BG == op->desc.blend.use_dest_as_bg)
                     && (0 == op->desc.blend.layer.transform_cfg.angle) && (0 == op->desc.blend.layer.transform_cfg.type)
                     && (EPIC_INPUT_SCALE_NONE == op->desc.blend.layer.transform_cfg.scale_x)
@@ -1087,7 +1089,10 @@ rt_err_t drv_epic_commit_op(drv_epic_operation *op)
                     curr_op_merged = true;
                 }
             }
-            else if ((DRV_EPIC_DRAW_FILL == prev_op->op) && (DRV_EPIC_DRAW_FILL == curr_op->op))
+            else if ((DRV_EPIC_DRAW_FILL == prev_op->op) &&
+                     (DRV_EPIC_FILL_SOLID == prev_op->desc.fill.type) &&
+                     (DRV_EPIC_DRAW_FILL == curr_op->op) &&
+                     (DRV_EPIC_FILL_SOLID == curr_op->desc.fill.type))
             {
                 if (drv_epic.dbg_flag_dis_merge_operations & 2) goto __COMMIT_OPERATION;
 

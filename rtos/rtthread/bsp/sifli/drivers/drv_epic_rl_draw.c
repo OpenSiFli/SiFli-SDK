@@ -11,6 +11,7 @@
 #include "drv_epic_shadow_cache.h"
 #include "mem_section.h"
 #include "string.h"
+#include <math.h>
 #ifdef DRV_EPIC_ARC_MASK_VGLITE
 #include "drv_epic_arc_vglite.h"
 #endif
@@ -1142,6 +1143,186 @@ done:
     return result;
 }
 
+static int32_t gradient_index(float t, uint8_t extend)
+{
+    int32_t index = (int32_t)floorf(t * 256.0f);
+    if (extend == 1) return index & 255;
+    if (extend == 2)
+    {
+        index &= 511;
+        return index > 255 ? index ^ 511 : index;
+    }
+    return index < 0 ? 0 : (index > 255 ? 255 : index);
+}
+
+static uint32_t gradient_color(const drv_epic_gradient_t *g, int32_t index, int32_t range)
+{
+    const drv_epic_gradient_stop_t *stops = g->stops;
+    uint32_t lo = 0;
+    uint32_t hi = g->stop_count - 1;
+    uint32_t mix = 0;
+
+    if (g->stop_count > 1 && index > ((int32_t)stops[0].frac * range >> 8) &&
+        index < ((int32_t)stops[hi].frac * range >> 8))
+    {
+        for (uint32_t i = 1; i <= hi; i++)
+        {
+            if (index <= ((int32_t)stops[i].frac * range >> 8))
+            {
+                lo = i - 1;
+                hi = i;
+                int32_t start = (int32_t)stops[lo].frac * range >> 8;
+                int32_t span = ((int32_t)stops[hi].frac * range >> 8) - start;
+                if (span) mix = ((uint32_t)(index - start) * 255) / span;
+                break;
+            }
+        }
+    }
+    else if (index >= ((int32_t)stops[hi].frac * range >> 8)) lo = hi;
+
+    const drv_epic_gradient_stop_t *a = &stops[lo];
+    const drv_epic_gradient_stop_t *b = &stops[hi];
+    uint32_t inv = 255 - mix;
+    uint32_t r = (a->r * inv + b->r * mix + 127) / 255;
+    uint32_t green = (a->g * inv + b->g * mix + 127) / 255;
+    uint32_t blue = (a->b * inv + b->b * mix + 127) / 255;
+    uint32_t alpha = (a->opa * inv + b->opa * mix + 127) / 255;
+    alpha = (alpha * g->opa + 127) / 255;
+    return (alpha << 24) | (r << 16) | (green << 8) | blue;
+}
+
+static float gradient_parameter(const drv_epic_gradient_t *g, int32_t x, int32_t y, int32_t w, int32_t h)
+{
+    const float px = (float)x;
+    const float py = (float)y;
+    if (g->direction == 1) return h > 1 ? py / (float)(h - 1) : 0.0f;
+    if (g->direction == 2) return w > 1 ? px / (float)(w - 1) : 0.0f;
+    if (g->direction == 3)
+    {
+        float sx = g->p[0], sy = g->p[1];
+        float dx = (float)g->p[2] - sx, dy = (float)g->p[3] - sy;
+        float len2 = dx * dx + dy * dy;
+        return len2 > 0.0f ? ((px - sx) * dx + (py - sy) * dy) / len2 : 0.0f;
+    }
+    if (g->direction == 4)
+    {
+        float x0 = g->p[0], y0 = g->p[1], x1 = g->p[4], y1 = g->p[5];
+        float r0x = (float)g->p[2] - x0, r0y = (float)g->p[3] - y0;
+        float r1x = (float)g->p[6] - x1, r1y = (float)g->p[7] - y1;
+        float r0 = sqrtf(r0x * r0x + r0y * r0y);
+        float r1 = sqrtf(r1x * r1x + r1y * r1y);
+        float qx = px - x0, qy = py - y0;
+        float dx = x1 - x0, dy = y1 - y0, dr = r1 - r0;
+        /* Concentric shrinking circles need the signed radius difference,
+         * not the larger of two algebraic roots. */
+        if (dx == 0.0f && dy == 0.0f)
+            return dr != 0.0f ? (sqrtf(qx * qx + qy * qy) - r0) / dr : 0.0f;
+        float aa = dx * dx + dy * dy - dr * dr;
+        float bb = -2.0f * (qx * dx + qy * dy + r0 * dr);
+        float cc = qx * qx + qy * qy - r0 * r0;
+        if (fabsf(aa) < 0.0001f)
+            return fabsf(bb) < 0.0001f ? 0.0f : -cc / bb;
+        float det = bb * bb - 4.0f * aa * cc;
+        if (det < 0.0f) return 0.0f;
+        float root = sqrtf(det);
+        return (-bb - root) / (2.0f * aa);
+    }
+    if (g->direction == 5)
+    {
+        float dx = px - g->p[0], dy = py - g->p[1];
+        if (dx == 0.0f && dy == 0.0f) return 0.0f;
+        float angle = atan2f(dy, dx) * 57.2957795131f;
+        if (angle < 0.0f) angle += 360.0f;
+        float start = g->start_angle % 360;
+        float end = g->end_angle % 360;
+        if (end <= start) end += 360.0f;
+        float delta = angle - start;
+        if (delta < 0.0f) delta += 360.0f;
+        return delta / (end - start);
+    }
+    return 0.0f;
+}
+
+static rt_err_t render_gradient(drv_epic_operation *op, EPIC_LayerConfigTypeDef *dst,
+                                const EPIC_AreaTypeDef *clip)
+{
+    drv_epic_gradient_t *g = &op->desc.fill.gradient;
+    EPIC_AreaTypeDef area;
+    if (!HAL_EPIC_AreaIntersect(&area, &g->area, clip)) return RT_EOK;
+    int32_t width = HAL_EPIC_AreaWidth(&area), height = HAL_EPIC_AreaHeight(&area);
+    uint32_t tile_w = MIN((uint32_t)width, ARC_IMG_TILE_WIDTH);
+    uint32_t tile_h = MIN((uint32_t)height, ARC_IMG_TILE_HEIGHT);
+    uint32_t *pixels = epic_malloc(tile_w * tile_h * sizeof(*pixels));
+    if (!pixels) return -RT_ENOMEM;
+
+    drv_epic_mask_radius_param_t radius_mask;
+    void *masks[2] = {0, 0};
+    int32_t radius = g->radius;
+    int32_t short_side = MIN(HAL_EPIC_AreaWidth(&g->area), HAL_EPIC_AreaHeight(&g->area));
+    if (radius > short_side / 2) radius = short_side / 2;
+    if (radius > 0)
+    {
+        drv_epic_mask_radius_init2(&radius_mask, &g->area, radius, false);
+        masks[0] = &radius_mask;
+    }
+
+    rt_err_t result = RT_EOK;
+    for (int32_t y = area.y0; y <= area.y1 && result == RT_EOK; y += tile_h)
+    {
+        int32_t th = MIN((int32_t)tile_h, area.y1 - y + 1);
+        for (int32_t x = area.x0; x <= area.x1 && result == RT_EOK; x += tile_w)
+        {
+            int32_t tw = MIN((int32_t)tile_w, area.x1 - x + 1);
+            for (int32_t row = 0; row < th; row++)
+            {
+                for (int32_t col = 0; col < tw; col++)
+                {
+                    int32_t local_x = x + col - g->area.x0;
+                    int32_t local_y = y + row - g->area.y0;
+                    int32_t range = 256;
+                    int32_t index;
+                    if (g->direction == 1 || g->direction == 2)
+                    {
+                        /* Simple LVGL gradients index a table of the axis length
+                         * and ignore extend; complex gradients use 256 entries. */
+                        range = g->direction == 1 ? HAL_EPIC_AreaHeight(&g->area) :
+                                                  HAL_EPIC_AreaWidth(&g->area);
+                        index = g->direction == 1 ? local_y : local_x;
+                    }
+                    else
+                    {
+                        float t = gradient_parameter(g, local_x, local_y,
+                                                     HAL_EPIC_AreaWidth(&g->area), HAL_EPIC_AreaHeight(&g->area));
+                        index = gradient_index(t, g->extend);
+                    }
+                    pixels[row * tw + col] = gradient_color(g, index, range);
+                }
+            }
+
+            EPIC_LayerConfigTypeDef image;
+            HAL_EPIC_LayerConfigInit(&image);
+            image.data = (uint8_t *)pixels;
+            image.color_mode = EPIC_COLOR_ARGB8888;
+            image.width = image.total_width = tw;
+            image.height = th;
+            image.x_offset = x;
+            image.y_offset = y;
+            image.alpha = EPIC_OPA_MAX;
+            image.data_size = tw * th * sizeof(*pixels);
+
+            draw_rect_dsc_t rect = {0};
+            rect.image = &image;
+            EPIC_AreaTypeDef tile = {x, y, x + tw - 1, y + th - 1};
+            result = draw_masked_rect(dst, &op->mask, masks, &tile, &rect, NULL, NULL, NULL, 0);
+            HAL_StatusTypeDef wait_ret = Call_Hal_Api(HAL_API_ALL_STOP, NULL, NULL, NULL);
+            if (wait_ret != HAL_OK && result == RT_EOK) result = -RT_ERROR;
+        }
+    }
+    if (radius > 0) drv_epic_mask_free_param(&radius_mask);
+    epic_free(pixels);
+    return result;
+}
+
 static rt_err_t render_rectangle(drv_epic_operation *p_operation, EPIC_LayerConfigTypeDef *dst, const EPIC_AreaTypeDef *p_clip_area)
 {
     const int32_t SPLIT_LIMIT = 100;
@@ -1160,7 +1341,8 @@ static rt_err_t render_rectangle(drv_epic_operation *p_operation, EPIC_LayerConf
 
     rect_desc.is_grad = p_operation->desc.rectangle.grad_color_en;
     rect_desc.p_grad_color = &p_operation->desc.rectangle.grad_color;
-    rect_desc.p_rect_area = p_rect_area;
+    rect_desc.p_rect_area = p_operation->desc.rectangle.grad_area_en ?
+                            &p_operation->desc.rectangle.grad_area : p_rect_area;
     rect_desc.argb8888 = p_operation->desc.rectangle.argb8888;
 
     /*Get the real radius*/
@@ -2490,13 +2672,20 @@ static void render_image(drv_epic_operation *p_operation, EPIC_LayerConfigTypeDe
 }
 
 
-static void render_fill(drv_epic_operation *p_operation, EPIC_LayerConfigTypeDef *dst, const EPIC_AreaTypeDef *p_clip_area)
+static rt_err_t render_fill(drv_epic_operation *p_operation, EPIC_LayerConfigTypeDef *dst,
+                        const EPIC_AreaTypeDef *p_clip_area)
 {
+    if (p_operation->desc.fill.type == DRV_EPIC_FILL_GRADIENT)
+    {
+        return render_gradient(p_operation, dst, p_clip_area);
+    }
+
     uint32_t argb8888 = (((uint32_t)p_operation->desc.fill.opa) << 24)
                         | (((uint32_t)p_operation->desc.fill.r) << 16)
                         | (((uint32_t)p_operation->desc.fill.g) << 8)
                         | (((uint32_t)p_operation->desc.fill.b) << 0);
     draw_fill(dst, &p_operation->mask, p_clip_area, argb8888);
+    return RT_EOK;
 }
 
 
@@ -2735,8 +2924,16 @@ static rt_err_t render(drv_epic_render_list_t list)
                     break;
 
                 case DRV_EPIC_DRAW_FILL:
-                    render_fill(p_operation, dst, &intersect_area);
+                {
+                    rt_err_t result = render_fill(p_operation, dst, &intersect_area);
+                    if (result != RT_EOK)
+                    {
+                        LOG_E("fill render failed: %d", result);
+                        Call_Hal_Api(HAL_API_ALL_STOP, NULL, NULL, NULL);
+                        return result;
+                    }
                     break;
+                }
 
                 case DRV_EPIC_DRAW_LINE:
                 {

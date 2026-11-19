@@ -57,11 +57,21 @@ void print_operation(const char *name, const drv_epic_operation *op)
 
     case DRV_EPIC_DRAW_FILL:
     {
-        LOG_E("Fill argb:%d,%d,%d,%d",
-              op->desc.fill.opa,
-              op->desc.fill.r,
-              op->desc.fill.g,
-              op->desc.fill.b);
+        if (op->desc.fill.type == DRV_EPIC_FILL_GRADIENT)
+        {
+            const drv_epic_gradient_t *gradient = &op->desc.fill.gradient;
+            LOG_E("Gradient fill area="AreaString" direction=%d extend=%d stops=%d opa=%d radius=%d",
+                  AreaParams(&gradient->area), gradient->direction, gradient->extend,
+                  gradient->stop_count, gradient->opa, gradient->radius);
+        }
+        else
+        {
+            LOG_E("Fill argb:%d,%d,%d,%d",
+                  op->desc.fill.opa,
+                  op->desc.fill.r,
+                  op->desc.fill.g,
+                  op->desc.fill.b);
+        }
     }
     break;
 

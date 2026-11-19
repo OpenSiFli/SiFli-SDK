@@ -13,6 +13,7 @@
 #define DRV_EPIC_TIMEOUT_MS 500
 
 #define DRV_EPIC_POLYGON_POINT_MAX 16
+#define DRV_EPIC_GRADIENT_STOP_MAX 16
 #define mono_layer_addr HPSYS_RAM1_BASE  //Any accessable address for mono layer, SRAM is better
 
 /* Arc image tiling dimensions.
@@ -144,6 +145,39 @@ typedef struct
 
 typedef struct
 {
+    uint8_t r, g, b, opa, frac;
+} drv_epic_gradient_stop_t;
+
+typedef struct
+{
+    EPIC_AreaTypeDef area;
+    uint16_t radius;
+    uint8_t direction;
+    uint8_t extend;
+    uint8_t stop_count;
+    uint8_t opa;
+    drv_epic_gradient_stop_t stops[DRV_EPIC_GRADIENT_STOP_MAX];
+    int32_t p[8]; /* linear start/end, radial focal/focal extent/end/end extent, or conical center */
+    int16_t start_angle, end_angle;
+} drv_epic_gradient_t;
+
+typedef enum
+{
+    DRV_EPIC_FILL_SOLID = 0,
+    /* CPU-generated gradient colors; EPIC four-corner interpolation cannot
+     * directly generate radial gradients or other unsupported color patterns. */
+    DRV_EPIC_FILL_GRADIENT,
+} drv_epic_fill_type_t;
+
+typedef struct
+{
+    uint8_t type;
+    uint8_t r, g, b, opa;
+    drv_epic_gradient_t gradient;
+} drv_epic_fill_t;
+
+typedef struct
+{
     drv_epic_op_type_t  op;
     EPIC_AreaTypeDef clip_area;
     EPIC_LayerConfigTypeDef mask;
@@ -161,13 +195,7 @@ typedef struct
             uint8_t g;
             uint8_t b;
         } blend;
-        struct
-        {
-            uint8_t r;
-            uint8_t g;
-            uint8_t b;
-            uint8_t opa;
-        } fill;
+        drv_epic_fill_t fill;
         struct
         {
             uint32_t color_mode;
@@ -203,10 +231,12 @@ typedef struct
             uint16_t top_fillet : 1;
             uint16_t bot_fillet : 1;
             uint16_t grad_color_en : 1;
-            uint16_t reserved  : 13;
+            uint16_t grad_area_en : 1;
+            uint16_t reserved  : 12;
 
             uint32_t argb8888;
             rect_vertex_color_t grad_color;
+            EPIC_AreaTypeDef grad_area; /* Optional mapping area; geometry stays in area. */
             drv_epic_rect_image_t *bg_image;
         } rectangle;
         struct
