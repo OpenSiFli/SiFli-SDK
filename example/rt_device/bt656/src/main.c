@@ -102,6 +102,15 @@ static int camera_snapshot(int loops, rt_int32_t tmo)
     int i;
     int ret;
 
+    /* camera_lvgl borrows show_fb as its second draw buffer; taking a snapshot
+     * would repoint the LCDC at that canvas before camera_show_once() gets a
+     * chance to reject the request. Check before touching the display. */
+    if (camera_lvgl_running())
+    {
+        rt_kprintf("[camera] camera_lvgl is running, 'camera_lvgl stop' first\n");
+        return -RT_EBUSY;
+    }
+
     /* Single-frame and continuous preview are mutually exclusive */
     ret = camera_preview_stop();
     if (ret != RT_EOK)

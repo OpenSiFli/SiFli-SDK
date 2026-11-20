@@ -1,17 +1,17 @@
 # BT.656 例程（dpi-hdk-lb57e）
 
-源码路径: example/rt_device/bt656
+源码路径：`example/rt_device/bt656`
 
-演示 `customer/peripherals/camera/bt656` 的通用 BT.656 接口（`bt656.h`）：
-单帧（snapshot）、逐帧（frame）和连续流（stream）三种用法都建立在同一条
-连续采集路径上，画面显示到 1024×600 DPI 屏。
+本示例演示 `customer/peripherals/camera/bt656` 的通用 BT.656 接口：从 ARK7128
+解码模块取 CVBS / AHD 720P 的 YUV422 帧，经 EPIC 硬件转成 RGB565，显示到
+1024×600 DPI 屏。提供两种预览方式：
 
-## 用法
+- `camera stream`：原生预览，不依赖 LVGL；
+- `camera_lvgl start`：把摄像头画面作为 LVGL 图片控件显示，可叠加 UI。
 
-下面的小节只列必要步骤；SDK 配置、构建与烧录的完整步骤见
-[SiFli-SDK 快速入门](https://docs.sifli.com/projects/sdk/latest/sf32lb52x/quickstart/index.html)。
+## 1. 快速开始
 
-### 编译与运行
+### 1.1 编译
 
 在已加载 SDK 环境的 shell 里执行：
 
@@ -20,14 +20,21 @@ cd example/rt_device/bt656/project
 scons --board=dpi-hdk_lb57eybbn6_n16_qspi -j8
 ```
 
-烧写到板子后，串口为 `uart1`、波特率 1000000（`CONFIG_CONSOLE_UART1=y`、
-`CONFIG_RT_SERIAL_DEFAULT_BAUDRATE=1000000`）。
+### 1.2 烧录与串口
 
-## 支持的开发板
+把 `project/build_dpi-hdk_lb57eybbn6_n16_qspi_hcpu/` 下的产物烧到板子。
+串口为 `uart1`，波特率 `1000000`。
 
-- `dpi-hdk_lb57eybbn6_n16_qspi`（板卡代号 dpi-hdk-lb57e，SF32LB57x HCPU）
+### 1.3 最短验证
 
-### 硬件需求
+```text
+msh /> camera stream
+...
+msh /> camera stop
+msh /> camera_lvgl start
+...
+msh /> camera_lvgl stop
+```
 
 - `camera init` 打印 `ready: AHD 720P25/30` 或 `CVBS NTSC/PAL`，并带 `signal locked`；
 - `camera stream` 后画面铺满显示区，AHD 为 1024×576 居中等比留边；
@@ -177,44 +184,43 @@ bt656_get() 借一帧
 - 模拟视频源：CVBS（NTSC/PAL）或 AHD 720P（25/30 fps），接模块 VIN2；
 - 1024×600 DPI 屏（本板自带）。
 
-### 软件需求
+### 4.3 软件
 
-- 已加载 SDK 环境（`export.ps1` / `export.sh`），`scons` 与 `sdk.py` 可执行；
-- 可选：LVGL v8（`CONFIG_PKG_USING_LITTLEVGL2RTT=y`）及其应用配置，
-  只有 `camera_lvgl` 预览需要，见“LVGL 集成示例”。
+- 已加载 SDK 环境（`export.ps1` / `export.sh`）；
+- `camera_lvgl` 需要 LVGL v8：`CONFIG_PKG_USING_LITTLEVGL2RTT=y`、
+  `CONFIG_LVGL_V8=y`、`CONFIG_RT_USING_MEMHEAP=y` 及 Montserrat 字体；
+- 工程 `project/proj.conf` 已包含上述配置。
 
-### 配置项目
+### 4.4 menuconfig
 
 | 项 | 位置 |
 |---|---|
-| 视频输入格式（NTSC / PAL / AHD 25 / AHD 30） | `menuconfig` → `Board Peripherals` → `Camera` → `BT.656 Camera` → `Decoder chip` → `ARK7128` → `Video input format` |
-| LVGL 预览（可选） | 顶层选项 `BT.656 + LVGL preview demo`（依赖 `CONFIG_PKG_USING_LITTLEVGL2RTT=y`） |
-| LCD 型号 / 背光 | `project/proj.conf` |
-| I2C / DCMI 引脚 | 板级 `bsp_pinmux.c` 配置（`BSP_USING_BT656` 块） |
+| 视频输入格式 | `Board Peripherals` → `Camera` → `BT.656 Camera` → `Decoder chip` → `ARK7128` → `Video input format` |
+| LVGL 预览 | 顶层 `BT.656 + LVGL preview demo` |
+| LCD / 背光 | `project/proj.conf` |
+| I2C / DCMI 引脚 | 板级 `bsp_pinmux.c` 的 `BSP_USING_BT656` 块 |
 
 ```bash
 cd example/rt_device/bt656/project
 sdk.py menuconfig --board=dpi-hdk_lb57eybbn6_n16_qspi
 ```
 
-## 示例输出
+## 5. 命令与输出
 
-`main()` 打印横幅和用法，采集不会自动开始（下面只摘录这两部分，前面还有
-其它组件的启动日志）：
+启动横幅：
 
-```
+```text
 ===== BT.656 camera demo (dpi-hdk-lb57e) =====
 usage:
   camera snapshot [loops] [timeout_ms]  capture & show N frames (default 1, 1000 ms)
-  camera frame [interval_ms]            continuous frame mode (default 0 ms)
   camera stream [interval_ms]           continuous stream mode (default 0 ms)
   camera init                           initialize decoder
   camera stop                           stop continuous display
   camera cpu                            print CPU usage (last ~2 s window)
   camera info                           print camera status
-msh >
 ```
 
+<<<<<<< HEAD   (0cd56a fix(board/eh-lb520): use project level ptab for 1MB SiP NOR)
 `camera init` 之后确认解码器（`camera info` 会打印读到的芯片 ID）。下面只摘录
 `[camera]` 开头的行。驱动自身还会打印 `[I/bt656]`、`[I/ark7128.*]` 这类
 `LOG_I/LOG_W` 日志：默认配置 `RT_DEBUG=y`（`rtos/rtthread/src/Kconfig`）时
@@ -234,61 +240,69 @@ msh /> camera init
 
 相机功能由一条 `camera` 命令提供，LVGL 预览另有 `camera_lvgl`：
 
+=======
+>>>>>>> CHANGE (350f5c feat(example/rt_device/bt656): add LVGL preview mode for UI )
 | 命令 | 说明 |
 |---|---|
-| `camera snapshot [loops] [timeout_ms]` | 起流取 N 帧再停流，默认 1 帧 / 1000 ms |
-| `camera frame [interval_ms]` | 连续预览（与 stream 同一条采集路径） |
-| `camera stream [interval_ms]` | 连续预览（与 frame 同一条采集路径） |
-| `camera init` | 初始化采集层，打印格式与锁定状态 |
-| `camera stop` | 停止连续显示 |
-| `camera cpu` | 打印 CPU 占用率（最近约 2 s 窗口） |
-| `camera info` | 打印格式、锁定状态、预览状态、CPU 信息 |
-| `camera help` | 打印用法（不带子命令时同样打印） |
-| `camera_lvgl start` / `stop` | LVGL 图像控件预览（需在 menuconfig 里打开 `BT.656 + LVGL preview demo`） |
-
-`interval_ms` 是两帧之间的最小间隔，`0`（默认）表示全速。`frame` 与 `stream`
-目前完全等价：都走同一条连续采集路径，只有 `camera info` 打印的模式名不同。
+| `camera init` | 初始化解码器，打印格式和锁定状态 |
+| `camera snapshot [loops] [timeout_ms]` | 起流取 N 帧再停流 |
+| `camera stream [interval_ms]` | 连续预览 |
+| `camera stop` | 停止连续预览 |
+| `camera cpu` | 打印最近约 2 s 的 CPU 占用率 |
+| `camera info` | 打印格式、信号、预览状态和 CPU |
+| `camera_lvgl start` / `stop` | LVGL 图片控件预览（需启用 LVGL demo） |
 
 示例：
 
-```
-msh /> camera snapshot             # 采一帧
-msh /> camera snapshot 10          # 起流取 10 帧
-msh /> camera frame                # 连续预览，约 27~30 fps
-msh /> camera stream 100           # 连续预览，每帧至少间隔 100 ms
+```text
+msh /> camera init
+[camera] ready: CVBS NTSC, signal locked
+
 msh /> camera info
 [camera] format : CVBS NTSC (720x240, stride 1440, interlaced field)
 [camera] signal : locked (chip id 0x7128)
 [camera] stats  : captured=120, dropped=0, errors=0
 [camera] preview: running, mode=frame, captured=120, failed=0
 [camera] cpu    : 45.2% (last ~2 s window)
+
 msh /> camera stop
+[camera] stopped
+
+msh /> camera stream
+[camera] 29.9 fps, 33 ms/frame, fail=0, cpu 3.6%
 ```
 
-运行中每 2 秒打印一行统计（fps 为预览启动以来的累计平均值）：
+AHD 时 `format` 为 `AHD 720P25/30 (1280x720, stride 2560, progressive)`。
 
-```
-[camera] 29.1 fps, 34 ms/frame, fail=0, cpu 45.2%
-```
+## 6. 注意事项
 
-## 示例解析（可选）
+### 6.1 推荐做法
 
-### 上电行为
+- 先 `camera init` 确认 `signal locked`，再启动预览；
+- 连续预览用 `camera stream`；需要 UI 时用 `camera_lvgl`；
+- 切换模式前先停当前模式：`camera stop` 或 `camera_lvgl stop`；
+- 等 EPIC 整图完成后再切 LCDC 基址；完成标志用 `epic_sema`（或用户回调），
+  不要按块计数、不要用固定延时；
+- 1:1 裁剪时保持 504 分块（偶数），保证 YUV422 色度对齐；
+- 切基址尽量放在 VBI/行中断；当前例程在 flush 完成点切，若出现切基址黑边，
+  应改用 VBI/行中断，不要用开环延时猜消隐；
+- LVGL 路径每帧有整屏 clean；CPU 敏感时推荐只清 FPS label 区域，图像区域
+  交给 EPIC 的 `gpu_lock`，但不要漏掉 CPU 写过的像素。
 
-1. `bt656_init()`：调用 ARK7128 芯片适配层的 `init()`（配置 I2C1、
-   读 ID、下发当前格式寄存器表），再初始化 DMA、链接 DCMI 句柄并打开
-   DCMI 中断（`HAL_DCMI_Init()` 在 `bt656_start()` 里执行）；
-2. 显示不会自动开始，需要执行 `camera stream` / `camera frame` /
-   `camera snapshot`（内部调用 `bt656_start()`，一次完成重锁相、DCMI 初始化
-   和开流）。
+### 6.2 不要这样做
 
-> 驱动在 2026-11 做了两层拆分：应用只包含 `bt656.h`，使用
-> `bt656_start/get/release/stop`；具体解码芯片通过 `bt656_decoder_ops`
-> 注册，换芯片不需要改应用。前后对照见
-> [`customer/peripherals/camera/bt656/docs/接口改造说明.md`](../../../customer/peripherals/camera/bt656/docs/接口改造说明.md)。
+- 不要在 EPIC 还没完成时切基址，否则会切到写了一半的画布；
+- 不要在中断里等 `epic_sema`；等待放在线程里；
+- 不要在两块画布之间 memcpy，拷贝到正在扫描的画布等于没有双缓冲；
+- 不要在 `camera_lvgl` 运行时执行 `camera snapshot` 或 `camera stream`；
+- 不要把 AHD 先转成 RGB 中间图再显示，零拷贝描述符直接交给 EPIC 即可；
+- 不要把 1:1 YUV 的切块从 504 改成 505，否则第二块从半个色度对开始，整块
+  红蓝互换；
+- 不要在扫描中的画布上直接写像素；写 back canvas，完成后切基址。
 
-### 三种命令的实际行为
+## 7. CPU 与内存
 
+<<<<<<< HEAD   (0cd56a fix(board/eh-lb520): use project level ptab for 1MB SiP NOR)
 | | snapshot | frame | stream |
 |---|---|---|---|
 | 触发 | `camera snapshot` | `camera frame` | `camera stream` |
@@ -296,7 +310,11 @@ msh /> camera stop
 | 完成判据 | CVBS: GPDMA 传输完成；AHD: 循环 DMA 的 HT/TC | 同左 | 同左 |
 | 结束 | 取够帧数后 `bt656_stop()` | `camera stop` | `camera stop` |
 | 适用 | 抓图/调试 | 连续预览 | 连续预览 |
+=======
+### 7.1 CPU 占用率
+>>>>>>> CHANGE (350f5c feat(example/rt_device/bt656): add LVGL preview mode for UI )
 
+<<<<<<< HEAD   (0cd56a fix(board/eh-lb520): use project level ptab for 1MB SiP NOR)
 三种命令都走同一条采集路径：`bt656_get()` 借一帧 → 渲染 →
 `bt656_release()` 归还。缓冲由驱动固定分配，显示慢时直接丢弃新帧（计入
 `dropped`），内存不会堆积，因此预览只需要一个线程。
@@ -415,44 +433,24 @@ msh /> camera_lvgl stop
 
 参照 `example/system/cpu_usage_profiler` 接入 SDK 自带的 CPU Usage Profiler，
 `project/proj.conf` 已默认打开：
+=======
+`project/proj.conf` 默认打开：
+>>>>>>> CHANGE (350f5c feat(example/rt_device/bt656): add LVGL preview mode for UI )
 
 ```conf
 CONFIG_USING_CPU_USAGE_PROFILER=y
 CONFIG_CPU_USAGE_METRICS_ENABLED=y
 CONFIG_CPU_USAGE_METRICS_PRINT_DIRECTLY=y
-CONFIG_CPU_USAGE_METRICS_PRINT_PERIOD=10
 ```
 
-- `camera cpu`：打印最近约 2 s 的 CPU 占用率；
-- `camera info`：末尾附带 CPU 占用率；
-- `camera frame` / `camera stream` 的运行统计行会附带 `cpu xx.x%`；
-- 启用 ULOG 后，系统每 10 s 打印一次各线程负载（`CPU Usage Metrics`）。
-  **注意**：该表格和 SDK 的 `cpu` 命令通过 `LOG_I` 输出，需要
-  `CONFIG_RT_USING_ULOG=y`；当前 `proj.conf` 没有启用 ULOG，因此这两项
-  在本工程里没有输出，而 `camera cpu` / `camera info` / 统计行使用
-  `rt_kprintf`，不受影响。启用 ULOG 后的示例（数值仅示例）：
+- `camera cpu`：最近约 2 s 的 CPU 占用率；
+- `camera info`：末尾附带 CPU；
+- `camera frame` / `camera stream` 的统计行附带 `cpu xx.x%`。
 
-```
-============================
-CPU Usage:   36.20/  50.01 (  72.39%)
-========================================================
-thread      run_time(s)    load(%)
---------------------------------------------------------
-[ark_prev]:   24.10   48.19%
-[tidle   ]:   13.81   27.61%
-[tshell  ]:    0.05    0.10%
-```
+CPU 敏感时，优先减少 LVGL 路径的整屏 cache clean；EPIC 路径的主要开销在
+YUV→RGB 合成和每帧一次层切换。
 
-- SDK 还提供 shell 命令：`cpu`（立即打印统计）、`cpu_prof_reset`（清零）、
-  `cpu_prof_deinit` / `cpu_prof_init`（关/开采集钩子）；其中 `cpu` 的输出依赖
-  ULOG（原因同上）；
-- Metrics 依赖 `thread->user_data` 记录线程运行时间，因此要求
-  `RT_USING_PTHREADS` 关闭（当前工程满足）；
-- `cpu_get_usage()` 返回最近一个约 2 s 统计区间的占用率，不是瞬时采样；
-- 不想测量时把上面 4 行配置去掉再重编译即可，代码会自动走
-  "未启用 profiler" 的打印分支。
-
-### 内存（PSRAM）
+### 7.2 内存
 
 | 用途 | CVBS | AHD | 位置 |
 |---|---|---|---|
@@ -460,19 +458,25 @@ thread      run_time(s)    load(%)
 | `show_fb` | 1,228,800 B | 同左 | PSRAM2（`frambuf`） |
 | LVGL `buf1_1` | 1,228,800 B | 同左 | PSRAM2（`frambuf`） |
 
-CVBS 的流缓冲每块按最大的 CVBS 格式（PAL 1440×288）预留：NTSC 一场只有
-345,600 B 有效数据，缓冲仍是 414,720 B。CVBS 的流缓冲加画布共约 2.4 MB，
-都在 PSRAM1。AHD 的流缓冲使用 `frambuf` 段，放到 PSRAM2（链接脚本的
-`l2_non_ret_bss_frambuf*` 规则；本板需确认第二片 PSRAM 可用）。
+PSRAM2 只放两块全屏画布，共约 2.4 MB；不启用 `LV_FB_TWO_*`，不分配
+`buf1_2`。`camera stream` 在 LVGL 未运行时借用 `buf1_1` 作为 back canvas。
 
-## 异常诊断
+## 8. 异常诊断
 
-> 下面两条 `[W/bt656]` 是驱动的 `LOG_W`：默认 `RT_DEBUG=y` 时可见，关闭
-> `RT_DEBUG` 后会被编译掉。不依赖日志时，用 `camera info` 的 `signal` 与
-> `stats`（`errors` 是否增长）以及预览线程的 `[camera] N captures failed
-> (ret=...)` 判断：`ret=-2`（`-RT_ETIMEOUT`）表示一直取不到帧，
-> `ret=-8`（`-RT_EIO`）表示采集已停止。
+- `camera info` 打印 `format not configured`：还没有成功执行 `bt656_init()`，
+  先 `camera init`；
+- `chip id 0x0000`：I2C 读不到 ARK7128，检查模块供电和 I2C1（`PA22`/`PA23`）；
+- `signal: no lock`：确认模拟源接 VIN2，制式与 `Video input format` 一致；
+- 连续取帧超时：驱动会按信号状态打印 `no frame in N ms, restart capture` 或
+  `no frame in N ms, no signal, waiting for source`；
+- 预览线程连续 50 次失败会打印 `[camera] 50 captures failed (ret=-2), check signal`，
+  线程不会退出；
+- 固定横向/纵向偏移：先核对 `ESCR`/`ESUR` 的码值和掩码，不要用
+  `CWSTRT.VST`/`HOFFCNT` 或显示侧偏移把它写死；
+- `dcmi error 0x1/0x2/0x4/0x40`：分别对应 OVR、FSM/同步、pack size、DMA 错误，
+  优先检查信号、PCLK 和 DCMI 配置。
 
+<<<<<<< HEAD   (0cd56a fix(board/eh-lb520): use project level ptab for 1MB SiP NOR)
 - `camera info` 打印 `format not configured`：还没有成功执行 `bt656_init()`
   （先执行 `camera init`；它失败时会打印 `decoder init failed`）；`chip id 0x0000`
   表示 I2C 读不到芯片，检查模块供电与 I2C1（`PA22`/`PA23`）接线。
@@ -482,7 +486,16 @@ CVBS 的流缓冲每块按最大的 CVBS 格式（PAL 1440×288）预留：NTSC 
     （AHD/CVBS 相同），随后复位 DCMI 重新起流；
   - 无信号：打印 `[W/bt656] no frame in N ms, no signal, waiting for source`
     （约每秒最多一次），不复位 DCMI，等信号恢复。
+=======
+## 9. 已知限制
+>>>>>>> CHANGE (350f5c feat(example/rt_device/bt656): add LVGL preview mode for UI )
 
+<<<<<<< PATCH SET (cb46fa feat(example/rt_device/bt656): add LVGL preview mode for UI )
+<<<<<<< HEAD   (0cd56a fix(board/eh-lb520): use project level ptab for 1MB SiP NOR)
+  预览线程连续 50 次失败后打印
+  `[camera] 50 captures failed (ret=-2), check signal`（`-2` 即
+  `-RT_ETIMEOUT`），之后每 50 次再打印一次，线程不退出。
+=======
 - `camera stream` 和 `camera_lvgl` 共用两块画布，必须互斥运行；
 - AHD 和 CVBS NTSC 只有 2 块流缓冲，显示慢时驱动会覆盖/丢帧，这是设计上接受的代价；
 - EPIC 单次输出上限 505；1:1 路径用 504 分块，缩放路径由驱动按 505 分块，
@@ -524,6 +537,7 @@ AHD 通过 menuconfig 的 `Video input format` 选择：25 fps 源选
 `waiting for a valid frame`（尚未锁上，不复位），检查信号/PCLK；若是
 `re-sync capture`（已有帧在流，驱动复位 DCMI 并丢弃重同步后的第一个边界），
 频繁出现说明链路不稳，优先查 PCLK 与信号完整性。
+>>>>>>> BASE      (8d7bbc feat(example/rt_device/bt656): add AHD 720P support with sca)
 
 ### 已知限制
 
@@ -537,4 +551,19 @@ AHD 通过 menuconfig 的 `Video input format` 选择：25 fps 源选
 
 - 驱动与板级连接说明：[`customer/peripherals/camera/bt656/README.md`](../../../customer/peripherals/camera/bt656/README.md)
 - 接口演进与缓冲所有权：[`customer/peripherals/camera/bt656/docs/接口改造说明.md`](../../../customer/peripherals/camera/bt656/docs/接口改造说明.md)
+=======
+- `camera stream` 和 `camera_lvgl` 共用两块画布，必须互斥运行；
+- AHD 和 CVBS NTSC 只有 2 块流缓冲，显示慢时驱动会覆盖/丢帧，这是设计上接受的代价；
+- EPIC 单次输出上限 505；1:1 路径用 504 分块，缩放路径由驱动按 505 分块，
+  缩放接缝是否像素级无缝需上板确认；
+- 切基址在 flush 内完成，不在 VBI；极端情况下可能出现切基址黑边，需要
+  VBI/行中断才能彻底消除；
+- LVGL 路径只支持 packed YUV422 且 `stride == 2 * width` 的帧
+  （CVBS 和当前 AHD 配置都满足）；`lv_img_dsc_t` 没有 stride 字段；
+- PCLK 信号完整性不足会导致偶发丢码（颜色错乱、漏码），属于硬件问题。
+
+## 10. 参考文档
+
+- BT.656 驱动与板级连接：[`customer/peripherals/camera/bt656/README.md`](../../../customer/peripherals/camera/bt656/README.md)
+>>>>>>> CHANGE (350f5c feat(example/rt_device/bt656): add LVGL preview mode for UI )
 - CPU 占用率：[`example/system/cpu_usage_profiler`](../system/cpu_usage_profiler/README.md)

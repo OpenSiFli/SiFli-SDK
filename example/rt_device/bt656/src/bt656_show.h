@@ -103,6 +103,48 @@ camera_preview_mode_t camera_preview_mode(void);
  */
 void camera_preview_stats(rt_uint32_t *frames, rt_uint32_t *fails);
 
+/**
+ * @brief Query whether the LVGL preview owns the capture path.
+ *
+ * @details The native preview and the LVGL preview both consume bt656_get()
+ *          frames and own the LCD, so only one of them may run at a time. This
+ *          returns the LVGL side of that state; when the LVGL demo is compiled
+ *          out it always returns RT_FALSE.
+ *
+ * @return RT_TRUE when the camera_lvgl demo is active.
+ */
+rt_bool_t camera_lvgl_running(void);
+
+/**
+ * @brief Borrow the full-screen RGB565 canvas.
+ *
+ * @param[out] size Canvas size in bytes (may be NULL).
+ *
+ * @return Canvas address, or RT_NULL when the canvas is unavailable.
+ *
+ * @note The canvas belongs to the native preview, and `camera_lvgl` reuses it
+ *       as its second (back) draw buffer. External callers must not touch it
+ *       while either `camera stream` or `camera_lvgl` is running;
+ *       camera_show_once() rejects that case.
+ */
+rt_uint8_t *camera_show_canvas(rt_uint32_t *size);
+
+/**
+ * @brief Borrow LVGL's full-screen canvas as the native preview's back buffer.
+ *
+ * @param[out] size Canvas size in bytes (may be NULL).
+ *
+ * @return `buf1_1`, or RT_NULL when the LVGL demo is not compiled or
+ *         `camera_lvgl` is currently running.
+ *
+ * @note `camera stream` and `camera_lvgl` are mutually exclusive. The native
+ *       preview uses this canvas as its second (back) buffer so it can switch
+ *       the LCDC layer after EPIC completed, without allocating a third 1.2 MB
+ *       buffer. Returns RT_NULL when the LVGL demo is not built, in which case
+ *       the native preview stays single-buffered.
+ */
+rt_uint8_t *camera_lvgl_canvas(rt_uint32_t *size);
+
 #ifdef __cplusplus
 }
 #endif

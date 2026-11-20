@@ -3,7 +3,11 @@ from building import *
 # Add source code
 src = Glob('*.c')
 
-# The driver group adds its own include path
-group = DefineGroup('Applications', src, depend = [''])
+# Put the one full-screen LVGL draw buffer in the PSRAM2 frambuf section
+# (HCPU SRAM is too small for 1024x600x2). No drv_lcd_fb/PTC DMA is used:
+# with the camera running, the LCDC PTC DMA channel allocation conflicts with
+# the DCMI DMA channel.
+group = DefineGroup('Applications', src, depend = [''],
+                    CPPDEFINES=['FRAME_BUFFER_IN_PSRAM'])
 
 Return('group')
