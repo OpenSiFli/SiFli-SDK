@@ -16,8 +16,10 @@
  * Key points:
  *   - The panel is RAMLESS DPI with line-buffer bypass: draw_rect can only cover
  *     the full screen, and the PTC state machine keeps scanning whatever buffer
- *     was handed to it first. So the scan start is pointed at show_fb only once,
- *     then every frame just updates the canvas;
+ *     was handed to it. When a second canvas is available (LVGL's buf1_1 while
+ *     camera_lvgl is not running), each completed frame is handed to the LCDC
+ *     and the scan base is switched; otherwise the scan starts on show_fb once
+ *     and every frame updates that canvas in place;
  *   - RTGRAPHIC_CTRL_SET_BUF_FORMAT(RGB565) must come first, otherwise the layer
  *     data_format is 0 and HAL_LCDC_GetPixelSize() asserts;
  *   - Only EPIC hardware conversion is used (EPIC_INPUT_YUV422_PACKED_UYVY ->
@@ -99,8 +101,42 @@
 #define FB_LINE_BYTES   (LCD_HOR_RES_MAX * 2)
 #define FB_BYTES        (FB_LINE_BYTES * LCD_VER_RES_MAX)
 
-/** Full-screen RGB565 canvas (1024*600*2 = 1.2 MB), non-retained PSRAM section */
-L2_NON_RET_BSS_SECT(bt656_show, ALIGN(64) static rt_uint8_t show_fb[FB_BYTES]);
+/** Full-screen RGB565 canvas (1024*600*2 = 1.2 MB).
+ *
+ * Kept in the PSRAM2 frambuf section: the AHD capture pool now uses PSRAM1 so
+ * that PSRAM2 is free for both this canvas and LVGL's full-screen framebuffer.
+ */
+L2_NON_RET_BSS_SECT(frambuf, ALIGN(64) static rt_uint8_t show_fb[FB_BYTES]);
+
+/** Double-buffer roles for the native preview. `show_front` is being scanned,
+ *  `show_back` is being composed, `show_target` is the canvas the current
+ *  render writes into. With no second canvas all three point at show_fb and
+ *  show_swap() is a no-op. */
+static rt_uint8_t *show_target = show_fb;
+static rt_uint8_t *show_front = show_fb;
+static rt_uint8_t *show_back = show_fb;
+static rt_uint8_t *show_second = RT_NULL;
+
+/** @brief Borrow the full-screen RGB565 canvas (see bt656_show.h).
+ *
+ * @param[out] size Canvas size in bytes.
+ *
+ * @return The full-screen RGB565 canvas.
+ *
+ * @note The canvas belongs to the native preview and is reused by
+ *       `camera_lvgl` as its second draw buffer. The canvas is placed in the
+ *       PSRAM2 frambuf section and is cacheable: a caller that writes it from
+ *       the CPU must clean the cache before the LCDC/PTC reads it.
+ */
+rt_uint8_t *camera_show_canvas(rt_uint32_t *size)
+{
+    if (size != RT_NULL)
+    {
+        *size = (rt_uint32_t)sizeof(show_fb);
+    }
+
+    return show_fb;
+}
 
 static rt_device_t show_lcd;
 static struct rt_semaphore show_done;
@@ -197,7 +233,7 @@ static rt_bool_t show_epic_begin(void)
 }
 
 /** @brief EPIC result bookkeeping: failure accounting/rate-limited log, and the
- *         cache maintenance for the rows EPIC wrote into show_fb.
+ *         cache maintenance for the rows EPIC wrote into the target canvas.
  *
  * @param[in] ok RT_FALSE when a blend failed
  * @param[in] dy First canvas row written
@@ -219,10 +255,10 @@ static rt_bool_t show_epic_report(rt_bool_t ok, rt_int32_t dy, rt_int32_t h)
         return RT_FALSE;
     }
 
-    /* EPIC writes show_fb through DMA; the CPU must drop the stale cache lines
-     * for these rows */
+    /* EPIC writes the target canvas through DMA; the CPU must drop the stale
+     * cache lines for these rows */
 #if defined(__DCACHE_PRESENT) && (__DCACHE_PRESENT == 1U)
-    SCB_InvalidateDCache_by_Addr((uint32_t *)(show_fb + dy * FB_LINE_BYTES),
+    SCB_InvalidateDCache_by_Addr((uint32_t *)(show_target + dy * FB_LINE_BYTES),
                                  (int32_t)(h * FB_LINE_BYTES));
 #endif
     __DSB();
@@ -302,7 +338,7 @@ static rt_bool_t show_epic_blend_window(const rt_uint8_t *src, rt_int32_t src_st
      * overwrite the white border around the video every frame.
      */
     HAL_EPIC_LayerConfigInit(&out);
-    out.data = show_fb + ((rt_uint32_t)dy * LCD_HOR_RES_MAX + (rt_uint32_t)dx) * 2U;
+    out.data = show_target + ((rt_uint32_t)dy * LCD_HOR_RES_MAX + (rt_uint32_t)dx) * 2U;
     out.color_mode = EPIC_COLOR_RGB565;
     out.width = (uint16_t)dst_w;
     out.height = (uint16_t)dst_h;
@@ -625,14 +661,21 @@ static rt_err_t show_blit(const struct bt656_frame *frame)
     return RT_EOK;
 }
 
-/** @brief Fill the whole canvas with white: the panel scans show_fb by itself,
- *         so clearing the cache after changing the content is enough.
+/** @brief Fill one canvas with a byte value and clean the D-cache.
+ *
+ * @param[in] canvas Canvas to fill; RT_NULL is ignored.
+ * @param[in] value  RGB565 byte value (0xFF is white).
  */
-static void show_canvas_white(void)
+static void show_canvas_fill(rt_uint8_t *canvas, rt_uint8_t value)
 {
-    memset(show_fb, 0xFF, sizeof(show_fb));
+    if (canvas == RT_NULL)
+    {
+        return;
+    }
+
+    memset(canvas, value, FB_BYTES);
 #if defined(__DCACHE_PRESENT) && (__DCACHE_PRESENT == 1U)
-    SCB_CleanDCache_by_Addr((uint32_t *)show_fb, (int32_t)sizeof(show_fb));
+    SCB_CleanDCache_by_Addr((uint32_t *)canvas, (int32_t)FB_BYTES);
 #endif
     __DSB();
 }
@@ -718,22 +761,21 @@ static int show_init(void)
     return RT_EOK;
 }
 
-/** @brief Point the LCDC continuous scan start at show_fb -- only once per boot.
+/** @brief Make the LCDC scan `canvas` (full screen) and wait for the switch.
  *
- * This is a RAMLESS DPI panel: the HAL uses the PTC state machine to move the
- * full-screen data from PSRAM into the SRAM line buffer block by block and
- * keeps scanning once it is set up. So after the first draw_rect, updating
- * show_fb and writing back the cache is enough to show new content.
+ * @details `draw_rect` is synchronous on this LCD; the async fallback waits on
+ *          the TX-complete semaphore. Used both for the first attach and for
+ *          each double-buffer swap.
  *
- * The caller must already hold show_lock.
+ * @return RT_EOK when the LCDC accepted the canvas.
  */
-static int show_attach_locked(void)
+static int show_lcd_send(const rt_uint8_t *canvas, rt_int32_t timeout_ms)
 {
     const struct rt_device_graphic_ops *ops;
 
-    if (show_attached)
+    if ((show_lcd == RT_NULL) || (canvas == RT_NULL))
     {
-        return RT_EOK;
+        return -RT_EINVAL;
     }
 
     ops = rt_graphix_ops(show_lcd);
@@ -744,36 +786,110 @@ static int show_attach_locked(void)
         return -RT_ENOSYS;
     }
 
-    /* White background: RGB565 0xFFFF, memset 0xFF byte-wise */
-    memset(show_fb, 0xFF, sizeof(show_fb));
-#if defined(__DCACHE_PRESENT) && (__DCACHE_PRESENT == 1U)
-    SCB_CleanDCache_by_Addr((uint32_t *)show_fb, (int32_t)sizeof(show_fb));
-#endif
-    __DSB();
-
     while (rt_sem_take(&show_done, 0) == RT_EOK)
     {
     }
 
     ops->set_window(0, 0, LCD_HOR_RES_MAX - 1, LCD_VER_RES_MAX - 1);
+
     if (ops->draw_rect != RT_NULL)
     {
-        ops->draw_rect((const char *)show_fb,
+        ops->draw_rect((const char *)canvas,
                        0, 0, LCD_HOR_RES_MAX - 1, LCD_VER_RES_MAX - 1);
     }
     else
     {
-        ops->draw_rect_async((const char *)show_fb,
+        ops->draw_rect_async((const char *)canvas,
                              0, 0, LCD_HOR_RES_MAX - 1, LCD_VER_RES_MAX - 1);
-        if (rt_sem_take(&show_done, rt_tick_from_millisecond(1000)) != RT_EOK)
+        if (rt_sem_take(&show_done, rt_tick_from_millisecond(timeout_ms)) != RT_EOK)
         {
-            LOG_W("lcd attach: tx timeout");
+            LOG_W("lcd switch tx timeout");
+            return -RT_ETIMEOUT;
         }
     }
 
-    show_attached = RT_TRUE;
-    LOG_I("lcd attached: panel now scans show_fb continuously");
     return RT_EOK;
+}
+
+/** @brief Point the LCDC continuous scan start at the front canvas.
+ *
+ * This is a RAMLESS DPI panel: the HAL uses the PTC state machine to move the
+ * full-screen data from PSRAM into the SRAM line buffer block by block and
+ * keeps scanning once it is set up. The front canvas is attached once per
+ * display init; with a second canvas, later frames use show_swap_target() to
+ * switch the base, otherwise they update the same canvas in place.
+ *
+ * The caller must already hold show_lock.
+ */
+static int show_attach_locked(void)
+{
+    rt_uint32_t second_size = 0U;
+    rt_uint8_t *second;
+
+    if (show_attached)
+    {
+        return RT_EOK;
+    }
+
+    /*
+     * Use LVGL's canvas as the native preview's back buffer when it is not in
+     * use (camera stream and camera_lvgl are mutually exclusive). No third
+     * 1.2 MB canvas is allocated; without LVGL the preview stays single-buffered.
+     */
+    second = camera_lvgl_canvas(&second_size);
+    if ((second == show_fb) || (second == RT_NULL) || (second_size < FB_BYTES))
+    {
+        second = RT_NULL;
+    }
+
+    show_second = second;
+    show_front = show_fb;
+    show_back = (second != RT_NULL) ? second : show_fb;
+    show_target = show_front;
+
+    /* White background: RGB565 0xFFFF, memset 0xFF byte-wise. Fill the front
+     * first, switch the LCDC to it, then initialize the back canvas. Writing
+     * the back before the switch could flash white on the canvas that is still
+     * being scanned. */
+    show_canvas_fill(show_front, 0xFFU);
+
+    if (show_lcd_send(show_front, 1000) != RT_EOK)
+    {
+        LOG_W("lcd attach: tx timeout");
+        return -RT_ETIMEOUT;
+    }
+
+    if (show_back != show_front)
+    {
+        show_canvas_fill(show_back, 0xFFU);
+    }
+
+    show_attached = RT_TRUE;
+    LOG_I("lcd attached: panel scans %p, back %p", (void *)show_front,
+          (void *)show_back);
+    return RT_EOK;
+}
+
+/** @brief Give the completed back canvas to the LCDC and swap the roles.
+ *
+ * @details Must be called after show_epic_draw() returned RT_EOK (EPIC complete).
+ */
+static void show_swap_target(void)
+{
+    if ((show_target == RT_NULL) || (show_target == show_front))
+    {
+        return;
+    }
+
+    if (show_lcd_send(show_target, 1000) != RT_EOK)
+    {
+        LOG_W("lcd swap: tx timeout");
+        return;
+    }
+
+    show_front = show_target;
+    show_back = (show_front == show_fb) ?
+                ((show_second != RT_NULL) ? show_second : show_fb) : show_fb;
 }
 
 /** @brief Render one frame with EPIC. The previous picture stays on screen when
@@ -794,6 +910,14 @@ int camera_show_once(rt_int32_t timeout_ms)
     struct bt656_frame frame;
     int ret;
 
+    /* camera_lvgl borrows show_fb as its second draw buffer: a snapshot here
+     * would overwrite the LVGL back canvas and corrupt the preview. */
+    if (camera_lvgl_running())
+    {
+        LOG_W("camera_lvgl is running, stop it first");
+        return -RT_EBUSY;
+    }
+
     if (!show_inited)
     {
         ret = show_init();
@@ -810,6 +934,9 @@ int camera_show_once(rt_int32_t timeout_ms)
     ret = show_attach_locked();
     if (ret == RT_EOK)
     {
+        /* A snapshot is a single frame on the front canvas (no swap). */
+        show_target = show_front;
+
         ret = bt656_get(&frame, (timeout_ms > 0) ? timeout_ms : 1000);
         if (ret == RT_EOK)
         {
@@ -881,7 +1008,15 @@ static void preview_entry(void *parameter)
         if (ret == RT_EOK)
         {
             show_lock_take();
+            /* Compose the whole frame into the back canvas; only after EPIC
+             * completed do we switch the LCDC to it. */
+            show_target = show_back;
             ret = show_render(&frame);
+            if (ret == RT_EOK)
+            {
+                show_swap_target();
+            }
+            show_target = show_front;
             show_lock_release();
 
             bt656_release(&frame);
@@ -998,11 +1133,11 @@ int camera_display_init(void)
     }
 
     show_lock_take();
+    /* The LCDC may currently scan camera_lvgl's buffer or another canvas:
+     * always point it back at show_fb when a preview starts. show_attach_locked()
+     * also clears both canvases. */
+    show_attached = RT_FALSE;
     ret = show_attach_locked();
-    if (ret == RT_EOK)
-    {
-        show_canvas_white();
-    }
     show_lock_release();
 
     return ret;
@@ -1016,6 +1151,11 @@ static int camera_preview_start_internal(camera_preview_mode_t mode,
 
     if (preview_run || (preview_thread != RT_NULL))
     {
+        return -RT_EBUSY;
+    }
+    if (camera_lvgl_running())
+    {
+        rt_kprintf("[camera] camera_lvgl is running, 'camera_lvgl stop' first\n");
         return -RT_EBUSY;
     }
     if (interval_ms < 0)
