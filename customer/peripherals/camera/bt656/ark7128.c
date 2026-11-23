@@ -30,20 +30,17 @@
 #include <rtdbg.h>
 
 /*
- * Buffer pool for continuous capture. Interlaced (CVBS) uses 3 blocks in
- * PSRAM1; progressive (AHD) needs 1.84 MB per frame, which does not fit twice
- * in PSRAM1, so it stays in PSRAM2 (the l2_non_ret_bss_frambuf* sections of the
- * linker script).
+ * Buffer pool for continuous capture. Its geometry is owned by the selected
+ * format (see ark7128_cfg.h): the ring formats (AHD and CVBS NTSC) use two
+ * frame-sized blocks, CVBS PAL keeps three field-sized blocks on the per-frame
+ * model. All stay in PSRAM1; PSRAM2 is reserved for the display framebuffers
+ * (the LVGL framebuffer and the native show_fb). IN_PSRAM2 is kept for
+ * configurations that need the pool in the l2_non_ret_bss_frambuf* sections
+ * instead.
  */
-#if defined(ARK7128_VIDEO_AHD_720P_25) || defined(ARK7128_VIDEO_AHD_720P_30)
-    #define ARK7128_STREAM_BUFS         2U
-    #define ARK7128_STREAM_BUF_MAX      (1280U * 720U * 2U)
-    #define ARK7128_STREAM_IN_PSRAM2    1
-#else
-    #define ARK7128_STREAM_BUFS         3U
-    #define ARK7128_STREAM_BUF_MAX      (1440U * 288U)
-    #define ARK7128_STREAM_IN_PSRAM2    0
-#endif
+#define ARK7128_STREAM_BUFS         ARK7128_CFG_STREAM_SLOTS
+#define ARK7128_STREAM_BUF_MAX      ARK7128_CFG_STREAM_STRIDE
+#define ARK7128_STREAM_IN_PSRAM2    ARK7128_CFG_STREAM_IN_PSRAM2
 
 #if ARK7128_STREAM_IN_PSRAM2
 #if defined(__CC_ARM) || defined(__CLANG_ARM)

@@ -13,8 +13,9 @@
  * geometry + sync codes) and one option to the Kconfig choice; no other file
  * needs to change.
  *
- * Note: the AHD 720P and CVBS NTSC tables are verified on hardware; check the
- * datasheet before changing their contents.
+ * Note: the AHD 720P and CVBS NTSC register tables are verified on hardware;
+ * check the datasheet before changing their contents. The CVBS NTSC ring
+ * transfer model still needs board validation (field alignment / tearing).
  */
 
 #include <rtthread.h>
@@ -254,6 +255,9 @@ static const struct ark7128_format ark7128_fmt_ahd25 =
         .stride      = 2560,
         .interlace   = 0,
         .frame_bytes = 1280U * 720U * 2U,
+        /* Progressive input runs as a two-frame circular ring: the fixed HT/TC
+         * byte boundaries replace the per-frame transfer-complete criterion */
+        .xfer        = BT656_XFER_RING,
     },
     .mode       = ARK7128_MODE_AHD_720P25,
     .reg_tbl    = ark7128_tbl_ahd720p,
@@ -272,6 +276,7 @@ static const struct ark7128_format ark7128_fmt_ahd30 =
         .stride      = 2560,
         .interlace   = 0,
         .frame_bytes = 1280U * 720U * 2U,
+        .xfer        = BT656_XFER_RING,
     },
     .mode       = ARK7128_MODE_AHD_720P30,
     .reg_tbl    = ark7128_tbl_ahd720p,
@@ -293,6 +298,10 @@ static const struct ark7128_format ark7128_fmt_ntsc =
         .interlace   = 1,
         /** Single field: 240 lines x 1440 = 345,600 bytes */
         .frame_bytes = 1440U * 240U,
+        /* Two fields run as one circular DMA, the same model as AHD: HT/TC
+         * are the field boundaries and the pool is 2 x 345,600 B contiguous.
+         * bt656.c requires buffer_stride == frame_bytes for this model. */
+        .xfer        = BT656_XFER_RING,
     },
     .mode       = ARK7128_MODE_CVBS_NTSC,
     .reg_tbl    = ark7128_tbl_cvbs_ntsc,
@@ -320,6 +329,7 @@ static const struct ark7128_format ark7128_fmt_pal =
         .interlace   = 1,
         /** Single field: 288 lines x 1440 = 414,720 bytes */
         .frame_bytes = 1440U * 288U,
+        .xfer        = BT656_XFER_PER_FRAME,
     },
     .mode       = ARK7128_MODE_CVBS_PAL,
     .reg_tbl    = ark7128_tbl_cvbs_pal,
