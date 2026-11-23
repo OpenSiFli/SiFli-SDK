@@ -14,6 +14,40 @@
 #include "ark7128.h"
 
 /**
+ * @brief Buffer pool required by the format selected in menuconfig.
+ *
+ * @details Keeping the pool geometry next to the format tables means a new
+ *          format only touches this file (and the Kconfig choice), not the
+ *          chip adaptation in ark7128.c:
+ *          - SLOTS: 2 for the ring formats (two contiguous frames/fields are
+ *            needed by the circular DMA), 3 for CVBS PAL, which stays on the
+ *            per-frame model.
+ *          - STRIDE: exactly one frame/field, i.e. it must equal the selected
+ *            format's frame_bytes. The ring model rejects a pool whose stride
+ *            differs from frame_bytes, so the formats can no longer share one
+ *            "largest field" stride (CVBS NTSC is 1440 x 240, PAL is
+ *            1440 x 288).
+ *          - IN_PSRAM2: 0 puts the pool in PSRAM1. The AHD pool stays in
+ *            PSRAM1 so that PSRAM2 is free for LVGL's full-screen
+ *            framebuffer.
+ */
+#if defined(ARK7128_VIDEO_AHD_720P_25) || defined(ARK7128_VIDEO_AHD_720P_30)
+    #define ARK7128_CFG_STREAM_SLOTS      2U
+    #define ARK7128_CFG_STREAM_STRIDE     (1280U * 720U * 2U)
+    #define ARK7128_CFG_STREAM_IN_PSRAM2  0
+#elif defined(ARK7128_VIDEO_CVBS_NTSC)
+    /* Ring: the stride must be exactly frame_bytes (1440 x 240) */
+    #define ARK7128_CFG_STREAM_SLOTS      2U
+    #define ARK7128_CFG_STREAM_STRIDE     (1440U * 240U)
+    #define ARK7128_CFG_STREAM_IN_PSRAM2  0
+#else
+    /* CVBS PAL: per-frame DMA, three field-sized blocks */
+    #define ARK7128_CFG_STREAM_SLOTS      3U
+    #define ARK7128_CFG_STREAM_STRIDE     (1440U * 288U)
+    #define ARK7128_CFG_STREAM_IN_PSRAM2  0
+#endif
+
+/**
  * @brief One register operation.
  *
  * @details When the page changes, 0xE8 is written first, then the register

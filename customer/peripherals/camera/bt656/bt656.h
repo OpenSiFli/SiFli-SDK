@@ -14,17 +14,29 @@
  * bt656_decoder_ops (see bt656_decoder.h).
  *
  * @par Frame ownership
- * - bt656_get() lends a frame and bt656_release() returns it; the buffer is not
- *   handed back to the DMA before it is released.
+ * - bt656_get() lends a frame and bt656_release() returns it.
  * - frame->token is an internal token: pass it back unchanged, do not interpret
  *   or modify it.
  * - A slow consumer never builds up a backlog: the pool is fixed and new frames
  *   are dropped when no block is free, counted in bt656_stats()'s dropped.
  *
  * @par Capture model
- * Only continuous capture (stream) exists: DCMI stays enabled and switches to
- * the next buffer after every completed field/frame. Progressive formats use
- * the DCMI FRAME event, interlaced formats use the DMA byte count.
+ * Capture is always continuous: DCMI stays enabled and keeps receiving while
+ * the upper layer works on a frame. Which of the two transfer models is used is
+ * described by the format (see bt656_format::xfer) and decided once in
+ * bt656_init(); the driver never branches on the decoder chip at run time.
+ * - BT656_XFER_PER_FRAME: a normal DMA of exactly one field, re-armed after
+ *   every transfer-complete, so a full field is the completion criterion.
+ * - BT656_XFER_RING: one circular DMA over two contiguous frames. Its
+ *   half-transfer event marks the end of the first frame and its
+ *   transfer-complete event the end of the second one; the DMA never stops
+ *   between frames. bt656_get() always returns the newest complete frame, so
+ *   with a slow consumer the older frame is simply overwritten (and counted as
+ *   dropped).
+ *
+ * The frame handed out always has the full decoder geometry (AHD:
+ * width=1280, height=720, stride=2560, bytes=1843200); cropping or scaling for
+ * a smaller panel is a display-side decision and never changes these fields.
  *
  * @defgroup BT656 BT.656 video input
  * @{
@@ -40,6 +52,20 @@ extern "C" {
 #endif
 
 /**
+ * @brief Transfer model requested by one format.
+ *
+ * @details Chosen at compile time by the format table and applied once in
+ *          bt656_init(); applications never use these values.
+ */
+enum bt656_xfer
+{
+    /** @brief One normal DMA per field/frame: transfer-complete ends it */
+    BT656_XFER_PER_FRAME = 0,
+    /** @brief One circular DMA over two contiguous frames: HT/TC end them */
+    BT656_XFER_RING = 1,
+};
+
+/**
  * @brief One BT.656 input format.
  *
  * @note Only geometry that is independent of the decoder chip; the sync codes
@@ -53,6 +79,7 @@ struct bt656_format
     rt_uint16_t stride;     /**< Bytes per line inside the buffer (2 * width for YUV422) */
     rt_uint8_t  interlace;  /**< 1: interlaced (single field), 0: progressive (full frame) */
     rt_uint32_t frame_bytes;/**< Bytes per field/frame (stride * height) */
+    rt_uint8_t  xfer;       /**< Transfer model, see enum bt656_xfer */
 };
 
 /**
@@ -112,9 +139,9 @@ int bt656_start(void);
  * @brief Stop continuous capture.
  *
  * @warning Frames lent by bt656_get() but not released yet become invalid after
- *          this call; do not use the old handle afterwards. A bt656_release()
- *          with an old token may clear the in-use bit of a buffer owned by the
- *          next session.
+ *          this call; do not use the old handle afterwards. Releasing such a
+ *          stale token later is harmless: the slot sequence no longer matches,
+ *          so bt656_release() ignores it.
  *
  * @return Error code; always RT_EOK for now.
  */
@@ -135,9 +162,16 @@ int bt656_stop(void);
  * @retval -RT_ETIMEOUT No frame arrived before the timeout.
  *
  * @note The frame must be returned with bt656_release().
- * @note Only one consumer is supported: the semaphore and the single ready slot
- *       describe one frame in flight, so concurrent callers would steal each
- *       other's wakeup.
+ * @note A blocking call (timeout_ms > 0) may be extended by up to one capture
+ *       restart (a few ms plus one frame-event wait) when the input link was
+ *       lost and came back: the capture has to be re-armed to restore the byte
+ *       phase of the circular DMA. timeout_ms <= 0 never does that.
+ * @note Only one consumer is supported: the notification semaphore and the
+ *       ready slot describe one frame in flight, so concurrent callers would
+ *       steal each other's wakeup.
+ * @note Progressive input returns the newest complete frame, never a queue: a
+ *       frame taken while the DMA is already writing that buffer may be torn,
+ *       and bt656_release() then simply ignores the stale token.
  */
 int bt656_get(struct bt656_frame *frame, rt_int32_t timeout_ms);
 
@@ -155,8 +189,10 @@ void bt656_release(struct bt656_frame *frame);
  *
  * @param[out] frames  Number of frames completed and published to the upper
  *                     layer (may be NULL).
- * @param[out] dropped Number of frames dropped because they were not taken in
- *                     time or no free buffer existed (may be NULL).
+ * @param[out] dropped Number of frames that were not delivered to the upper
+ *                     layer: either a published READY frame was reclaimed by a
+ *                     newer boundary, or the frame had to be discarded because
+ *                     every other buffer was lent out (may be NULL).
  * @param[out] errors  Number of link errors such as OVR/FSM/PACK (may be NULL).
  */
 void bt656_stats(rt_uint32_t *frames, rt_uint32_t *dropped,
