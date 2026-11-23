@@ -115,6 +115,13 @@ static int camera_snapshot(int loops, rt_int32_t tmo)
         loops = 1;
     }
 
+    ret = camera_display_init();
+    if (ret != RT_EOK)
+    {
+        rt_kprintf("[camera] display init failed: %d\n", ret);
+        return ret;
+    }
+
     ret = bt656_init();
     if (ret == RT_EOK)
     {

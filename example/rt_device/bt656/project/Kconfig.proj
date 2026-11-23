@@ -11,6 +11,7 @@ config BT656_DEMO_USING_LVGL
     default n
     help
       Build src/bt656_lvgl.c, which shows the camera frame in an LVGL
-      image widget (lv_img_set_src) using the YUV422 EPIC path.
-      Requires the LVGL package enabled and a CVBS (packed UYVY) input.
+      image widget (lv_img_set_src) using the YUV422 EPIC path. CVBS fields
+      and AHD frames are both accepted; frames larger than the display are
+      scaled down by the LVGL zoom (EPIC transform).
 

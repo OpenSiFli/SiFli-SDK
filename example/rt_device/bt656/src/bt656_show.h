@@ -29,6 +29,18 @@ typedef enum
 } camera_preview_mode_t;
 
 /**
+ * @brief Bring the LCD path up before capture starts.
+ *
+ * @details Points the LCDC scan at the canvas and clears it to white. Call it
+ *          before bt656_start(): bringing the panel up takes a moment, and a
+ *          capture running without a consumer overflows the DCMI FIFO, which
+ *          shifts the first bytes written into the ring.
+ *
+ * @return Error code.
+ */
+int camera_display_init(void);
+
+/**
  * @brief Capture and show one frame (snapshot).
  *
  * @param[in] timeout_ms Capture timeout in milliseconds; <= 0 uses the default.
