@@ -374,7 +374,7 @@ static int bt_hfp_service_notify_event_handle(bt_app_notify_data_t *msg)
         {
             bt_notify_cind_ind_t   *cind_status = (bt_notify_cind_ind_t *)msg->data;
             bt_call_start_get_clcc();
-            LOG_I("the remote phone call status type:%d, status%d: %d", cind_status->type, cind_status->val);
+            LOG_I("the remote phone call status type:%d, status: %d", cind_status->type, cind_status->val);
             break;
         }
         case BT_NOTIFY_HF_AT_CMD_CFM:
@@ -429,9 +429,9 @@ int main(void)
     /// register events for bt interface
     bt_interface_register_bt_event_notify_callback(bt_app_interface_event_handle);
 
-    /* ls files in root. */
-    extern void ls(const char *name);
-    ls("/");
+    // /* ls files in root. */
+    // extern void ls(const char *name);
+    // ls("/");
 
     /* hfp service thread and message queue initialization. */
     hfp_service_thread_init();

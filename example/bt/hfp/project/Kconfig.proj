@@ -7,3 +7,11 @@ config CUSTOM_MEM_MAP
     bool 
 	select custom_mem_map
 	default y    
+
+# NAND stores BT NVDS in a mounted filesystem.  NOR/FlashDB FAL mode does not
+# need this selection; other project users can still enable DFS explicitly.
+config HFP_NAND_FILESYSTEM
+    bool
+    default y if BSP_USING_SPI_NAND
+    select RT_USING_DFS
+    select RT_USING_DFS_ELMFAT
