@@ -1,0 +1,35 @@
+# SPDX-FileCopyrightText: 2026 SiFli Technologies(Nanjing) Co., Ltd
+# SPDX-License-Identifier: Apache-2.0
+# render_list_mode drives the EPIC render-list path: it opens the GPU and the LCD, renders a test
+# image into a buffer, then loops six scenes, switching one every 10 s.
+
+tests:
+  - id: render_list_mode.boot
+    description: the render-list demo opens the GPU and LCD, renders its test image and starts the scene loop
+    harness: console
+    tags: [console, gpu, lcd, smoke]
+    timeout: 180
+    project_dir: project
+    platform_allow: [sf32lb52-lchspi-ulp, sf32lb52-lcd_n16r8, sf32lb56-lcd_a128r12n1, sf32lb57-lcd_n16r16_dpi]
+    integration_platforms: [sf32lb57-lcd_n16r16_dpi]
+    harness_config:
+      record:
+        - '__main start'
+        - 'drv_gpu opened'
+        - 'Found lcd \S+ id:[0-9a-fA-F]+'
+        - 'generate_image start'
+        - 'generate_image done'
+        - 'display on'
+        - 'Showing scene 1'
+        - 'Showing scene 2'
+
+  - id: render_list_mode.scenes
+    description: the scene loop keeps advancing about every ten seconds instead of stalling on the first frame
+    harness: pytest
+    tags: [pytest, gpu, lcd]
+    timeout: 240
+    project_dir: project
+    platform_allow: [sf32lb52-lchspi-ulp, sf32lb52-lcd_n16r8, sf32lb56-lcd_a128r12n1, sf32lb57-lcd_n16r16_dpi]
+    integration_platforms: [sf32lb57-lcd_n16r16_dpi]
+    harness_config:
+      pytest_root: pytest

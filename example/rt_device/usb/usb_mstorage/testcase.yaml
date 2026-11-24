@@ -1,0 +1,35 @@
+# SPDX-FileCopyrightText: 2026 SiFli Technologies(Nanjing) Co., Ltd
+# SPDX-License-Identifier: Apache-2.0
+# usb_mstorage (example/rt_device/usb/usb_mstorage) -- the board shows up as a USB flash drive on
+# a PC.
+
+tests:
+  - id: usb_mstorage.nor
+    description: the NOR variant (disk name "root") compiles for the boards the README lists
+    harness: console
+    tags: [console, rt_device, usb_mstorage, build_only]
+    timeout: 900
+    project_dir: project/nor
+    build_only: true
+    platform_allow:
+    - sf32lb52-lcd_n16r8
+    - sf32lb52-lcd_52d
+    - sf32lb56-lcd_n16r12n1
+    - sf32lb58-lcd_n16r64n4
+    - sf32lb57-lcd_n16r16_dpi
+    integration_platforms: [sf32lb52-lcd_n16r8, sf32lb56-lcd_n16r12n1, sf32lb58-lcd_n16r64n4]
+
+  - id: usb_mstorage.nand
+    description: the NAND variant mounts its file system, so the PC can use the board as a flash drive
+    harness: console
+    tags: [console, rt_device, usb_mstorage]
+    timeout: 900
+    project_dir: project/nand
+    platform_allow:
+    - sf32lb52-lcd_a128r16
+    - sf32lb52-nano_a128r16
+    integration_platforms: [sf32lb52-lcd_a128r16]
+    harness_config:
+      record:
+        - '(mount fs on flash to root success|make elm fs on flash sucess, mount again[\s\S]*?mount fs on flash success)'
+        - 'Use help to check USB mstorage file system command!'

@@ -1,0 +1,35 @@
+# SPDX-FileCopyrightText: 2026 SiFli Technologies(Nanjing) Co., Ltd
+# SPDX-License-Identifier: Apache-2.0
+# spi_tf mounts an elm-FAT file system on the TF card and exports five msh commands to measure it.
+# A negative check: run spi_tf.cli with the card removed -- it must go red on the mount step, and
+# spi_tf.boot on "mount fs on flash to root success".
+
+tests:
+  - id: spi_tf.boot
+    description: the example mounts the TF card file system and prints the command banner
+    harness: console
+    tags: [console, rt_device, spi_tf, destructive]
+    timeout: 120
+    project_dir: project
+    platform_allow: [sf32lb52-lcd_n16r8, sf32lb52-lcd_52d]
+    integration_platforms: [sf32lb52-lcd_n16r8, sf32lb52-lcd_52d]
+    harness_config:
+      record:
+        - '\[SD\]msd init ok'
+        - '(mount fs on flash to root success|mount fs on flash to root fail\s+make elm fs on flash success, mount again\s+mount fs on flash success)'
+        - '(mount fs on flash to FS_MSIC success|mount fs on flash to FS_MISC fail\s+make elm fs on flash success, mount again\s+mount fs on flash success)'
+        - '========== SD Card File System Performance Test =========='
+        - 'SF32LB52x SD Card Test Program'
+        - 'Optimal Buffer Size: 64 KB'
+        - 'Quick commands:'
+
+  - id: spi_tf.cli
+    description: msh commands dump the SD configuration, write and read back a 1 MB file
+    harness: pytest
+    tags: [pytest, rt_device, spi_tf]
+    timeout: 300
+    project_dir: project
+    platform_allow: [sf32lb52-lcd_n16r8, sf32lb52-lcd_52d]
+    integration_platforms: [sf32lb52-lcd_n16r8, sf32lb52-lcd_52d]
+    harness_config:
+      pytest_root: pytest

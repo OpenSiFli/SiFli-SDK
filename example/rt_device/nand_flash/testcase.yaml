@@ -1,0 +1,29 @@
+# SPDX-FileCopyrightText: 2026 SiFli Technologies(Nanjing) Co., Ltd
+# SPDX-License-Identifier: Apache-2.0
+# nand_flash has no msh command: main() runs one erase / random write / read-back pass over one
+# NAND block, prints the result and then idles. It is destructive: the block at
+# FS_REGION_START_ADDR is erased, so that region must not hold data on a board used for it.
+# Negative check: point NAND_RW_TEST_START_ADDR at a RAM address and the run stops at "Address
+# 0x... is not for NAND FLASH", so the case goes red.
+
+tests:
+  - id: nand_flash.boot
+    description: the example erases, writes and reads back one NAND block and reports a passing check
+    harness: console
+    tags: [console, rt_device, nand_flash, destructive]
+    timeout: 120
+    project_dir: project
+    platform_allow: [sf32lb56-lcd_a128r12n1, sf32lb58-lcd_a128r32n1_dsi, sf32lb52-lcd_a128r16]
+    integration_platforms: [sf32lb56-lcd_a128r12n1, sf32lb58-lcd_a128r32n1_dsi, sf32lb52-lcd_a128r16]
+    harness_config:
+      record:
+        - 'Enter main loop at tick [0-9]+'
+        - 'NAND ID 0x[0-9a-fA-F]+, total size 0x[0-9a-fA-F]+, page size 0x[0-9a-fA-F]+, block size 0x[0-9a-fA-F]+'
+        - 'Erase nand at address 0x[0-9a-fA-F]+'
+        - 'Check erase data'
+        - 'Write nand at address 0x[0-9a-fA-F]+ with length 0x[0-9a-fA-F]+'
+        - 'Read nand and check write result at address 0x[0-9a-fA-F]+'
+        - 'NAND test pass with addr 0x[0-9a-fA-F]+ , length 0x[0-9a-fA-F]+'
+        - 'NAND test done with res 0 at tick [0-9]+'
+        - 'Begin idle loop'
+        - {regex: 'msh [^>\n]*>', ordered: false}

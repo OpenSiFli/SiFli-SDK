@@ -1,0 +1,28 @@
+# SPDX-FileCopyrightText: 2026 SiFli Technologies(Nanjing) Co., Ltd
+# SPDX-License-Identifier: Apache-2.0
+# bt is the RT-Thread device-framework Bluetooth example.
+
+tests:
+  - id: bt.boot
+    description: the Bluetooth example finds bt_device, registers the HFP service and reports the stack ready
+    harness: console
+    tags: [console, rt_device, bt, smoke]
+    timeout: 120
+    project_dir: project
+    integration_platforms: [sf32lb57-lcd_n16r16_dpi]
+    harness_config:
+      record:
+        - 'service "hfp" registered \(group 0x41\)'
+        - 'RT-Thread device-framework BT example'
+        - 'BT device "bt_device" found'
+        - 'BT stack ready'
+
+  - id: bt.cli
+    description: list the registered BT services and then the HFP sub-commands from the shell
+    harness: pytest
+    tags: [pytest, rt_device, bt]
+    timeout: 300
+    project_dir: project
+    integration_platforms: [sf32lb57-lcd_n16r16_dpi]
+    harness_config:
+      pytest_root: pytest

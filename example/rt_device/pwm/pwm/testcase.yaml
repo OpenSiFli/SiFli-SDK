@@ -1,0 +1,82 @@
+# SPDX-FileCopyrightText: 2026 SiFli Technologies(Nanjing) Co., Ltd
+# SPDX-License-Identifier: Apache-2.0
+# The example exports three msh commands: incap_start, incap_stop and pwm_set <pct> [period_us].
+# The boot case only proves the demo comes up and reports its initial 20 % duty cycle; the
+# "input capture started on ..." line is printed by incap_start, so only the cli case can see it.
+# Negative check: change s_pwm_percentage in src/main.c (20 -> 30) and the boot case must go red on
+# the missing "pwm_set:percentage:20,..." line. Console records cannot assert that an error line
+# never appeared, so a failing device that still prints the banner is not caught here.
+
+tests:
+  - id: pwm_pwm.boot
+    description: "PWM plus input capture demo reports the initial duty cycle"
+    harness: console
+    tags: [console, rt_device, pwm_pwm, smoke]
+    timeout: 120
+    project_dir: project
+    platform_allow:
+      - sf32lb52-nano_a128r16
+      - sf32lb52-nano_n16r16
+      - sf32lb52-lcd_52d
+      - sf32lb52-lcd_a128r16
+      - sf32lb52-lcd_n16r8
+      - sf32lb52-lcd_n16r8_jdi
+      - sf32lb56-lcd_a128r12n1
+      - sf32lb56-lcd_n16r12n1
+      - sf32lb58-lcd_a128r32n1_a1_dsi
+      - sf32lb58-lcd_a128r32n1_dsi
+      - sf32lb58-lcd_a128r32n1_qspi
+      - sf32lb58-lcd_e4r32n1_dsi
+      - sf32lb58-lcd_n16r16n1_qspi
+      - sf32lb58-lcd_n16r32n1_a1_dpi
+      - sf32lb58-lcd_n16r32n1_a1_dsi
+      - sf32lb58-lcd_n16r32n1_dpi
+      - sf32lb58-lcd_n16r32n1_dsi
+      - sf32lb58-lcd_n16r32n1_qspi
+      - sf32lb58-lcd_n16r64n4
+      - sf32lb57-lcd_n16r16_dpi
+      - sf32lb57-lcd_n16r16_qspi
+      - sf32lb57-lcd_n16r8_dpi
+      - sf32lb57-epd_n16r16
+    integration_platforms: [sf32lb52-nano_n16r16, sf32lb52-lcd_n16r8, sf32lb56-lcd_n16r12n1, sf32lb57-lcd_n16r16_dpi, sf32lb58-lcd_n16r64n4]
+    harness_config:
+      record:
+        - 'Start GPTIM pwm \+ input capture demo!'                 # src/main.c:332
+        - 'pwm_set:percentage:20,period:1000000,freq:1000hz'      # src/main.c:135, initial 20 %
+        - 'GPTIM pwm \+ input capture demo started!'              # src/main.c:337
+        - 'connect PWM output pin to INCAP input pin with jumper wire'  # src/main.c:338
+        - 'msh [^>\n]*>'                                          # prompt once main() idles, src/main.c:355
+
+  - id: pwm_pwm.cli
+    description: "pwm_set and incap_start/incap_stop drive the PWM and capture devices"
+    harness: pytest
+    tags: [pytest, rt_device, pwm_pwm]
+    timeout: 300
+    project_dir: project
+    platform_allow:
+      - sf32lb52-nano_a128r16
+      - sf32lb52-nano_n16r16
+      - sf32lb52-lcd_52d
+      - sf32lb52-lcd_a128r16
+      - sf32lb52-lcd_n16r8
+      - sf32lb52-lcd_n16r8_jdi
+      - sf32lb56-lcd_a128r12n1
+      - sf32lb56-lcd_n16r12n1
+      - sf32lb58-lcd_a128r32n1_a1_dsi
+      - sf32lb58-lcd_a128r32n1_dsi
+      - sf32lb58-lcd_a128r32n1_qspi
+      - sf32lb58-lcd_e4r32n1_dsi
+      - sf32lb58-lcd_n16r16n1_qspi
+      - sf32lb58-lcd_n16r32n1_a1_dpi
+      - sf32lb58-lcd_n16r32n1_a1_dsi
+      - sf32lb58-lcd_n16r32n1_dpi
+      - sf32lb58-lcd_n16r32n1_dsi
+      - sf32lb58-lcd_n16r32n1_qspi
+      - sf32lb58-lcd_n16r64n4
+      - sf32lb57-lcd_n16r16_dpi
+      - sf32lb57-lcd_n16r16_qspi
+      - sf32lb57-lcd_n16r8_dpi
+      - sf32lb57-epd_n16r16
+    integration_platforms: [sf32lb52-nano_n16r16, sf32lb52-lcd_n16r8, sf32lb56-lcd_n16r12n1, sf32lb57-lcd_n16r16_dpi, sf32lb58-lcd_n16r64n4]
+    harness_config:
+      pytest_root: pytest

@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: 2026 SiFli Technologies(Nanjing) Co., Ltd
+# SPDX-License-Identifier: Apache-2.0
+# Console smoke case for example/rt_device/nnacc.
+# Negative check: break the result comparison in src/main.c (or corrupt one input buffer) and the
+# case must go red on the missing "Test passed: NNACC result is correct." line.
+
+tests:
+  - id: nnacc.boot
+    description: "NNACC asynchronous add-once test reports a correct result"
+    harness: console
+    tags: [console, rt_device, nnacc, smoke]
+    timeout: 120
+    project_dir: project
+    platform_allow: [sf32lb58-lcd_a128r32n1_dsi, sf32lb58-lcd_n16r32n1_dpi, sf32lb58-lcd_n16r32n1_qspi]
+    integration_platforms: [sf32lb58-lcd_n16r32n1_dpi]
+    harness_config:
+      record:
+        - 'Buffers initialized successfully\.'                        # src/main.c:238
+        - 'fill_with_random_data\. [0-9a-fA-F ]+, sp=[0-9a-fA-F]+'    # src/main.c:246
+        - 'HAL_NNACC_Start\.'                                         # src/main.c:253
+        - 'Async operation complete\.'                                # src/main.c:225
+        - 'Test passed: NNACC result is correct\.'                    # src/main.c:275
+        - {regex: 'msh [^>\n]*>', ordered: false}

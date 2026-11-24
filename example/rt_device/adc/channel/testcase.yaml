@@ -1,0 +1,33 @@
+# SPDX-FileCopyrightText: 2026 SiFli Technologies(Nanjing) Co., Ltd
+# SPDX-License-Identifier: Apache-2.0
+# adc/channel samples channel 0 once on PAD_PA28: it prints the banner, the reading (0.1 mV units)
+# and "spi adc end!", then idles in main().
+# The prompt is matched anywhere: the shell prints it once, before the sample.
+
+tests:
+  - id: adc_channel.boot
+    description: the one-shot channel 0 sample prints the banner, one reading and the end marker
+    harness: console
+    tags: [console, adc, smoke]
+    timeout: 120
+    project_dir: project
+    platform_allow: [sf32lb52-lcd_n16r8, sf32lb52-lcd_52d, sf32lb52-lcd_a128r16, sf32lb58-lcd_n16r64n4]
+    integration_platforms: [sf32lb52-lcd_a128r16]
+    harness_config:
+      record:
+        - 'Start adc demo!'
+        - 'rt_adc_read:0,value:\d+'
+        - 'spi adc end!'
+        - regex: 'msh [^>\n]*>'
+          ordered: false
+
+  - id: adc_channel.cli
+    description: the ADC device and the PA28 pinmux are the ones the README documents
+    harness: pytest
+    tags: [pytest, adc]
+    timeout: 240
+    project_dir: project
+    platform_allow: [sf32lb52-lcd_n16r8, sf32lb52-lcd_52d, sf32lb52-lcd_a128r16, sf32lb58-lcd_n16r64n4]
+    integration_platforms: [sf32lb52-lcd_a128r16]
+    harness_config:
+      pytest_root: pytest

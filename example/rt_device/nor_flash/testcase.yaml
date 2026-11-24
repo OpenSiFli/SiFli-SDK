@@ -1,0 +1,30 @@
+# SPDX-FileCopyrightText: 2026 SiFli Technologies(Nanjing) Co., Ltd
+# SPDX-License-Identifier: Apache-2.0
+# Console case for example/rt_device/nor_flash. It is destructive: up to 1 MB at
+# FLASH_RW_TEST_START_ADDR (the FS region) is erased and rewritten.
+# Negative check: unpower the NOR flash (or point FLASH_RW_TEST_START_ADDR at a non-flash address)
+# and the case must go red on the missing "NOR FLASH test pass with addr ..." line.
+
+tests:
+  - id: nor_flash.boot
+    description: "NOR flash erase, write and read-back check passes"
+    harness: console
+    tags: [console, rt_device, nor_flash, destructive]
+    timeout: 120
+    project_dir: project
+    platform_allow: [sf32lb52-lcd_n16r8, sf32lb56-lcd_n16r12n1, sf32lb58-lcd_n16r64n4, sf32lb57-lcd_n16r16_dpi]
+    integration_platforms: [sf32lb52-lcd_n16r8, sf32lb56-lcd_n16r12n1, sf32lb58-lcd_n16r64n4, sf32lb57-lcd_n16r16_dpi]
+    harness_config:
+      record:
+        - 'Enter main loop at tick \d+'                                              # src/main.c:151
+        - 'NOR FLASH ID 0x[0-9a-fA-F]+, with total size 0x[0-9a-fA-F]+'             # src/main.c:40
+        - 'Erase flash with addr 0x[0-9a-fA-F]+, length 0x[0-9a-fA-F]+'             # src/main.c:43
+        - 'Erase and check result done'                                             # src/main.c:61
+        - 'Write flash with addr 0x[0-9a-fA-F]+, length 0x[0-9a-fA-F]+'             # src/main.c:75
+        - 'Write (speed: [\d.]+ KB/s \(time: \d+ ticks, sectors: \d+\)|completed \(sectors: \d+\))'  # src/main.c:96, :103
+        - 'Read flash and check result with addr 0x[0-9a-fA-F]+, length 0x[0-9a-fA-F]+'              # src/main.c:107
+        - 'Read (speed: [\d.]+ KB/s \(time: \d+ ticks, sectors: \d+\)|completed \(sectors: \d+\))'   # src/main.c:127, :134
+        - 'NOR FLASH test pass with addr 0x[0-9a-fA-F]+, length 0x[0-9a-fA-F]+'     # src/main.c:138
+        - 'NOR FLASH test done with res 0 at tick \d+'                            # src/main.c:155
+        - 'Begin idle loop'                                                         # src/main.c:158
+        - {regex: 'msh [^>\n]*>', ordered: false}

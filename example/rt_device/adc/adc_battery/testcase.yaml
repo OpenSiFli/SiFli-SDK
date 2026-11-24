@@ -1,0 +1,63 @@
+# SPDX-FileCopyrightText: 2026 SiFli Technologies(Nanjing) Co., Ltd
+# SPDX-License-Identifier: Apache-2.0
+# adc_battery samples one ADC channel in a loop and logs the value in 0.1 mV units once a second;
+# the example exports no msh command, so both cases just read the log.
+# A negative check: change the expected channel in pytest/test_adc_battery.py to another one --
+# adc_battery.read must go red, because the log names the channel that was actually sampled.
+
+tests:
+  - id: adc_battery.boot
+    description: the example starts and logs one battery sample per second
+    harness: console
+    tags: [console, adc, smoke]
+    timeout: 120
+    project_dir: project
+    platform_allow:
+      - sf32lb52-lcd_52d
+      - sf32lb52-lcd_a128r16
+      - sf32lb52-lcd_n16r8
+      - sf32lb52-lcd_n16r8_jdi
+      - sf32lb56-lcd_a128r12n1
+      - sf32lb56-lcd_n16r12n1
+      - sf32lb58-lcd_a128r32n1_a1_dsi
+      - sf32lb58-lcd_a128r32n1_dsi
+      - sf32lb58-lcd_a128r32n1_qspi
+      - sf32lb58-lcd_e4r32n1_dsi
+      - sf32lb58-lcd_n16r16n1_qspi
+      - sf32lb58-lcd_n16r32n1_a1_dpi
+      - sf32lb58-lcd_n16r32n1_a1_dsi
+      - sf32lb58-lcd_n16r32n1_dpi
+      - sf32lb58-lcd_n16r32n1_dsi
+      - sf32lb58-lcd_n16r32n1_qspi
+      - sf32lb58-lcd_n16r64n4
+      - sf32lb57-lcd_n16r16_dpi
+      - sf32lb57-lcd_n16r16_qspi
+      - sf32lb57-lcd_n16r8_dpi
+      - sf32lb57-epd_n16r16
+    integration_platforms:
+      - sf32lb52-lcd_a128r16
+      - sf32lb57-lcd_n16r16_dpi
+      - sf32lb58-lcd_n16r32n1_dpi
+    harness_config:
+      record:
+        - 'Start adc demo!'
+        - 'rt_adc_read:\d+,value:\d+'
+        - regex: 'msh [^>\n]*>'
+          ordered: false
+
+  - id: adc_battery.read
+    description: the sampled channel, the voltage range and the sample spread are sane
+    harness: pytest
+    tags: [pytest, adc]
+    timeout: 300
+    project_dir: project
+    platform_allow:
+      - sf32lb52-lcd_a128r16
+      - sf32lb57-lcd_n16r16_dpi
+      - sf32lb58-lcd_n16r32n1_dpi
+    integration_platforms:
+      - sf32lb52-lcd_a128r16
+      - sf32lb57-lcd_n16r16_dpi
+      - sf32lb58-lcd_n16r32n1_dpi
+    harness_config:
+      pytest_root: pytest

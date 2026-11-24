@@ -1,0 +1,43 @@
+# SPDX-FileCopyrightText: 2026 SiFli Technologies(Nanjing) Co., Ltd
+# SPDX-License-Identifier: Apache-2.0
+# rtc sets the system time twice -- once through the rt_device control path and once through the
+# RTT set_date()/set_time() API -- then arms a one-shot alarm two minutes ahead of the time it
+# just set, so this case waits for it and checks the alarm fires at the armed wall-clock time.
+# Its negative check: retarget the last expectation at another minute (08:32 -> 08:40); the case
+# must then stay red until the timeout.
+
+tests:
+  - id: rtc.boot
+    description: the example sets the system time through both paths and arms the one-shot alarm
+    harness: console
+    tags: [console, rt_device, rtc, smoke]
+    timeout: 180
+    project_dir: project
+    platform_allow:
+      - sf32lb52-lcd_52d
+      - sf32lb52-lcd_a128r16
+      - sf32lb52-lcd_n16r8
+      - sf32lb52-lcd_n16r8_jdi
+      - sf32lb56-lcd_a128r12n1
+      - sf32lb56-lcd_n16r12n1
+      - sf32lb58-lcd_a128r32n1_a1_dsi
+      - sf32lb58-lcd_a128r32n1_dsi
+      - sf32lb58-lcd_a128r32n1_qspi
+      - sf32lb58-lcd_e4r32n1_dsi
+      - sf32lb58-lcd_n16r16n1_qspi
+      - sf32lb58-lcd_n16r32n1_a1_dpi
+      - sf32lb58-lcd_n16r32n1_a1_dsi
+      - sf32lb58-lcd_n16r32n1_dpi
+      - sf32lb58-lcd_n16r32n1_dsi
+      - sf32lb58-lcd_n16r32n1_qspi
+      - sf32lb58-lcd_n16r64n4
+      - sf32lb57-lcd_n16r16_dpi
+    integration_platforms: [sf32lb52-lcd_n16r8, sf32lb56-lcd_n16r12n1, sf32lb58-lcd_n16r64n4]
+    harness_config:
+      record:
+        - 'set system time \(by RT DEVICE\):\s+2024 01 01 08:30:00'
+        - 'current system time:\s+2024 01 01 08:30:0[0-9]'
+        - 'set system time \(by RTT API\):\s+2024 02 01 08:30:00'
+        - 'SET ONESHOT ALARM : \[08:32:00\]'
+        - 'current system time:\s+2024 02 01 08:30:0[0-9]'
+        - 'Alarm triggered at\s+2024 02 01 08:32:0[0-9]'

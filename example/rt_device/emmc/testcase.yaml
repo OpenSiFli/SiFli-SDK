@@ -1,0 +1,31 @@
+# SPDX-FileCopyrightText: 2026 SiFli Technologies(Nanjing) Co., Ltd
+# SPDX-License-Identifier: Apache-2.0
+# emmc mounts the eMMC/SD card partition as "/" from INIT_ENV_EXPORT and then only prints "Use
+# help to check emmc file system command!": there is no demo thread and no msh command of its own.
+
+tests:
+  - id: emmc.boot
+    description: the example mounts the eMMC filesystem and leaves the shell to the filesystem commands
+    harness: console
+    tags: [console, rt_device, emmc, destructive]
+    timeout: 180
+    project_dir: project
+    platform_allow: [sf32lb56-lcd_a128r12n1, sf32lb56-lcd_n16r12n1, sf32lb58-lcd_n16r64n4, sf32lb58-lcd_a128r32n1_dsi, sf32lb57-lcd_n16r16_dpi]
+    integration_platforms: [sf32lb56-lcd_a128r12n1, sf32lb56-lcd_n16r12n1, sf32lb58-lcd_n16r64n4, sf32lb58-lcd_a128r32n1_dsi]
+    harness_config:
+      record:
+        - 'wait sd[01] device ready\.\.\.'
+        - '(mount fs on flash to root success|mount fs on flash to root fail\s+make elm fs on flash sucess, mount again\s+mount fs on flash success)'
+        - '(mount fs on flash to FS_MSIC success|mount fs on flash to FS_MISC fail\s+make elm fs on flash sucess, mount again\s+mount fs on flash success)'
+        - 'Use help to check emmc file system command!'
+
+  - id: emmc.cli
+    description: write 512 KB to the eMMC filesystem and read the same block count back
+    harness: pytest
+    tags: [pytest, rt_device, emmc]
+    timeout: 300
+    project_dir: project
+    platform_allow: [sf32lb56-lcd_a128r12n1, sf32lb56-lcd_n16r12n1, sf32lb58-lcd_n16r64n4, sf32lb58-lcd_a128r32n1_dsi, sf32lb57-lcd_n16r16_dpi]
+    integration_platforms: [sf32lb56-lcd_a128r12n1, sf32lb56-lcd_n16r12n1, sf32lb58-lcd_n16r64n4, sf32lb58-lcd_a128r32n1_dsi]
+    harness_config:
+      pytest_root: pytest

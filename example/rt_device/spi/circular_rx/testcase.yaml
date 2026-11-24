@@ -1,0 +1,26 @@
+# SPDX-FileCopyrightText: 2026 SiFli Technologies(Nanjing) Co., Ltd
+# SPDX-License-Identifier: Apache-2.0
+# spi/circular_rx drives the SPI driver's circular-DMA mode and needs MOSI wired back to MISO:
+# without the short every byte mismatches and the mismatch=0 assertions cannot pass.
+# A negative check: build with BSP_USING_SPI_DMA_CIRCULAR unset and spi_circular_rx.boot must go
+# red on "Circular DMA started on".
+
+tests:
+  - id: spi_circular_rx.boot
+    description: the example starts the SPI circular DMA master-loopback demo and reports RX progress
+    harness: console
+    tags: [console, rt_device, spi_circular_rx, smoke]
+    timeout: 120
+    project_dir: project
+    platform_allow: [sf32lb52-lcd_n16r8, sf32lb56-lcd_a128r12n1, sf32lb58-lcd_n16r64n4, sf32lb52-lcd_a128r16]
+    integration_platforms: [sf32lb52-lcd_n16r8, sf32lb56-lcd_a128r12n1, sf32lb58-lcd_n16r64n4, sf32lb52-lcd_a128r16]
+    harness_config:
+      record:
+        - 'Start SPI circular DMA demo!'
+        - 'Mode: Master TRX \(loopback\)'
+        - 'Tip: Short MOSI\(DO\) to MISO\(DI\) for loopback verification\.'
+        - 'Circular DMA started on spi[12]'
+        # half/full, both sample windows and mismatch are printed on one line: asserting them
+        # together pins the payload, so an all-zero or shifted transfer cannot pass.
+        - {regex: 'RX: half=[1-9]\d* full=[1-9]\d* rx\[0\.\.7\]: 00 01 02 03 04 05 06 07, rx\[mid\.\.mid\+7\]: 80 81 82 83 84 85 86 87, mismatch=0',
+           repeat: 2}

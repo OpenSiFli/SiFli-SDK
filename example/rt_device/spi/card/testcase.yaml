@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: 2026 SiFli Technologies(Nanjing) Co., Ltd
+# SPDX-License-Identifier: Apache-2.0
+# spi/card attaches the TF card to spi1, runs msd_init() and then reads back 16 bytes of card
+# data.
+# A negative check: remove the TF card and spi_card.boot must go red on the "[SD]msd init ok"
+# step.
+
+tests:
+  - id: spi_card.boot
+    description: the example initialises the TF card on spi1 and starts its main loop
+    harness: console
+    tags: [console, rt_device, spi_card, smoke]
+    timeout: 120
+    project_dir: project
+    platform_allow: [sf32lb52-lcd_n16r8]
+    integration_platforms: [sf32lb52-lcd_n16r8]
+    harness_config:
+      record:
+        - 'tfcard start'
+        - '\[BUS\]SPI1 sdcard succ'
+        - '(\[info\] CMD8 response : 0x01 0x[0-9A-Fa-f]{2} 0x00 0x01 0xAA|\[info\] CMD8 is illegal command\.)'
+        - '\[SD\]msd init ok'
+        - 'find sd0 ok !'
+        - 'tf_id:[0-9a-fx]+'

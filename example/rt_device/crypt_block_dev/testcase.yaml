@@ -1,0 +1,35 @@
+# SPDX-FileCopyrightText: 2026 SiFli Technologies(Nanjing) Co., Ltd
+# SPDX-License-Identifier: Apache-2.0
+# crypt_block_dev mounts an AES-CTR-128 crypt block device over the SD/eMMC partitions during
+# INIT_ENV_EXPORT, so the boot log is the only observable until the shell is up: the wait for sd0.
+
+tests:
+  - id: crypt_block_dev.boot
+    description: the example creates the AES-CTR-128 crypt devices, mounts them and prints its banner
+    harness: console
+    tags: [console, rt_device, crypt_block_dev, destructive]
+    timeout: 180
+    project_dir: project
+    platform_allow: [sf32lb56-lcd_a128r12n1, sf32lb58-lcd_n16r64n4, sf32lb58-lcd_a128r32n1_dsi, sf32lb58-lcd_n16r32n1_qspi, sf32lb57-lcd_n16r16_dpi]
+    integration_platforms: [sf32lb56-lcd_a128r12n1, sf32lb58-lcd_n16r64n4, sf32lb58-lcd_a128r32n1_dsi, sf32lb58-lcd_n16r32n1_qspi, sf32lb57-lcd_n16r16_dpi]
+    harness_config:
+      record:
+        - regex: 'wait sd([0-9]) device ready\.\.\.[\s\S]*?sd\1 device ready'
+          type: multi_line
+        - "crypt device 'crypt_root' created \\(AES-CTR-128\\)"
+        - "crypt device 'crypt_misc' created \\(AES-CTR-128\\)"
+        - 'mount encrypted fs on root success'
+        - 'mount encrypted fs on /misc success'
+        - 'crypt block device example init done\.'
+        - 'Crypt Block Device Example'
+
+  - id: crypt_block_dev.cli
+    description: verify 1 MB written through the encrypted filesystem and read back the top 512 KB through a raw crypt device
+    harness: pytest
+    tags: [pytest, rt_device, crypt_block_dev]
+    timeout: 300
+    project_dir: project
+    platform_allow: [sf32lb56-lcd_a128r12n1, sf32lb58-lcd_n16r64n4, sf32lb58-lcd_a128r32n1_dsi, sf32lb58-lcd_n16r32n1_qspi, sf32lb57-lcd_n16r16_dpi]
+    integration_platforms: [sf32lb56-lcd_a128r12n1, sf32lb58-lcd_n16r64n4, sf32lb58-lcd_a128r32n1_dsi, sf32lb58-lcd_n16r32n1_qspi, sf32lb57-lcd_n16r16_dpi]
+    harness_config:
+      pytest_root: pytest

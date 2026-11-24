@@ -1,0 +1,37 @@
+# SPDX-FileCopyrightText: 2026 SiFli Technologies(Nanjing) Co., Ltd
+# SPDX-License-Identifier: Apache-2.0
+# Console case for example/rt_device/pwm/pwm_dma (nested under pwm/, so the id uses the
+# "group_sub" form).
+# Negative check: set CONFIG_BSP_USING_PWMT2=n (or rename PWM_DEV_GTIM_NAME_52) and the case must
+# go red on the missing "hwp_gptim2_ccr1" line.
+
+tests:
+  - id: pwm_pwm_dma.boot
+    description: "ATIM and GPTIM PWM demos program their DMA data tables"
+    harness: console
+    tags: [console, rt_device, pwm_pwm_dma, smoke]
+    timeout: 120
+    project_dir: project
+    platform_allow: [sf32lb52-lcd_n16r8, sf32lb52-lcd_a128r16]
+    integration_platforms: [sf32lb52-lcd_n16r8, sf32lb52-lcd_a128r16]
+    harness_config:
+      record:
+        - 'Start ATIM pwm demo!'                                        # src/main.c:214
+        - 'pwm_set:percentage:90,period:1000000,freq:1000hz'            # src/main.c:30
+        - 'hwp_atim\d+_ccr\d+:\d+'                                      # src/main.c:84 / :89
+        - 'hwp_atim\d+_arr:\d+'                                         # src/main.c:85 / :90
+        - 'DMA data before transfer:'                                   # src/main.c:100
+        - 'pulse_dma_data\[0\]: \d+'                                    # src/main.c:103
+        - 'pulse_dma_data\[1\]: \d+'
+        - 'pulse_dma_data\[2\]: \d+'
+        - 'ATIM pwm demo end!'                                          # src/main.c:216
+        - 'Start GPTIM pwm demo!'                                       # src/main.c:223
+        - 'pwm_set:percentage:10,period:1000000,freq:1000hz'            # src/main.c:120
+        - 'hwp_gptim2_ccr1:\d+'                                     # src/main.c:179 / :184
+        - 'hwp_gptim2_arr:\d+'                                        # src/main.c:180 / :185
+        - 'DMA data before transfer:'                                   # src/main.c:194
+        - 'dma_data\[0\]: \d+'                                          # src/main.c:197
+        - 'dma_data\[1\]: \d+'
+        - 'dma_data\[2\]: \d+'
+        - 'GPTIM pwm demo end!'                                         # src/main.c:225
+        - {regex: 'msh [^>\n]*>', ordered: false}
