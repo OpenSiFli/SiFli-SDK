@@ -38,6 +38,8 @@ BUILD_ASSERT(IS_ENABLED(CONFIG_SCAN_SELF) || IS_ENABLED(CONFIG_SCAN_OFFLOAD),
 
 #define LC3_ENCODER_STACK_SIZE  4096
 #define LC3_ENCODER_PRIORITY    5
+#define LC3_PLC_MAX_PENDING_SDUS 8U
+#define LC3_PLC_RECOVERY_WINDOW_MS 40U
 #endif /* defined(CONFIG_LIBLC3) */
 
 #define RUN_EVT_EXIT            (1<<0)
@@ -92,7 +94,14 @@ static struct broadcast_sink_stream
     struct k_mutex lc3_decoder_mutex;
     lc3_decoder_t lc3_decoder;
     lc3_decoder_mem_48k_t lc3_decoder_mem;
-    bool need_plc;
+    uint32_t plc_pending_count;
+    uint32_t plc_pending_since_ms;
+    uint32_t last_rx_ms;
+    uint16_t last_rx_seq_num;
+    bool rx_seq_num_valid;
+    bool plc_resync_pending;
+    bool decoder_enabled;
+    uint32_t sdu_interval_us;
 #endif /* defined(CONFIG_LIBLC3) */
 } streams[CONFIG_BT_BAP_BROADCAST_SNK_STREAM_COUNT];
 
@@ -122,6 +131,12 @@ static uint8_t sink_broadcast_code[BT_AUDIO_BROADCAST_CODE_SIZE];
 uint64_t total_rx_iso_packet_count; /* This value is exposed to test code */
 
 static int stop_adv(void);
+
+/* Lock order: lifecycle mutex, then a stream's queue mutex.
+ * Receive callbacks only take the queue mutex. The lifecycle mutex keeps
+ * decoder setup/audio close from overlapping decoding and audio writes.
+ */
+static struct k_mutex sink_lifecycle_mutex;
 
 #if defined(CONFIG_LIBLC3)
 static K_SEM_DEFINE(lc3_decoder_sem, 0, 1);
@@ -155,6 +170,13 @@ static void lc3_decoder_thread(void *arg1, void *arg2, void *arg3)
         {
             stream_index = i;
             struct broadcast_sink_stream *stream = &streams[i];
+
+            k_mutex_lock(&sink_lifecycle_mutex, K_FOREVER);
+            if (!stream->decoder_enabled)
+            {
+                k_mutex_unlock(&sink_lifecycle_mutex);
+                continue;
+            }
             const uint8_t frames_blocks_per_sdu = stream->lc3_frames_blocks_per_sdu;
             const uint16_t octets_per_frame = stream->lc3_octets_per_frame;
 
@@ -163,25 +185,65 @@ static void lc3_decoder_thread(void *arg1, void *arg2, void *arg3)
 
             k_mutex_lock(&stream->lc3_decoder_mutex, K_FOREVER);
 
-            if (stream->in_buf == NULL && !stream->need_plc)
+            /* Do not play concealment that is already outside the live window. */
+            if (stream->plc_pending_count != 0U &&
+                    (uint32_t)(rt_tick_get_millisecond() - stream->plc_pending_since_ms) >=
+                    LC3_PLC_RECOVERY_WINDOW_MS)
+            {
+                stream->plc_pending_count = 0U;
+                stream->plc_resync_pending = true;
+            }
+
+            if (stream->in_buf == NULL && stream->plc_pending_count == 0U)
             {
                 k_mutex_unlock(&stream->lc3_decoder_mutex);
-
+                k_mutex_unlock(&sink_lifecycle_mutex);
                 continue;
             }
-            if (stream->need_plc)
+            if (stream->plc_pending_count > 0U)
             {
-                RT_ASSERT(stream->in_buf == NULL);
-                stream->need_plc = false;
+                uint32_t decoded_sdus = 0U;
+
                 frames_per_block = bt_audio_get_chan_count(stream->chan_allocation);
                 k_mutex_unlock(&stream->lc3_decoder_mutex);
-                for (uint8_t i = 0U; i < frames_blocks_per_sdu; i++)
+                while (true)
                 {
-                    for (uint16_t j = 0U; j < frames_per_block; j++)
+                    k_mutex_lock(&stream->lc3_decoder_mutex, K_FOREVER);
+                    if (stream->plc_pending_count != 0U &&
+                            (uint32_t)(rt_tick_get_millisecond() - stream->plc_pending_since_ms) >=
+                            LC3_PLC_RECOVERY_WINDOW_MS)
                     {
-                        decode_and_write(stream, NULL, octets_per_frame, stream_index);
+                        stream->plc_pending_count = 0U;
+                        stream->plc_resync_pending = true;
+                    }
+                    if (decoded_sdus >= LC3_PLC_MAX_PENDING_SDUS &&
+                            stream->plc_pending_count != 0U)
+                    {
+                        stream->plc_pending_count = 0U;
+                        stream->plc_resync_pending = true;
+                    }
+                    if (stream->plc_pending_count == 0U)
+                    {
+                        if (stream->in_buf != NULL)
+                        {
+                            k_sem_give(&lc3_decoder_sem);
+                        }
+                        k_mutex_unlock(&stream->lc3_decoder_mutex);
+                        break;
+                    }
+                    stream->plc_pending_count--;
+                    decoded_sdus++;
+                    k_mutex_unlock(&stream->lc3_decoder_mutex);
+
+                    for (uint8_t i = 0U; i < frames_blocks_per_sdu; i++)
+                    {
+                        for (uint16_t j = 0U; j < frames_per_block; j++)
+                        {
+                            decode_and_write(stream, NULL, octets_per_frame, stream_index);
+                        }
                     }
                 }
+                k_mutex_unlock(&sink_lifecycle_mutex);
                 continue;
             }
 
@@ -202,7 +264,9 @@ static void lc3_decoder_thread(void *arg1, void *arg2, void *arg3)
                       buf->len);
 
                 net_buf_unref(buf);
-
+                k_mutex_lock(&stream->lc3_decoder_mutex, K_FOREVER);
+                k_mutex_unlock(&stream->lc3_decoder_mutex);
+                k_mutex_unlock(&sink_lifecycle_mutex);
                 continue;
             }
             /* Dummy behavior: Decode and discard data */
@@ -219,11 +283,11 @@ static void lc3_decoder_thread(void *arg1, void *arg2, void *arg3)
 
             LOG_DBG("--decode buf=0x%p end\n", buf);
             net_buf_unref(buf);
+            k_mutex_lock(&stream->lc3_decoder_mutex, K_FOREVER);
+            k_mutex_unlock(&stream->lc3_decoder_mutex);
+            k_mutex_unlock(&sink_lifecycle_mutex);
         }
     }
-
-    audio_close(client);
-    client = NULL;
 }
 
 /** Decode LC3 data on a stream and returns true if successful */
@@ -368,6 +432,12 @@ static void stream_started_cb(struct bt_bap_stream *stream)
         CONTAINER_OF(stream, struct broadcast_sink_stream, stream);
 
     printk("Stream %p started\n", stream);
+    k_mutex_lock(&sink_lifecycle_mutex, K_FOREVER);
+#if defined(CONFIG_LIBLC3)
+    k_mutex_lock(&sink_stream->lc3_decoder_mutex, K_FOREVER);
+    sink_stream->decoder_enabled = false;
+    k_mutex_unlock(&sink_stream->lc3_decoder_mutex);
+#endif
 
     if (!client)
     {
@@ -390,6 +460,7 @@ static void stream_started_cb(struct bt_bap_stream *stream)
         pa.write_samplerate = (uint32_t)freq_hz;
         client = audio_open(AUDIO_TYPE_BT_MUSIC, AUDIO_TX, &pa, audio_callback_play, &client);
         RT_ASSERT(client);
+        last_write_tick = 0U;
     }
 
     total_rx_iso_packet_count = 0U;
@@ -397,7 +468,21 @@ static void stream_started_cb(struct bt_bap_stream *stream)
     sink_stream->loss_cnt = 0U;
     sink_stream->valid_cnt = 0U;
     sink_stream->error_cnt = 0U;
-
+#if defined(CONFIG_LIBLC3)
+    k_mutex_lock(&sink_stream->lc3_decoder_mutex, K_FOREVER);
+    sink_stream->rx_seq_num_valid = false;
+    sink_stream->last_rx_seq_num = 0U;
+    sink_stream->plc_resync_pending = false;
+    sink_stream->plc_pending_count = 0U;
+    sink_stream->plc_pending_since_ms = 0U;
+    sink_stream->last_rx_ms = 0U;
+    if (sink_stream->in_buf != NULL)
+    {
+        net_buf_unref(sink_stream->in_buf);
+        sink_stream->in_buf = NULL;
+    }
+    k_mutex_unlock(&sink_stream->lc3_decoder_mutex);
+#endif /* defined(CONFIG_LIBLC3) */
 #if defined(CONFIG_LIBLC3)
     int err;
 
@@ -405,14 +490,20 @@ static void stream_started_cb(struct bt_bap_stream *stream)
     {
         /* No subgroups with LC3 was found */
         printk("Did not parse an LC3 codec\n");
+        k_mutex_unlock(&sink_lifecycle_mutex);
         return;
     }
     err = lc3_enable(sink_stream);
     if (err < 0)
     {
         printk("Error: cannot enable LC3 codec: %d", err);
+        k_mutex_unlock(&sink_lifecycle_mutex);
         return;
     }
+    k_mutex_lock(&sink_stream->lc3_decoder_mutex, K_FOREVER);
+    sink_stream->sdu_interval_us = stream->qos->interval;
+    sink_stream->decoder_enabled = true;
+    k_mutex_unlock(&sink_stream->lc3_decoder_mutex);
 #endif /* CONFIG_LIBLC3 */
 
     k_sem_give(&sem_stream_started);
@@ -425,6 +516,7 @@ static void stream_started_cb(struct bt_bap_stream *stream)
         printk("BIG synced\n");
         k_sem_give(&sem_big_synced);
     }
+    k_mutex_unlock(&sink_lifecycle_mutex);
 }
 
 static void stream_stopped_cb(struct bt_bap_stream *stream, uint8_t reason)
@@ -432,10 +524,33 @@ static void stream_stopped_cb(struct bt_bap_stream *stream, uint8_t reason)
     int err;
 
     printk("Stream %p stopped with reason 0x%02X\n", stream, reason);
-    if (client)
+    k_mutex_lock(&sink_lifecycle_mutex, K_FOREVER);
+    bool any_enabled = false;
+#if defined(CONFIG_LIBLC3)
+    struct broadcast_sink_stream *sink_stream =
+        CONTAINER_OF(stream, struct broadcast_sink_stream, stream);
+
+    k_mutex_lock(&sink_stream->lc3_decoder_mutex, K_FOREVER);
+    sink_stream->decoder_enabled = false;
+    sink_stream->plc_pending_count = 0U;
+    sink_stream->rx_seq_num_valid = false;
+    if (sink_stream->in_buf != NULL)
+    {
+        net_buf_unref(sink_stream->in_buf);
+        sink_stream->in_buf = NULL;
+    }
+    sink_stream->lc3_decoder = NULL;
+    k_mutex_unlock(&sink_stream->lc3_decoder_mutex);
+    for (size_t i = 0U; i < ARRAY_SIZE(streams); i++)
+    {
+        any_enabled |= streams[i].decoder_enabled;
+    }
+#endif
+    if (!any_enabled && client)
     {
         audio_close(client);
         client = NULL;
+        last_write_tick = 0U;
     }
     err = k_sem_take(&sem_stream_started, K_NO_WAIT);
     if (err != 0)
@@ -447,6 +562,7 @@ static void stream_stopped_cb(struct bt_bap_stream *stream, uint8_t reason)
     {
         big_synced = false;
     }
+    k_mutex_unlock(&sink_lifecycle_mutex);
 }
 
 static void stream_recv_cb(struct bt_bap_stream *stream, const struct bt_iso_recv_info *info,
@@ -454,62 +570,136 @@ static void stream_recv_cb(struct bt_bap_stream *stream, const struct bt_iso_rec
 {
     struct broadcast_sink_stream *sink_stream =
         CONTAINER_OF(stream, struct broadcast_sink_stream, stream);
+    size_t recv_cnt;
+    size_t loss_cnt;
+    size_t error_cnt;
+    size_t valid_cnt;
 
+    /* Share the lifecycle lock with stream-start counter resets. */
+    k_mutex_lock(&sink_lifecycle_mutex, K_FOREVER);
     if (info->flags & BT_ISO_FLAGS_ERROR)
     {
         sink_stream->error_cnt++;
-        printk("---recv a error\n");
     }
-
     if (info->flags & BT_ISO_FLAGS_LOST)
     {
         sink_stream->loss_cnt++;
+    }
+    if (info->flags & BT_ISO_FLAGS_VALID)
+    {
+        sink_stream->valid_cnt++;
+    }
+    total_rx_iso_packet_count++;
+    sink_stream->recv_cnt++;
+    recv_cnt = sink_stream->recv_cnt;
+    loss_cnt = sink_stream->loss_cnt;
+    error_cnt = sink_stream->error_cnt;
+    valid_cnt = sink_stream->valid_cnt;
+    k_mutex_unlock(&sink_lifecycle_mutex);
+
+    if (info->flags & BT_ISO_FLAGS_ERROR)
+    {
+        printk("---recv a error\n");
+    }
+    if (info->flags & BT_ISO_FLAGS_LOST)
+    {
         printk("---recv a lost, %x\n", info->flags);
     }
-
     if (info->flags & BT_ISO_FLAGS_VALID)
     {
         LOG_DBG("---recv seq=%d sink=%p, stream=%p, s0=%p s1=%p\n", info->seq_num, sink_stream, stream, &streams[0].stream, &streams[1].stream);
-        sink_stream->valid_cnt++;
-#if defined(CONFIG_LIBLC3)
-        k_mutex_lock(&sink_stream->lc3_decoder_mutex, K_FOREVER);
-        sink_stream->need_plc = false;
-        if (sink_stream->in_buf != NULL)
-        {
-            net_buf_unref(sink_stream->in_buf);
-            printk("---del old=%p\n", sink_stream->in_buf);
-            sink_stream->in_buf = NULL;
-        }
-
-        sink_stream->in_buf = net_buf_ref(buf);
-        k_mutex_unlock(&sink_stream->lc3_decoder_mutex);
-        //printk("---recv a frame=%d\n", rt_tick_get());
-        k_sem_give(&lc3_decoder_sem);
-#endif /* defined(CONFIG_LIBLC3) */
     }
-    else
+
+#if defined(CONFIG_LIBLC3)
+    if (info->flags & (BT_ISO_FLAGS_VALID | BT_ISO_FLAGS_LOST | BT_ISO_FLAGS_ERROR))
     {
-#if defined(CONFIG_LIBLC3)
+        const bool valid = (info->flags & BT_ISO_FLAGS_VALID) != 0U;
+        const uint32_t now_ms = rt_tick_get_millisecond();
+        uint32_t plc_count = valid ? 0U : 1U;
+        uint16_t seq_delta = 0U;
+        bool resync;
+
         k_mutex_lock(&sink_stream->lc3_decoder_mutex, K_FOREVER);
+        if (!sink_stream->decoder_enabled)
+        {
+            k_mutex_unlock(&sink_stream->lc3_decoder_mutex);
+            goto recv_done;
+        }
+        const uint32_t sdu_interval_us = sink_stream->sdu_interval_us;
+        const uint32_t pending_limit = sdu_interval_us == 0U ? 0U :
+                                       MIN(LC3_PLC_MAX_PENDING_SDUS,
+                                           LC3_PLC_RECOVERY_WINDOW_MS * 1000U / sdu_interval_us);
+        /* Keep duplicate/late filtering independent of PLC expiration.
+         * Only a new stream session may discard the receive sequence history.
+         */
+        if (sink_stream->rx_seq_num_valid)
+        {
+            seq_delta = (uint16_t)(info->seq_num - sink_stream->last_rx_seq_num);
+            if (seq_delta == 0U || seq_delta >= 0x8000U)
+            {
+                k_mutex_unlock(&sink_stream->lc3_decoder_mutex);
+                goto recv_done;
+            }
+        }
+        resync = !sink_stream->rx_seq_num_valid || sink_stream->plc_resync_pending ||
+                 (uint32_t)(now_ms - sink_stream->last_rx_ms) >= LC3_PLC_RECOVERY_WINDOW_MS ||
+                 (sink_stream->plc_pending_count != 0U &&
+                  (uint32_t)(now_ms - sink_stream->plc_pending_since_ms) >=
+                  LC3_PLC_RECOVERY_WINDOW_MS);
+        if (!resync)
+        {
+            /* Infer only the gaps preceding the current SDU. */
+            plc_count += seq_delta - 1U;
+            /* Replacing a queued valid SDU also removes one playback slot.
+             * It is not part of the sequence gap, so conceal it separately.
+             * The decoder clears in_buf under this same mutex when taking
+             * ownership, preventing compensation for an SDU already decoding.
+             */
+            if (sink_stream->in_buf != NULL)
+            {
+                plc_count++;
+            }
+        }
+        if (resync || plc_count > pending_limit ||
+                sink_stream->plc_pending_count > pending_limit - plc_count)
+        {
+            /* Catch up to live audio rather than replaying stale concealment.
+             * The current callback becomes the new sequence/time baseline.
+             */
+            sink_stream->plc_pending_count = 0U;
+            plc_count = valid || pending_limit == 0U ? 0U : 1U;
+        }
+        sink_stream->last_rx_seq_num = info->seq_num;
+        sink_stream->last_rx_ms = now_ms;
+        sink_stream->rx_seq_num_valid = true;
+        sink_stream->plc_resync_pending = false;
         if (sink_stream->in_buf != NULL)
         {
             net_buf_unref(sink_stream->in_buf);
             sink_stream->in_buf = NULL;
         }
-
-        sink_stream->need_plc = true;
+        if (plc_count != 0U && sink_stream->plc_pending_count == 0U)
+        {
+            sink_stream->plc_pending_since_ms = now_ms;
+        }
+        sink_stream->plc_pending_count += plc_count;
+        if (valid)
+        {
+            sink_stream->in_buf = net_buf_ref(buf);
+        }
+        if (sink_stream->in_buf != NULL || sink_stream->plc_pending_count != 0U)
+        {
+            k_sem_give(&lc3_decoder_sem);
+        }
         k_mutex_unlock(&sink_stream->lc3_decoder_mutex);
-        k_sem_give(&lc3_decoder_sem);
-#endif
     }
 
-    total_rx_iso_packet_count++;
-    sink_stream->recv_cnt++;
-    if ((sink_stream->recv_cnt % LOG_INTERVAL) == 0U)
+recv_done:
+#endif /* defined(CONFIG_LIBLC3) */
+    if ((recv_cnt % LOG_INTERVAL) == 0U)
     {
         printk("Stream %p: received %u total ISO packets: Valid %u | Error %u | Loss %u\n",
-               &sink_stream->stream, sink_stream->recv_cnt, sink_stream->valid_cnt,
-               sink_stream->error_cnt, sink_stream->loss_cnt);
+               &sink_stream->stream, recv_cnt, valid_cnt, error_cnt, loss_cnt);
     }
 }
 
@@ -1324,8 +1514,8 @@ static int reset(void)
 
     if (pa_sync != NULL)
     {
-        bt_le_per_adv_sync_delete(pa_sync);
-        if (err)
+        err = bt_le_per_adv_sync_delete(pa_sync);
+        if (err != 0)
         {
             printk("Deleting PA sync failed (err %d)\n", err);
 
@@ -1688,6 +1878,14 @@ wait_event:
 int bap_broadcast_sink_init(void)
 {
     int err;
+
+    k_mutex_init(&sink_lifecycle_mutex);
+    for (size_t i = 0U; i < ARRAY_SIZE(streams); i++)
+    {
+#if defined(CONFIG_LIBLC3)
+        k_mutex_init(&streams[i].lc3_decoder_mutex);
+#endif
+    }
     err = bt_pacs_cap_register(BT_AUDIO_DIR_SINK, &cap);
     if (err)
     {
@@ -1725,14 +1923,13 @@ int bap_broadcast_sink_start(int stream_idx)
         return -1;
     }
 
+    k_mutex_lock(&sink_lifecycle_mutex, K_FOREVER);
     g_ply_stream_idx = stream_idx;
+    k_mutex_unlock(&sink_lifecycle_mutex);
 
     for (size_t i = 0U; i < ARRAY_SIZE(streams_p); i++)
     {
         streams_p[i] = &streams[i].stream;
-#if defined(CONFIG_LIBLC3)
-        k_mutex_init(&streams[i].lc3_decoder_mutex);
-#endif /* defined(CONFIG_LIBLC3) */
     }
 
     g_run_event = rt_event_create("bapsink", RT_IPC_FLAG_FIFO);
