@@ -45,8 +45,8 @@ enum ble_app_att_list
 #define BLE_APP_HIGH_PERFORMANCE_INTERVAL (24)
 #define BLE_APP_TIMEOUT_INTERVAL (5000)
 
-#if defined(SOC_SF32LB52X)
-    #define TX_PWR_RTC_IDX   7
+#if defined(SOC_SF32LB52X) || defined(SOC_SF32LB57X)
+    #define TX_PWR_RTC_IDX   RTC_BACKUP_BT_TXPWR   /* = 7 */
 #else
     #define TX_PWR_RTC_IDX   12
 #endif
@@ -748,11 +748,9 @@ int ble_tx_pwr_save(int argc, char *argv[])
                     MAKE_REG_VAL2((uint8_t)min,       TX_PWR_RTC_MIN)   |
                     MAKE_REG_VAL2((uint8_t)max,       TX_PWR_RTC_MAX));
 
-#if defined(SOC_SF32LB52X)
-    HAL_Set_backup(TX_PWR_RTC_IDX, val);   /* 52X: BKP7 */
-#else
-    HAL_Set_backup(TX_PWR_RTC_IDX, val);  /* 56X: BKP12 */
-#endif
+    /* 52x/57x = BKP7，56x = BKP12 */
+    HAL_Set_backup(TX_PWR_RTC_IDX, val);
+
     LOG_I("TX power saved: max=%d min=%d init=%d, rebooting...", max, min, init);
     drv_reboot();
 
