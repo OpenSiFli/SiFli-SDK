@@ -5,6 +5,7 @@
  */
 #include "rtthread.h"
 #include "drivers/pin.h"
+#include "bf0_hal.h"          /* __weak, GPIO1_PIN_NUM, HAL_Delay_us (not pulled in on every board) */
 #include "swt6621s_wlan_port.h"
 #include "skw_boot_code.h"
 #include <drivers/mmcsd_card.h>
@@ -19,8 +20,9 @@
 #ifdef BSP_USING_SDHCI
     #include "drv_sdhci.h"
     int rt_hw_sdmmc_num_init(uint8_t sdhci_num);
-#elif BSP_USING_SD_LINE
-    #include "drv_sdio.h"
+#endif
+#ifdef BSP_USING_SD_LINE
+    #include "drv_sdio.h"     /* declares rt_hw_sdio_init() */
 #endif
 #ifdef RT_USING_BT
     #include <drivers/bt_device.h>
@@ -99,7 +101,7 @@ void rt_wifi_sdio_init(void)
         break;
     case WIFI_SDIO_LINE:
 #ifdef BSP_USING_SD_LINE
-        extern int rt_hw_sdio_init(void);
+
         rt_hw_sdio_init();
 #endif
         break;
