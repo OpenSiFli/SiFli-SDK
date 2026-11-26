@@ -145,6 +145,22 @@ static inline uint32_t ll_gpio_pa_is_input_high(uint32_t pin)
 }
 
 /**
+ * @brief Query PA output latch level by absolute pin index.
+ * @param[in] pin Absolute PA pin index (PA00 as 0).
+ * @return Non-zero when the output latch (DOR) of the pin is high.
+ * @note This reads the output latch, not the pin level. Use
+ *       @ref ll_gpio_pa_is_input_high to read the actual pin level.
+ */
+static inline uint32_t ll_gpio_pa_is_output_high(uint32_t pin)
+{
+    ll_gpio_bank_t *bank;
+    uint32_t pin_mask;
+
+    bank = ll_gpio_pa_resolve_bank(pin, &pin_mask);
+    return ll_gpio_bank_read_output_port(bank) & pin_mask;
+}
+
+/**
  * @brief Enable PA interrupt by absolute pin index.
  * @param[in] pin Absolute PA pin index (PA00 as 0).
  */
@@ -267,6 +283,18 @@ static inline void ll_gpio_pb_toggle(uint32_t pin)
 static inline uint32_t ll_gpio_pb_is_input_high(uint32_t pin)
 {
     return ll_gpio_bank_is_input_high(LL_GPIO2_BANK0, ll_gpio_pin_to_mask(pin));
+}
+
+/**
+ * @brief Query PB output latch level by absolute pin index.
+ * @param[in] pin Absolute PB pin index (PB00 as 0).
+ * @return Non-zero when the output latch (DOR) of the pin is high.
+ * @note This reads the output latch, not the pin level. Use
+ *       @ref ll_gpio_pb_is_input_high to read the actual pin level.
+ */
+static inline uint32_t ll_gpio_pb_is_output_high(uint32_t pin)
+{
+    return ll_gpio_bank_read_output_port(LL_GPIO2_BANK0) & ll_gpio_pin_to_mask(pin);
 }
 
 /**

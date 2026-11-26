@@ -7,18 +7,24 @@
 #include "rtconfig.h"
 #include "bf0_hal.h"
 #include "rtthread.h"
+#include <stddef.h>
 #include <stdint.h>
 
 #include "ll_pinmux.h"
 #include "ll_gpio_ex.h"
 
-#ifndef SF32LB52X
-    #error "This example currently supports SF32LB52x only."
+#if !defined(SF32LB52X) && !defined(SF32LB57X)
+    #error "This example currently supports SF32LB52x / SF32LB57x only."
 #endif
 
 #define LL_GPIO_OUT_PIN 41U
 #define LL_GPIO_IN_PIN 42U
 #define LL_GPIO_IRQn GPIO1_IRQn
+
+/* PAD index of PA00 differs per chip (13 on SF32LB52x, 26 on SF32LB57x where the
+ * SA and SB banks are 13 PADs each), so derive it from the register map instead
+ * of hard-coding the 52x offset. */
+#define LL_GPIO_PA_PAD_BASE (offsetof(HPSYS_PINMUX_TypeDef, PAD_PA00) / sizeof(uint32_t))
 
 static volatile uint32_t g_irq_count;
 
@@ -51,8 +57,8 @@ static void ll_gpio_example_board_init(void)
         .drive = LL_PINMUX_DRIVE_1,
     };
 
-    ll_pinmux_config_pad(hwp_pinmux1, 13U + LL_GPIO_OUT_PIN, &out_pad_cfg);
-    ll_pinmux_config_pad(hwp_pinmux1, 13U + LL_GPIO_IN_PIN, &in_pad_cfg);
+    ll_pinmux_config_pad(hwp_pinmux1, LL_GPIO_PA_PAD_BASE + LL_GPIO_OUT_PIN, &out_pad_cfg);
+    ll_pinmux_config_pad(hwp_pinmux1, LL_GPIO_PA_PAD_BASE + LL_GPIO_IN_PIN, &in_pad_cfg);
 
     HAL_RCC_EnableModule(RCC_MOD_GPIO1);
 
@@ -83,7 +89,7 @@ void GPIO1_IRQHandler(void)
         ll_gpio_pa_clear_irq_pending(LL_GPIO_IN_PIN);
 
         in_level = (ll_gpio_pa_is_input_high(LL_GPIO_IN_PIN) != 0U) ? 1U : 0U;
-        out_level = (ll_gpio_pa_is_input_high(LL_GPIO_OUT_PIN) != 0U) ? 1U : 0U;
+        out_level = (ll_gpio_pa_is_output_high(LL_GPIO_OUT_PIN) != 0U) ? 1U : 0U;
         g_irq_count++;
 
         rt_kprintf("LL GPIO IRQ count=%lu, out=%lu, in=%lu\n",
