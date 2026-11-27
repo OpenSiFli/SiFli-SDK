@@ -842,7 +842,10 @@ HAL_StatusTypeDef HAL_MPI_SET_SCK(FLASH_HandleTypeDef *hflash, uint8_t delay, ui
  * @brief  MPI Enable pre-sampling for DTR
  * @param  hflash  FLASH handle
  * @param  en enable dtr
- * @param  rclk_inv_delay high 4 bits for rx clock invert, low 4 bits for rx clock delay
+ * @param  rclk_inv_delay bits 6..0 select the rx clock delay; bit 7 inverts the
+ *         rx clock on the parts that have RXCLKINV; 57X has none and ignores
+ *         it. 57X writes the low 7 bits to MISCR.SCKDLY as they are, while
+ *         52X/56X/58X apply their own timing offset first
  * @retval HAL status
 */
 HAL_StatusTypeDef HAL_MPI_CFG_DTR(FLASH_HandleTypeDef *hflash, uint8_t en, uint8_t rclk_inv_delay);
