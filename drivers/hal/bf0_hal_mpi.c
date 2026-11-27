@@ -859,12 +859,12 @@ __HAL_ROM_USED HAL_StatusTypeDef HAL_MPI_SET_SCK(FLASH_HandleTypeDef *hflash, ui
 
 __HAL_ROM_USED HAL_StatusTypeDef HAL_MPI_CFG_DTR(FLASH_HandleTypeDef *hflash, uint8_t en, uint8_t rclk_inv_delay)
 {
-#ifdef MPI_MISCR_DTRPRE
-    //TODO:
     uint32_t value;
+
     if (hflash == NULL)
         return HAL_ERROR;
 
+#ifdef MPI_MISCR_DTRPRE
     value = hflash->Instance->MISCR;
     if (en)
     {
@@ -889,12 +889,17 @@ __HAL_ROM_USED HAL_StatusTypeDef HAL_MPI_CFG_DTR(FLASH_HandleTypeDef *hflash, ui
 #else
     if (en)
     {
-        hflash->Instance->MISCR &= ~MPI_MISCR_SCKINV;
+        /* these parts have no RXCLKINV, so bit7 of rclk_inv_delay has nothing
+           to drive and only bits6..0 matter: the delay measured by
+           HAL_NOR_DTR_CAL() or the board default. SCKINV stays clear in DTR,
+           as it always has on them */
+        value = MAKE_REG_VAL2(rclk_inv_delay & 0x7f, MPI_MISCR_SCKDLY);
     }
     else
     {
-        hflash->Instance->MISCR |= MPI_MISCR_SCKINV;
+        value = MPI_MISCR_SCKINV;
     }
+    hflash->Instance->MISCR = value;
 #endif
 
     return HAL_OK;

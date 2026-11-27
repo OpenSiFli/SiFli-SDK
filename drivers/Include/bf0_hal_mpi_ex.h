@@ -1050,6 +1050,13 @@ void HAL_RAM_FLASH_INIT(void);
 
 uint32_t HAL_GET_FLASH_MID(MPI_TypeDef *fhandle);
 
+/**
+ * @brief  Calibrate the rx clock delay of NOR DTR read
+ * @param  hflash  MPI handle
+ * @retval calibrated delay, also stored into hflash->ecc_en bits6..0 for the
+ *         following HAL_NOR_CFG_DTR(); 57X keeps bit7 clear since it has no
+ *         RXCLKINV; 52X/56X leave it (rx clock invert) as set
+ */
 uint8_t HAL_NOR_DTR_CAL(FLASH_HandleTypeDef *hflash);
 
 #endif
