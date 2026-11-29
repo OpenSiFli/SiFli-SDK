@@ -264,7 +264,8 @@ Check against the project's `.clang-format` (Allman brace style, 4-space indent)
 - Is there appropriate use of `LOG_D`/`LOG_I`/`LOG_W`/`LOG_E` (via ulog, not `rt_kprintf`) for logging?
 - Do comments explain non-obvious constraints, formulas, references and design, rather than only
   paraphrasing the adjacent statement (required doxygen headings aside)? Flag comments that record
-  the authoring or debugging process, or earlier versions and alternatives.
+  the authoring or debugging process, or earlier versions and alternatives, and apply the
+  cover-the-comment test in `AGENTS.md` §Coding Style to every added statement comment.
 
 ### 2.6 Functional Correctness
 

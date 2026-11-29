@@ -181,7 +181,10 @@ Hardware (Cortex-M33 HCPU, optional low-power LCPU co-processor)
   alignment, hardware errata), formulas, register/protocol references, or the design summary of a
   non-trivial block. This narrows the linked Coding Style: a comment explains intent and design,
   not a line-by-line account of what the next statement does. Never record the authoring or
-  debugging process, or earlier versions and alternatives.
+  debugging process, or earlier versions and alternatives; the history of a change belongs in the
+  commit message, while a constraint that still governs the code stays in the comment. Apply the
+  cover-the-comment test to statement comments: hide the comment, and delete it if what remains
+  still tells a maintainer, at a glance, how to change that code correctly.
 
 ## Multi-Agent Collaboration (Orchestrator)
 
