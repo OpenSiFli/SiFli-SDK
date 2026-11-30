@@ -36,7 +36,7 @@ static uint32_t rtos_free_cnt = 0;
 static uint32_t rtos_remain_cnt = 0;
 
 static rtos_mutex rtos_mutexRef = NULL;
-struct co_list res_list[RES_TYPE_MAX] = {NULL, NULL};
+struct aic_co_list res_list[RES_TYPE_MAX] = {NULL, NULL};
 
 static uint32_t rtos_res_time_cnt = 0;
 
@@ -128,9 +128,9 @@ void aicwf_rtos_del_by_type(OsResSt *st)
 /**
  * @brief Acquire the RTOS resource mutex
  *
- * Protects concurrent access to the resource list; creates the mutex semaphore on first call.
+ * Protects concurrent access to the resource list; the mutex is created on first use.
  *
- * @return RT_EOK=acquired successfully
+ * @return RT_EOK on success
  */
 uint32_t aicwf_rtos_res_mutex_lock(void)
 {
@@ -154,8 +154,8 @@ void aicwf_rtos_res_mutex_unlock(void)
 
 /**
  * @brief Push a resource record onto the resource tracking list
- * @param res Resource descriptor pointer
- * @return Newly allocated resource list node pointer, NULL=failure
+ * @param res Pointer to the resource descriptor
+ * @return Pointer to the newly allocated list node, NULL on failure
  */
 OsResList *aicwf_rtos_res_list_push(OsResSt *res)
 {
@@ -191,7 +191,7 @@ OsResList *aicwf_rtos_res_list_push(OsResSt *res)
         p->res.para0 = rtos_res_time_cnt++;
     }
 
-    co_list_push_back(&res_list[res->type], &(p->hdr));
+    aic_co_list_push_back(&res_list[res->type], &(p->hdr));
 
     aicwf_rtos_res_mutex_unlock();
 
@@ -202,7 +202,7 @@ OsResList *aicwf_rtos_res_list_push(OsResSt *res)
 }
 
 /**
- * @brief Release a single resource by reference pointer
+ * @brief Release a single resource by its reference pointer
  * @param ref  Resource reference pointer
  * @param type Resource type (low 8 bits) and parameter (high 8 bits)
  */
@@ -211,11 +211,11 @@ void aicwf_rtos_res_list_release(void *ref, uint16_t type)
     uint8_t rtype = type & 0xff;
     uint8_t rpara = (type >> 8) & 0xff;
     OsResList *pRes;
-    struct co_list *plist;
+    struct aic_co_list *plist;
 
     aicwf_rtos_res_mutex_lock();
     plist = &res_list[rtype];
-    pRes = (OsResList *)co_list_pick(plist);
+    pRes = (OsResList *)aic_co_list_pick(plist);
 
     while (pRes)
     {
@@ -230,7 +230,7 @@ void aicwf_rtos_res_list_release(void *ref, uint16_t type)
         {
             break;
         }
-        pRes = (OsResList *)co_list_next(&(pRes->hdr));
+        pRes = (OsResList *)aic_co_list_next(&(pRes->hdr));
     }
 
     if (pRes != NULL)
@@ -241,7 +241,7 @@ void aicwf_rtos_res_list_release(void *ref, uint16_t type)
                 rtos_res_time_cnt--;
         }
         aicwf_rtos_del_by_type(&(pRes->res));
-        co_list_extract(plist, &(pRes->hdr));
+        aic_co_list_extract(plist, &(pRes->hdr));
         free(pRes);
         aicwf_OsMemCal(0, sizeof(OsResList));
     }
@@ -256,13 +256,13 @@ void aicwf_rtos_res_list_release(void *ref, uint16_t type)
 /**
  * @brief Release all tracked RTOS resources
  *
- * Iterates all resource type lists, deleting each entry and freeing memory.
+ * Walks every resource type list, deleting each entry and freeing its memory.
  * Usually called during WiFi de-initialization.
  */
 void aicwf_rtos_res_release_all(void)
 {
     OsResList *pRes, *pres1;
-    struct co_list *plist;
+    struct aic_co_list *plist;
     int i = 0;
 
     aicwf_rtos_res_mutex_lock();
@@ -270,7 +270,7 @@ void aicwf_rtos_res_release_all(void)
     for (i = 0; i < RES_TYPE_MAX; i++)
     {
         plist = &res_list[i];
-        pRes = (OsResList *)co_list_pick(plist);
+        pRes = (OsResList *)aic_co_list_pick(plist);
 
         while (pRes)
         {
@@ -278,18 +278,18 @@ void aicwf_rtos_res_release_all(void)
                          pRes->res.type, pRes->res.name, pRes->res.ref, aicwf_rtos_get_current_task());
             aicwf_rtos_del_by_type(&pRes->res);
             pres1 = pRes;
-            pRes = (OsResList *)co_list_next(&(pRes->hdr));
+            pRes = (OsResList *)aic_co_list_next(&(pRes->hdr));
             free((void *)pres1);
             aicwf_OsMemCal(0, sizeof(OsResList));
         }
 
-        co_list_init(plist);
+        aic_co_list_init(plist);
     }
 
     aicwf_rtos_res_mutex_unlock();
 
-    /* [backport EC] On early release after an init failure, rtos_pval may not
-     * yet be assigned by the platform; check for NULL to avoid a hardfault */
+    /* [backport EC] On early release after an init failure, rtos_pval may not have been
+     * assigned by the platform yet; check for NULL to avoid a hardfault */
     if (rtos_pval_1)
         *rtos_pval_1 = NULL;
     if (rtos_pval_2)
@@ -297,10 +297,10 @@ void aicwf_rtos_res_release_all(void)
 }
 
 /**
- * @brief Remove a node from the resource list (does not delete the resource)
+ * @brief Unlink a node from the resource list (without deleting the resource)
  *
- * Unlike _release: only unlinks from the list, no low-level delete call.
- * Used for resources managed manually, such as sockets.
+ * Unlike _release, this only unlinks the node and does not call the delete routine.
+ * Used for resources that are managed manually, such as sockets.
  *
  * @param ref  Resource reference pointer
  * @param type Resource type and parameter
@@ -310,11 +310,11 @@ void aicwf_rtos_res_list_rellist(void *ref, uint16_t type)
     uint8_t rtype = type & 0x00ff;
     uint8_t rpara = (type >> 8) & 0xff;
     OsResList *pRes;
-    struct co_list *plist;
+    struct aic_co_list *plist;
 
     aicwf_rtos_res_mutex_lock();
     plist = &res_list[rtype];
-    pRes = (OsResList *)co_list_pick(plist);
+    pRes = (OsResList *)aic_co_list_pick(plist);
 
     while (pRes)
     {
@@ -329,7 +329,7 @@ void aicwf_rtos_res_list_rellist(void *ref, uint16_t type)
         {
             break;
         }
-        pRes = (OsResList *)co_list_next(&(pRes->hdr));
+        pRes = (OsResList *)aic_co_list_next(&(pRes->hdr));
     }
 
 
@@ -338,7 +338,7 @@ void aicwf_rtos_res_list_rellist(void *ref, uint16_t type)
         if (rtype == RES_TYPE_SOCKET)
             DBG_OSAL_INF("[rtos]del list:type[%d]:%-16s, %x, taskhdl=%#8x\n",
                          pRes->res.type, pRes->res.name, pRes->res.ref, aicwf_rtos_get_current_task());
-        co_list_extract(plist, &(pRes->hdr));
+        aic_co_list_extract(plist, &(pRes->hdr));
         aicwf_OsMemCal(0, sizeof(OsResList));
         free(pRes);
     }
@@ -348,10 +348,10 @@ void aicwf_rtos_res_list_rellist(void *ref, uint16_t type)
 
 
 /**
- * @brief Find the specified resource in the resource list
+ * @brief Find a resource in the resource list
  * @param ref  Resource reference pointer
  * @param type Resource type and parameter
- * @return Pointer to the found resource structure, NULL=not found
+ * @return Pointer to the resource descriptor, NULL if not found
  */
 OsResSt   *aicwf_rtos_res_find_res(void *ref, uint16_t type)
 {
@@ -359,11 +359,11 @@ OsResSt   *aicwf_rtos_res_find_res(void *ref, uint16_t type)
     uint8_t rtype = type & 0xff;
     uint8_t rpara = (type >> 8) & 0xff;
     OsResList *pRes;
-    struct co_list *plist;
+    struct aic_co_list *plist;
 
     aicwf_rtos_res_mutex_lock();
     plist = &res_list[rtype];
-    pRes = (OsResList *)co_list_pick(plist);
+    pRes = (OsResList *)aic_co_list_pick(plist);
 
     while (pRes)
     {
@@ -378,7 +378,7 @@ OsResSt   *aicwf_rtos_res_find_res(void *ref, uint16_t type)
         {
             break;
         }
-        pRes = (OsResList *)co_list_next(&(pRes->hdr));
+        pRes = (OsResList *)aic_co_list_next(&(pRes->hdr));
     }
 
     aicwf_rtos_res_mutex_unlock();
@@ -387,7 +387,7 @@ OsResSt   *aicwf_rtos_res_find_res(void *ref, uint16_t type)
         return &(pRes->res);
     else
     {
-        DBG_OSAL_INF("[[rtos]]rtos find none:%#8x type:%d, taskhdl=%#8x\r", ref, type, aicwf_rtos_get_current_task());
+        DBG_OSAL_INF("[[rtos]]rtos find none:%#8x type:%d, taskhdl=%#8x\r\n", ref, type, aicwf_rtos_get_current_task());
         return NULL;
     }
 
@@ -399,11 +399,11 @@ static OsResSt   *__aicwf_rtos_res_find_res_by_para(uint16_t type, uintptr_t par
     uint8_t rtype = type & 0xff;
     uint8_t rpara = (type >> 8) & 0xff;
     OsResList *pRes;
-    struct co_list *plist;
+    struct aic_co_list *plist;
 
     aicwf_rtos_res_mutex_lock();
     plist = &res_list[rtype];
-    pRes = (OsResList *)co_list_pick(plist);
+    pRes = (OsResList *)aic_co_list_pick(plist);
 
     while (pRes)
     {
@@ -419,7 +419,7 @@ static OsResSt   *__aicwf_rtos_res_find_res_by_para(uint16_t type, uintptr_t par
             if (pRes->res.para1 == para)
                 break;
         }
-        pRes = (OsResList *)co_list_next(&(pRes->hdr));
+        pRes = (OsResList *)aic_co_list_next(&(pRes->hdr));
     }
 
     aicwf_rtos_res_mutex_unlock();
@@ -438,13 +438,13 @@ static OsResSt   *__aicwf_rtos_res_find_res_by_para(uint16_t type, uintptr_t par
 /**
  * @brief Dump resource list information (for debugging)
  *
- * Prints information of all resource types, including name, reference, parameters.
+ * Prints the resources of every type, including name, reference and parameters.
  */
 void aicwf_rtos_res_list_info_show(void)
 {
 #ifdef CONFIG_RTOS_RESLIST
     OsResList *pRes;
-    struct co_list *plist;
+    struct aic_co_list *plist;
     int i = 0;
 
     aicwf_rtos_res_mutex_lock();
@@ -452,13 +452,13 @@ void aicwf_rtos_res_list_info_show(void)
     for (i = 0; i < RES_TYPE_MAX; i++)
     {
         plist = &res_list[i];
-        pRes = (OsResList *)co_list_pick(plist);
+        pRes = (OsResList *)aic_co_list_pick(plist);
 
         while (pRes)
         {
             DBG_OSAL_VRB("[rtos]type[%d] name:%-16s, ref:%#8x para0:%#8x, para1:%#8x\n",
                          pRes->res.type, pRes->res.name, pRes->res.ref, pRes->res.para0, pRes->res.para1);
-            pRes = (OsResList *)co_list_next(&(pRes->hdr));
+            pRes = (OsResList *)aic_co_list_next(&(pRes->hdr));
         }
 
     }
@@ -466,7 +466,7 @@ void aicwf_rtos_res_list_info_show(void)
     aicwf_rtos_res_mutex_unlock();
 
     DBG_OSAL_INF("[rtos][show] rtos mem cnt:%d %d %d %d\n",
-                 co_list_cnt(&res_list[RES_TYPE_MEM]), rtos_remain_cnt, rtos_free_cnt, rtos_mem_cnt);
+                 aic_co_list_cnt(&res_list[RES_TYPE_MEM]), rtos_remain_cnt, rtos_free_cnt, rtos_mem_cnt);
 #endif
 }
 
@@ -477,9 +477,9 @@ __STATIC_INLINE uint32_t rtos_ms_to_tick(unsigned long ms)
 }
 
 /**
- * @brief Convert tick count to milliseconds
+ * @brief Convert a tick count to milliseconds
  * @param tick RT-Thread tick count
- * @return Corresponding milliseconds
+ * @return Equivalent number of milliseconds
  */
 unsigned long aicwf_rtos_tick_to_ms(uint32_t tick)
 {
@@ -499,9 +499,9 @@ __STATIC_INLINE  rt_tick_t rtos_timeout_2_tickcount(int timeout_ms)
 }
 
 /**
- * @brief Get current system time (milliseconds)
- * @param isr Whether called from interrupt context (tick read is ISR-safe in RT-Thread)
- * @return Milliseconds since system start
+ * @brief Get the current system time in milliseconds
+ * @param isr Whether called from an interrupt context (reading the tick is ISR-safe in RT-Thread)
+ * @return Milliseconds elapsed since system boot
  */
 unsigned long aicwf_rtos_now(bool isr)
 {
@@ -525,8 +525,8 @@ void aicwf_rtos_msleep(uint32_t time_in_ms)
 /**
  * @brief Microsecond-level delay
  * @param us Delay in microseconds
- * [AIC8800-PORT][SiFli] Baseline uses extern udelay(); SiFli/RT-Thread has no
- * such symbol, so use rt_hw_us_delay(rt_uint32_t) from rthw.h (board SysTick/timer).
+ * [AIC8800-PORT][SiFli] The reference port uses extern udelay(); SiFli/RT-Thread has
+ * no such symbol, so use rt_hw_us_delay(rt_uint32_t) from rthw.h (board SysTick/timer).
  */
 void aicwf_rtos_udelay(unsigned int us)
 {
@@ -534,13 +534,13 @@ void aicwf_rtos_udelay(unsigned int us)
 }
 
 /**
- * @brief RTOS heap allocation (with resource tracking)
+ * @brief RTOS heap allocation with resource tracking
  *
  * Allocates memory and registers it in the resource tracking list.
- * The memory cap is checked when CONFIG_RTOS_RESLIST is enabled.
+ * When CONFIG_RTOS_RESLIST is enabled the memory limit is checked.
  *
- * @param size Allocation size (bytes)
- * @return Memory pointer, NULL=failure
+ * @param size Allocation size in bytes
+ * @return Memory pointer, NULL on failure
  */
 void *aicwf_rtos_malloc(uint32_t size)
 {
@@ -594,10 +594,10 @@ void *aicwf_rtos_malloc(uint32_t size)
 }
 
 /**
- * @brief RTOS heap allocation with zeroing (calloc semantics)
+ * @brief RTOS heap allocation with zero fill (calloc semantics)
  * @param nb_elt Number of elements
  * @param size   Size of each element
- * @return Zeroed memory pointer, NULL=failure
+ * @return Zero-filled memory pointer, NULL on failure
  */
 void *aicwf_rtos_calloc(uint32_t nb_elt, uint32_t size)
 {
@@ -617,11 +617,11 @@ void *aicwf_rtos_calloc(uint32_t nb_elt, uint32_t size)
 }
 
 /**
- * @brief RTOS heap free
+ * @brief Free RTOS heap memory
  *
  * Frees the memory and removes it from the resource tracking list.
  *
- * @param ptr Memory pointer to free
+ * @param ptr Pointer to the memory to free
  */
 void aicwf_rtos_free(void *ptr)
 {
@@ -642,9 +642,9 @@ void aicwf_rtos_free(void *ptr)
 
 /**
  * @brief Get current memory usage statistics
- * @param mtot Output: total allocated
- * @param ftot Output: total freed
- * @param rtot Output: currently remaining
+ * @param mtot Output: total allocated bytes
+ * @param ftot Output: total freed bytes
+ * @param rtot Output: currently outstanding bytes
  */
 void aicwf_rtos_mem_cur_cnt(uint32_t *mtot, uint32_t *ftot, uint32_t *rtot)
 {
@@ -679,7 +679,7 @@ void aicwf_rtos_remove_all(void)
 }
 
 /**
- * @brief Free all memory associated with the specified task
+ * @brief Free all memory associated with the given task
  * @param taskref Task handle
  */
 void aicwf_rtos_mem_free_task(void *taskref)
@@ -699,7 +699,7 @@ void aicwf_rtos_mem_free_task(void *taskref)
 }
 
 /**
- * @brief Track a network buffer enqueue
+ * @brief Track a network buffer push
  * @param pbuf  pbuf pointer
  * @param size  Buffer size
  * @param pmsg  Message reference
@@ -727,7 +727,7 @@ void aicwf_rtos_net_mempush(void *pbuf, uint32_t size, void *pmsg, uint16_t type
 }
 
 /**
- * @brief Track a network buffer dequeue
+ * @brief Track a network buffer pop
  * @param pmsg Message reference
  * @param type Resource type
  */
@@ -739,7 +739,7 @@ void aicwf_rtos_net_mempop(void *pmsg, uint16_t type)
 }
 
 /**
- * @brief Free network buffer resources
+ * @brief Release a network buffer resource
  * @param pmsg Message reference
  * @param type Resource type
  */
@@ -789,9 +789,9 @@ void aicwf_rtos_socket_pop(int sock)
 }
 
 /**
- * @brief Find the port bound to a socket in the resource list
+ * @brief Look up the port bound to a socket in the resource list
  * @param sock Socket file descriptor
- * @return Bound port number, 0=not found
+ * @return Bound port number, 0 if not found
  */
 uint32_t aicwf_rtos_socket_find(int sock)
 {
@@ -799,10 +799,10 @@ uint32_t aicwf_rtos_socket_find(int sock)
 
 #ifdef CONFIG_RTOS_RESLIST
     OsResList *pRes;
-    struct co_list *plist = &res_list[RES_TYPE_SOCKET];
+    struct aic_co_list *plist = &res_list[RES_TYPE_SOCKET];
 
     aicwf_rtos_res_mutex_lock();
-    pRes = (OsResList *)co_list_pick(plist);
+    pRes = (OsResList *)aic_co_list_pick(plist);
 
     while (pRes)
     {
@@ -811,7 +811,7 @@ uint32_t aicwf_rtos_socket_find(int sock)
             port = pRes->res.para1;
             break;
         }
-        pRes = (OsResList *)co_list_next(&(pRes->hdr));
+        pRes = (OsResList *)aic_co_list_next(&(pRes->hdr));
     }
     aicwf_rtos_res_mutex_unlock();
 #endif
@@ -820,13 +820,23 @@ uint32_t aicwf_rtos_socket_find(int sock)
 }
 
 /**
- * @brief Get task state
+ * @brief Get the task state
  * @param ref Task handle
  * @return Task state code (rt_thread_t->stat)
  */
 uint32_t aicwf_rtos_get_task_status(rtos_task_handle ref)
 {
-    uint32_t st = ((rt_thread_t)ref)->stat;
+    uint32_t st;
+
+    /* [BUGFIX] A NULL handle is reported as "closed" up front so the dereference
+     * below cannot crash (not-initialized / repeated deinit; the port contract
+     * matches rtos_freertos.c). */
+    if (ref == NULL)
+    {
+        return RT_THREAD_CLOSE;
+    }
+
+    st = ((rt_thread_t)ref)->stat;
 
     DBG_OSAL_INF("[rtos]%s: handle=%p st=%d\n", __func__, ref, st);
 
@@ -836,7 +846,7 @@ uint32_t aicwf_rtos_get_task_status(rtos_task_handle ref)
 /**
  * @brief Wait for a task to enter the suspended state
  *
- * Polls the task state until suspended/completed; forces suspend if not self-suspended.
+ * Polls the task state until it suspends or completes; suspends it forcibly if needed.
  *
  * @param ref Task handle
  * @return 0
@@ -863,7 +873,7 @@ uint32_t aicwf_rtos_wait_task_suspend(rtos_task_handle ref)
 }
 
 /**
- * @brief Wait only for task suspension (no forced suspend)
+ * @brief Wait for a task to suspend only (no forced suspend)
  * @param ref Task handle
  * @return 0
  */
@@ -887,17 +897,17 @@ uint32_t aicwf_rtos_wait_task_suspend_only(rtos_task_handle ref)
 /**
  * @brief Wait for all tracked tasks to suspend
  *
- * Iterates the RES_TYPE_TASK list, waiting for each task to suspend.
+ * Walks the RES_TYPE_TASK list and waits for each task to suspend.
  */
 void aicwf_rtos_wait_all_task_suspend(void)
 {
 #ifdef CONFIG_RTOS_RESLIST
     OsResList *pRes;
-    struct co_list *plist;
+    struct aic_co_list *plist;
 
     aicwf_rtos_res_mutex_lock();
     plist = &res_list[RES_TYPE_TASK];
-    pRes = (OsResList *)co_list_pick(plist);
+    pRes = (OsResList *)aic_co_list_pick(plist);
     aicwf_rtos_res_mutex_unlock();
 
     while (pRes)
@@ -907,13 +917,13 @@ void aicwf_rtos_wait_all_task_suspend(void)
             aicwf_rtos_wait_task_suspend(pRes->res.ref);
         }
 
-        pRes = (OsResList *)co_list_next(&(pRes->hdr));
+        pRes = (OsResList *)aic_co_list_next(&(pRes->hdr));
     }
 #endif
 }
 
 /**
- * @brief Get the currently running task handle
+ * @brief Get the handle of the currently running task
  * @return Current task handle
  */
 rtos_task_handle aicwf_rtos_get_current_task(void)
@@ -925,14 +935,14 @@ rtos_task_handle aicwf_rtos_get_current_task(void)
 }
 
 /**
- * @brief Get task name
+ * @brief Get the task name
  * @param ref Task handle
  * @return Task name string
  */
 char *aicwf_rtos_get_task_name(void *ref)
 {
     rt_thread_t th = (rt_thread_t)ref;
-#if (defined(RTTHREAD_VERSION) && (RTTHREAD_VERSION >= 50002))  /* [AIC8800-PORT][SiFli] RT-Thread 3.1.3 has no RT_VERSION_CHECK macro (preprocessor parse error); RTTHREAD_VERSION encoding=major*10000+minor*100+patch, 5.0.2=50002; SiFli=30103 so the #else (th->name) branch is taken */
+#if (defined(RTTHREAD_VERSION) && (RTTHREAD_VERSION >= 50002))  /* [AIC8800-PORT][SiFli] RT-Thread 3.1.3 has no RT_VERSION_CHECK macro (preprocessor error); RTTHREAD_VERSION = major*10000+minor*100+patch, 5.0.2=50002; SiFli=30103 so the #else branch (th->name) is used */
     return th->parent.name;
 #else
     return th->name;
@@ -940,18 +950,18 @@ char *aicwf_rtos_get_task_name(void *ref)
 }
 
 /**
- * @brief Create an RTOS task (with resource tracking)
+ * @brief Create an RTOS task with resource tracking
  *
- * Creates a task and registers it in the resource tracking list.
+ * Creates the task and registers it in the resource tracking list.
  *
- * @param func          Task entry function
- * @param name          Task name
- * @param task_id       Task ID (unused)
- * @param stack_depth   Stack size (bytes)
- * @param params        Task parameters
- * @param prio          Priority
- * @param task_handle   Output task handle
- * @return 0=success, -3=creation failed
+ * @param func         Task entry function
+ * @param name         Task name
+ * @param task_id      Task ID (unused)
+ * @param stack_depth  Stack size in words (same unit as FreeRTOS xTaskCreate usStackDepth)
+ * @param params       Task parameters
+ * @param prio         Priority
+ * @param task_handle  Output task handle
+ * @return 0 on success, -3 on creation failure
  */
 int aicwf_rtos_task_create(rtos_task_fct func,
                            const char *const name,
@@ -966,7 +976,11 @@ int aicwf_rtos_task_create(rtos_task_fct func,
     rt_thread_t handle;
     void *stack_base = NULL;
 
-    handle = rt_thread_create(name, func, params, stack_depth, prio, 20);
+    /* [PLATFORM] RT-Thread rt_thread_create takes the stack size in bytes,
+     * while the driver contract defines stack_depth in words; convert to bytes here */
+    uint32_t stack_size = (uint32_t)stack_depth * sizeof(uint32_t);
+
+    handle = rt_thread_create(name, func, params, stack_size, prio, 20);
     if (handle == RT_NULL)
     {
         return -3;
@@ -997,12 +1011,13 @@ int aicwf_rtos_task_create(rtos_task_fct func,
 }
 
 /**
- * @brief Create an RTOS task (without resource tracking)
+ * @brief Create an RTOS task without resource tracking
  *
- * Similar to task_create but not registered in the resource list.
- * The caller must ensure task_handle is not NULL.
+ * Similar to task_create but does not register the task in the resource list.
+ * The caller must ensure that task_handle is not NULL.
  *
- * @return 0=success, -3=creation failed
+ * @param stack_depth Stack size in words (driver contract unit)
+ * @return 0 on success, -3 on creation failure
  */
 int aicwf_rtos_task_create_only(rtos_task_fct func,
                                 const char *const name,
@@ -1015,7 +1030,11 @@ int aicwf_rtos_task_create_only(rtos_task_fct func,
     rt_thread_t handle;
 
     AIC_ASSERT_ERR(task_handle != NULL);
-    handle = rt_thread_create(name, func, params, stack_depth, prio, 20);
+
+    /* [PLATFORM] RT-Thread takes the stack size in bytes, driver stack_depth is in words */
+    uint32_t stack_size = (uint32_t)stack_depth * sizeof(uint32_t);
+
+    handle = rt_thread_create(name, func, params, stack_size, prio, 20);
     if (handle == RT_NULL)
     {
         return -3;
@@ -1031,11 +1050,10 @@ int aicwf_rtos_task_create_only(rtos_task_fct func,
 /**
  * @brief Delete an RTOS task
  *
- * Deletes the specified task. RT-Thread does not allow a thread to delete
- * itself; if NULL or the current task handle is passed, only the resource
- * list entry is removed.
+ * Deletes the given task. RT-Thread does not allow a thread to delete itself,
+ * so a NULL or current-task handle only unlinks it from the resource list.
  *
- * @param task_handle Task handle (NULL=delete current task)
+ * @param task_handle Task handle (NULL means the current task)
  */
 void aicwf_rtos_task_delete(rtos_task_handle task_handle)
 {
@@ -1045,8 +1063,8 @@ void aicwf_rtos_task_delete(rtos_task_handle task_handle)
         hdl = aicwf_rtos_get_current_task();
         {
             DBG_OSAL_ERR("aicwf_rtos_task_delete self\n");
-            // RT-Thread: a thread cannot delete itself, only remove from resource list
-            // TODO: [AIC8800-PORT] If self-delete is really needed, ask another thread to do it
+            // RT-Thread: a thread cannot delete itself, so only unlink it from the resource list
+            // TODO: [AIC8800-PORT] if self-deletion is really needed, have another thread do it
 #ifdef CONFIG_RTOS_RESLIST
             aicwf_rtos_res_list_rellist(task_handle, RES_TYPE_TASK);
 #endif
@@ -1062,9 +1080,9 @@ void aicwf_rtos_task_delete(rtos_task_handle task_handle)
 }
 
 /**
- * @brief Check whether a task is valid
+ * @brief Check whether a task handle is valid
  * @param task_handle Task handle
- * @return true=valid, false=invalid
+ * @return true if valid, false otherwise
  */
 bool aicwf_rtos_task_isvalid(rtos_task_handle task_handle)
 {
@@ -1080,7 +1098,7 @@ bool aicwf_rtos_task_isvalid(rtos_task_handle task_handle)
 }
 
 /**
- * @brief Suspend the task for a delay
+ * @brief Suspend the calling task for a delay
  * @param duration Delay in milliseconds (<=0 means no delay)
  */
 void aicwf_rtos_task_suspend(int duration)
@@ -1101,7 +1119,7 @@ void aicwf_rtos_task_resume(rtos_task_handle task_handle)
 }
 
 /**
- * @brief Get task priority
+ * @brief Get the task priority
  * @param task_handle Task handle
  * @return Priority value
  */
@@ -1114,7 +1132,7 @@ uint32_t aicwf_rtos_task_get_priority(rtos_task_handle task_handle)
 }
 
 /**
- * @brief Set task priority
+ * @brief Set the task priority
  * @param task_handle Task handle
  * @param priority    Priority value
  */
@@ -1126,14 +1144,13 @@ void aicwf_rtos_task_set_priority(rtos_task_handle task_handle, uint32_t priorit
 /**
  * @brief Create a message queue
  *
- * Creates a message queue with the given element size and count; recorded in the
- * resource list when resource tracking is enabled.
+ * Creates a message queue with the given element size and count, tracked when enabled.
  *
- * @param elt_size  Bytes per element
- * @param nb_elt    Maximum number of elements in the queue
+ * @param elt_size  Size of one element in bytes
+ * @param nb_elt    Maximum number of queued elements
  * @param queue     Output queue handle
  * @param name      Queue name (for debugging and resource tracking)
- * @return 0=success, -1=creation failed
+ * @return 0 on success, -1 on creation failure
  */
 int aicwf_rtos_queue_create(int elt_size, int nb_elt, rtos_queue *queue, const char *const name)
 {
@@ -1165,8 +1182,7 @@ int aicwf_rtos_queue_create(int elt_size, int nb_elt, rtos_queue *queue, const c
 /**
  * @brief Delete a message queue
  *
- * Releases the queue resources; removed from the list when resource tracking
- * is enabled.
+ * Frees the queue resources, removing it from the list when resource tracking is enabled.
  *
  * @param queue Queue handle
  */
@@ -1182,7 +1198,7 @@ void aicwf_rtos_queue_delete(rtos_queue queue)
 /**
  * @brief Check whether the queue is empty
  * @param queue Queue handle
- * @return true=empty, false=not empty
+ * @return true if empty, false otherwise
  */
 bool aicwf_rtos_queue_is_empty(rtos_queue queue)
 {
@@ -1193,7 +1209,7 @@ bool aicwf_rtos_queue_is_empty(rtos_queue queue)
 /**
  * @brief Check whether the queue is full
  * @param queue Queue handle
- * @return true=full, false=not full
+ * @return true if full, false otherwise
  */
 bool aicwf_rtos_queue_is_full(rtos_queue queue)
 {
@@ -1204,7 +1220,7 @@ bool aicwf_rtos_queue_is_full(rtos_queue queue)
 /**
  * @brief Get the number of pending messages in the queue
  * @param queue Queue handle
- * @return Number of messages currently in the queue (returns -1 if unsupported by RT-Thread)
+ * @return Current message count (-1 if not supported by RT-Thread)
  */
 int aicwf_rtos_queue_cnt(rtos_queue queue)
 {
@@ -1215,15 +1231,15 @@ int aicwf_rtos_queue_cnt(rtos_queue queue)
 /**
  * @brief Write a message to the queue
  *
- * Appends the message to the queue tail, with timeout wait (task context).
- * RT-Thread rt_mq_send does not support ISR; interrupt context returns failure.
+ * Appends the message to the tail of the queue; timeout is supported in task context.
+ * RT-Thread rt_mq_send is not ISR-safe, so interrupt context returns failure directly.
  *
  * @param queue   Queue handle
  * @param size    Message size
- * @param msg     Pointer to the message data to send
- * @param timeout Timeout in milliseconds (only valid in task context)
- * @param isr     true=called from ISR context
- * @return 1=failure, 0=success
+ * @param msg     Message data to send
+ * @param timeout Timeout in milliseconds (task context only)
+ * @param isr     true if called from ISR context
+ * @return 1 on failure, 0 on success
  */
 int aicwf_rtos_queue_write(rtos_queue queue, uint32_t size, void *msg, int timeout, bool isr)
 {
@@ -1236,13 +1252,13 @@ int aicwf_rtos_queue_write(rtos_queue queue, uint32_t size, void *msg, int timeo
 
     if (isr)
     {
-        /* ISR context does not support waiting, use non-blocking send */
+        /* ISR context cannot wait, so send without blocking */
         res = rt_mq_send((rt_mq_t)queue, msg, size);
     }
     else
     {
         /* [AIC8800-PORT][SiFli] RT-Thread 3.1.3 has no rt_mq_send_wait (4.x+ only); use rt_mq_send
-         * (non-blocking, -RT_EFULL when full). TODO[HW]: add retry+mdelay loop if blocking timeout is required. */
+         * (non-blocking, -RT_EFULL when the queue is full). TODO[HW]: add a retry+mdelay loop for blocking semantics. */
         (void)timeout;
         res = rt_mq_send((rt_mq_t)queue, msg, size);
     }
@@ -1253,18 +1269,18 @@ int aicwf_rtos_queue_write(rtos_queue queue, uint32_t size, void *msg, int timeo
 /**
  * @brief Write a message to the queue from a timer callback
  *
- * Timer callbacks run in task context, same logic as aicwf_rtos_queue_write.
+ * The timer callback runs in task context; the logic matches aicwf_rtos_queue_write.
  *
  * @param queue   Queue handle
  * @param size    Message size
- * @param msg     Pointer to the message data to send
+ * @param msg     Message data to send
  * @param timeout Timeout in milliseconds
- * @param isr     true=called from ISR context
- * @return 1=failure, 0=success
+ * @param isr     true if called from ISR context
+ * @return 1 on failure, 0 on success
  */
 int aicwf_rtos_queue_write_intimer(rtos_queue queue, uint32_t size, void *msg, int timeout, bool isr)
 {
-    /* Timer callbacks run in task context, timeout wait is supported */
+    /* The timer callback runs in task context, so timeout waiting is supported */
     rt_err_t res;
     (void)isr;
     (void)timeout;   /* [AIC8800-PORT][SiFli] RT-Thread 3.1.3 has no rt_mq_send_wait; see below */
@@ -1274,7 +1290,7 @@ int aicwf_rtos_queue_write_intimer(rtos_queue queue, uint32_t size, void *msg, i
         return 1;
     }
 
-    /* [AIC8800-PORT][SiFli] rt_mq_send_wait(4.x+) -> rt_mq_send(non-blocking). TODO[HW]: add retry if blocking semantics are needed */
+    /* [AIC8800-PORT][SiFli] rt_mq_send_wait (4.x+) -> rt_mq_send (non-blocking). TODO[HW]: add retry for blocking semantics */
     res = rt_mq_send((rt_mq_t)queue, msg, size);
 
     return (res != RT_EOK);
@@ -1283,14 +1299,14 @@ int aicwf_rtos_queue_write_intimer(rtos_queue queue, uint32_t size, void *msg, i
 /**
  * @brief Read a message from the queue
  *
- * Pops one message from the head of the queue, with timeout wait (task context).
+ * Pops one message from the head of the queue; timeout is supported in task context.
  *
  * @param queue   Queue handle
  * @param size    Message size
- * @param msg     Output buffer for the received message
- * @param timeout Timeout in milliseconds (only valid in task context)
- * @param isr     true=called from ISR context
- * @return 1=failure (timeout/empty), 0=success
+ * @param msg     Output buffer that receives the message
+ * @param timeout Timeout in milliseconds (task context only)
+ * @param isr     true if called from ISR context
+ * @return 1 on failure (timeout/empty), 0 on success
  */
 int aicwf_rtos_queue_read(rtos_queue queue, uint32_t size, void *msg, int timeout, bool isr)
 {
@@ -1301,14 +1317,14 @@ int aicwf_rtos_queue_read(rtos_queue queue, uint32_t size, void *msg, int timeou
 
     if (isr)
     {
-        /* ISR context does not support waiting, use non-blocking read */
+        /* ISR context cannot wait, so read without blocking */
         rt_err_t res = rt_mq_recv((rt_mq_t)queue, msg, size, 0);
         return (res != RT_EOK);
     }
     else
     {
-#if (defined(RTTHREAD_VERSION) && (RTTHREAD_VERSION >= 50001))  /* [AIC8800-PORT][SiFli] Same as above, 5.0.1=50001; SiFli RT-Thread 3.1.3 takes #else (rt_mq_recv returns rt_err_t) */
-        /* RT-Thread 5.0.1+ : rt_mq_recv returns rt_ssize_t (>0=success) */
+#if (defined(RTTHREAD_VERSION) && (RTTHREAD_VERSION >= 50001))  /* [AIC8800-PORT][SiFli] as above, 5.0.1=50001; SiFli RT-Thread 3.1.3 takes #else (rt_mq_recv returns rt_err_t) */
+        /* RT-Thread 5.0.1+ : rt_mq_recv returns rt_ssize_t (>0 means success) */
         rt_ssize_t ret_len = rt_mq_recv((rt_mq_t)queue, msg, size, rtos_timeout_2_tickcount(timeout));
         return (ret_len <= 0);
 #else
@@ -1322,14 +1338,13 @@ int aicwf_rtos_queue_read(rtos_queue queue, uint32_t size, void *msg, int timeou
 /**
  * @brief Create a semaphore
  *
- * Created with rt_sem_create; the initial RT-Thread semaphore value is the value
- * expected by the driver.
+ * Created with rt_sem_create; the RT-Thread initial count is exactly what the driver expects.
  *
- * @param semaphore  Output semaphore handle
- * @param name       Semaphore name (for debugging and resource tracking)
- * @param max_count  Maximum count value
- * @param init_count Initial count value
- * @return 0=success, -1=creation failed
+ * @param semaphore Output semaphore handle
+ * @param name      Semaphore name (for debugging and resource tracking)
+ * @param max_count Maximum count
+ * @param init_count Initial count
+ * @return 0 on success, -1 on creation failure
  */
 int aicwf_rtos_semaphore_create(rtos_semaphore *semaphore, const char *const name, int max_count, int init_count)
 {
@@ -1342,7 +1357,7 @@ int aicwf_rtos_semaphore_create(rtos_semaphore *semaphore, const char *const nam
         return -1;
     }
 
-    // RT-Thread rt_sem_create sets the initial count directly
+    // RT-Thread rt_sem_create takes the initial count directly
     *semaphore = rt_sem_create(name, init_count, RT_IPC_FLAG_FIFO);
     if (*semaphore != RT_NULL)
     {
@@ -1367,15 +1382,15 @@ int aicwf_rtos_semaphore_create(rtos_semaphore *semaphore, const char *const nam
 }
 
 /**
- * @brief Create a semaphore (without resource tracking)
+ * @brief Create a semaphore without resource tracking
  *
  * Same logic as aicwf_rtos_semaphore_create, but not registered in the resource list.
  *
- * @param semaphore  Output semaphore handle
- * @param name       Semaphore name
- * @param max_count  Maximum count value
- * @param init_count Initial count value
- * @return 0=success, -1=creation failed
+ * @param semaphore Output semaphore handle
+ * @param name      Semaphore name
+ * @param max_count Maximum count
+ * @param init_count Initial count
+ * @return 0 on success, -1 on creation failure
  */
 int aicwf_rtos_semaphore_create_only(rtos_semaphore *semaphore, const char *const name, int max_count, int init_count)
 {
@@ -1394,8 +1409,7 @@ int aicwf_rtos_semaphore_create_only(rtos_semaphore *semaphore, const char *cons
 /**
  * @brief Delete a semaphore
  *
- * Releases the semaphore resources; removed from the list when resource tracking
- * is enabled.
+ * Frees the semaphore resources, removing it from the list when resource tracking is enabled.
  *
  * @param semaphore Semaphore handle
  */
@@ -1414,7 +1428,7 @@ void aicwf_rtos_semaphore_delete(rtos_semaphore semaphore)
 /**
  * @brief Get the current semaphore count
  * @param semaphore Semaphore handle
- * @return Current available token count (reads rt_sem_t->value directly)
+ * @return Current number of available tokens (reads rt_sem_t->value directly)
  */
 int aicwf_rtos_semaphore_get_count(rtos_semaphore semaphore)
 {
@@ -1425,11 +1439,11 @@ int aicwf_rtos_semaphore_get_count(rtos_semaphore semaphore)
 }
 
 /**
- * @brief Get the current semaphore count (interrupt-safe version)
- * @note  In RTT, reading rt_sem_t->value is a pure read and naturally ISR safe,
- *        identical to get_count; provided only to unify the port interface
+ * @brief Get the current semaphore count (ISR-safe version)
+ * @note  Reading rt_sem_t->value in RTT is a pure read and inherently ISR-safe,
+ *        implemented like get_count; kept only to unify the port interface
  * @param semaphore Semaphore handle
- * @return Current count value
+ * @return Current count
  */
 int aicwf_rtos_semaphore_get_count_fromisr(rtos_semaphore semaphore)
 {
@@ -1440,13 +1454,13 @@ int aicwf_rtos_semaphore_get_count_fromisr(rtos_semaphore semaphore)
 }
 
 /**
- * @brief Wait for a semaphore
+ * @brief Wait on a semaphore
  *
- * Tries to acquire the semaphore, waiting up to the given timeout.
+ * Tries to take the semaphore, waiting up to the given timeout.
  *
  * @param semaphore Semaphore handle
  * @param timeout   Timeout in milliseconds
- * @return 1=timeout failure, 0=acquired successfully
+ * @return 1 on timeout/failure, 0 when acquired
  */
 int aicwf_rtos_semaphore_wait(rtos_semaphore semaphore, int timeout)
 {
@@ -1455,7 +1469,7 @@ int aicwf_rtos_semaphore_wait(rtos_semaphore semaphore, int timeout)
     if (semaphore == NULL)
     {
         DBG_OSAL_INF("[rtos]wait semaphore null\n");
-        rt_thread_mdelay(1);   /* avoid tight spin burning CPU on NULL semaphore */
+        rt_thread_mdelay(1);   /* avoid tight spinning on a NULL semaphore, which would burn CPU */
         return 1;
     }
 
@@ -1470,8 +1484,8 @@ int aicwf_rtos_semaphore_wait(rtos_semaphore semaphore, int timeout)
  * Increments the semaphore count. RT-Thread rt_sem_release is ISR-safe.
  *
  * @param semaphore Semaphore handle
- * @param isr       true=called from ISR context (rt_sem_release itself is ISR-safe in RT-Thread)
- * @return 1=failure, 0=success
+ * @param isr       true if called from ISR context (rt_sem_release is ISR-safe)
+ * @return 1 on failure, 0 on success
  */
 int aicwf_rtos_semaphore_signal(rtos_semaphore semaphore, bool isr)
 {
@@ -1493,12 +1507,12 @@ int aicwf_rtos_semaphore_signal(rtos_semaphore semaphore, bool isr)
 /**
  * @brief Create a software timer
  *
- * Initializes the timer resource; registered in the resource list when resource
- * tracking is enabled. The actual RT-Thread timer object is created lazily on start.
+ * Initializes the timer resource and registers it in the list when tracking is enabled.
+ * The actual RT-Thread timer object is created lazily on start.
  *
  * @param timer Output timer handle
  * @param name  Timer name (for debugging)
- * @return 0=success
+ * @return 0 on success
  */
 int aicwf_rtos_timer_create(rtos_timer *timer, char *name)
 {
@@ -1524,15 +1538,15 @@ int aicwf_rtos_timer_create(rtos_timer *timer, char *name)
 /**
  * @brief Start a software timer
  *
- * Creates the actual timer object lazily if not yet created, then starts it.
- * RT-Thread emulates it with a one-shot timer.
+ * Creates the timer object lazily if it does not exist yet, then starts it.
+ * Emulated with an RT-Thread one-shot timer.
  *
  * @param timer           Timer handle
- * @param initialTime     Initial delay (unused, period is used directly as delay)
- * @param rescheduleTime  Timer period (milliseconds)
+ * @param initialTime     Initial delay (unused; the period is used as the delay)
+ * @param rescheduleTime  Timer period in milliseconds
  * @param func            Timer callback function
  * @param args            Callback argument
- * @return 0=success, -1=failure
+ * @return 0 on success, -1 on failure
  */
 int aicwf_rtos_timer_start(rtos_timer timer, uint32_t initialTime, uint32_t rescheduleTime, rtos_timer_fct func, void *const args)
 {
@@ -1571,10 +1585,10 @@ int aicwf_rtos_timer_start(rtos_timer timer, uint32_t initialTime, uint32_t resc
 }
 
 /**
- * @brief Get timer state
+ * @brief Get the timer status
  *
  * @param timer        Timer handle
- * @param timer_status Output timer state
+ * @param timer_status Output timer status
  * @return Always returns AIC_RTOS_TIMER_STATUS_ACTIVE
  */
 int aicwf_rtos_timer_get_status(rtos_timer timer, rtos_timer_status *timer_status)
@@ -1588,7 +1602,7 @@ int aicwf_rtos_timer_get_status(rtos_timer timer, rtos_timer_status *timer_statu
  * @brief Stop a software timer
  *
  * @param timer Timer handle
- * @return 0=success, -1=failure or invalid handle
+ * @return 0 on success, -1 on failure or invalid handle
  */
 int aicwf_rtos_timer_stop(rtos_timer timer)
 {
@@ -1626,10 +1640,10 @@ int aicwf_rtos_timer_stop(rtos_timer timer)
 }
 
 /**
- * @brief Stop a software timer in ISR
+ * @brief Stop a software timer from an ISR
  *
  * @param timer Timer handle
- * @return 0=success, -1=failure or invalid handle
+ * @return 0 on success, -1 on failure or invalid handle
  */
 int aicwf_rtos_timer_stop_isr(rtos_timer timer)
 {
@@ -1658,11 +1672,10 @@ int aicwf_rtos_timer_stop_isr(rtos_timer timer)
 /**
  * @brief Delete a software timer
  *
- * Stops and releases the timer resources; removed from the list when resource
- * tracking is enabled.
+ * Stops and frees the timer resources, removing it from the list when tracking is enabled.
  *
  * @param timer Timer handle
- * @return 0=success, -1=invalid handle
+ * @return 0 on success, -1 on invalid handle
  */
 int aicwf_rtos_timer_delete(rtos_timer timer)
 {
@@ -1698,11 +1711,11 @@ int aicwf_rtos_timer_delete(rtos_timer timer)
 /**
  * @brief Create a mutex
  *
- * Creates a mutex; recorded in the resource list when resource tracking is enabled.
+ * Creates the mutex and records it in the resource list when tracking is enabled.
  *
  * @param mutex Output mutex handle
  * @param name  Mutex name (for debugging and resource tracking)
- * @return 0=success, -1=creation failed
+ * @return 0 on success, -1 on creation failure
  */
 int aicwf_rtos_mutex_create(rtos_mutex *mutex, const char *const name)
 {
@@ -1734,13 +1747,13 @@ int aicwf_rtos_mutex_create(rtos_mutex *mutex, const char *const name)
 }
 
 /**
- * @brief Create a mutex (without resource tracking)
+ * @brief Create a mutex without resource tracking
  *
  * Same logic as aicwf_rtos_mutex_create, but not registered in the resource list.
  *
  * @param mutex Output mutex handle
  * @param name  Mutex name
- * @return 0=success, -1=creation failed
+ * @return 0 on success, -1 on creation failure
  */
 int aicwf_rtos_mutex_create_only(rtos_mutex *mutex, const char *const name)
 {
@@ -1759,8 +1772,7 @@ int aicwf_rtos_mutex_create_only(rtos_mutex *mutex, const char *const name)
 /**
  * @brief Delete a mutex
  *
- * Releases the mutex resources; removed from the list when resource tracking
- * is enabled.
+ * Frees the mutex resources, removing it from the list when tracking is enabled.
  *
  * @param mutex Mutex handle
  */
@@ -1778,7 +1790,7 @@ void aicwf_rtos_mutex_delete(rtos_mutex mutex)
  *
  * @param mutex   Mutex handle
  * @param timeout Timeout in milliseconds
- * @return 0=success, -1=NULL handle, 1=timeout failure
+ * @return 0 on success, -1 on NULL handle, 1 on timeout
  */
 int aicwf_rtos_mutex_lock(rtos_mutex mutex, int timeout)
 {
@@ -1798,7 +1810,7 @@ int aicwf_rtos_mutex_lock(rtos_mutex mutex, int timeout)
  * @brief Unlock a mutex
  *
  * @param mutex Mutex handle
- * @return 0=success, -1=NULL handle, 1=failure
+ * @return 0 on success, -1 on NULL handle, 1 on failure
  */
 int aicwf_rtos_mutex_unlock(rtos_mutex mutex)
 {
@@ -1819,7 +1831,7 @@ int aicwf_rtos_mutex_unlock(rtos_mutex mutex)
  * @brief Create an event group
  *
  * @param event_group Output event group handle
- * @return 0=success, -1=creation failed
+ * @return 0 on success, -1 on creation failure
  */
 int aicwf_rtos_event_group_create(rtos_event_group *event_group)
 {
@@ -1845,11 +1857,11 @@ void aicwf_rtos_event_group_delete(rtos_event_group event_group)
 }
 
 /**
- * @brief Get the current event group bit flags
+ * @brief Get the current event group bits
  *
  * @param event_group Event group handle
- * @param isr         true=called from ISR context (rt_event_recv does not support ISR, but timeout=0 only snapshots the current value)
- * @return Current event bit flag value
+ * @param isr         true if called from ISR context (rt_event_recv is not ISR-safe, but timeout=0 only snapshots the bits)
+ * @return Current event bit flags
  */
 uint32_t aicwf_rtos_event_group_get_bits(rtos_event_group event_group, bool isr)
 {
@@ -1865,14 +1877,14 @@ uint32_t aicwf_rtos_event_group_get_bits(rtos_event_group event_group, bool isr)
 }
 
 /**
- * @brief Wait for specified event group bit flags
+ * @brief Wait for specific event group bits
  *
  * @param event_group    Event group handle
  * @param val            Event bit mask to wait for
- * @param clear_on_exit  true=clear matching bits automatically on exit
- * @param wait_all_bits  true=wait for all bits set, false=any bit set is enough
+ * @param clear_on_exit  true to clear the matched bits on exit
+ * @param wait_all_bits  true to wait for all bits, false for any bit
  * @param timeout        Timeout in milliseconds
- * @return Event bit flag value on return
+ * @return Event bit flags at return
  */
 uint32_t aicwf_rtos_event_group_wait_bits(rtos_event_group event_group, const uint32_t val,
         const bool clear_on_exit, const bool wait_all_bits, int timeout)
@@ -1901,12 +1913,12 @@ uint32_t aicwf_rtos_event_group_wait_bits(rtos_event_group event_group, const ui
 }
 
 /**
- * @brief Set event group bit flags
+ * @brief Set event group bits
  *
  * @param event_group Event group handle
  * @param val         Bit mask to set
- * @param isr         true=called from ISR context
- * @return Event bit flag value after setting
+ * @param isr         true if called from ISR context
+ * @return Event bit flags after setting
  */
 uint32_t aicwf_rtos_event_group_set_bits(rtos_event_group event_group, const uint32_t val, bool isr)
 {
@@ -1920,12 +1932,12 @@ uint32_t aicwf_rtos_event_group_set_bits(rtos_event_group event_group, const uin
 
 
 /**
- * @brief Get current time
+ * @brief Get the current time
  *
- * @param origin Time origin (unused, always uses tick-based time)
+ * @param origin Time origin (unused; always uses tick-based time)
  * @param sec    Output seconds
  * @param usec   Output microseconds
- * @return 0=success
+ * @return 0 on success
  */
 int aicwf_time_get(enum time_origin_t origin, uint32_t *sec, uint32_t *usec)
 {
@@ -1941,7 +1953,7 @@ int aicwf_time_get(enum time_origin_t origin, uint32_t *sec, uint32_t *usec)
 /**
  * @brief Initialize the random number generator
  *
- * Uses the current timestamp as the random seed (requires CONFIG_MBEDTLS_V3).
+ * Seeds the RNG with the current timestamp (requires CONFIG_MBEDTLS_V3).
  */
 void aicwf_random_init(void)
 {
@@ -1953,7 +1965,7 @@ void aicwf_random_init(void)
 /**
  * @brief Generate a random byte
  *
- * @return Random value in 0~255 (always returns 0 when CONFIG_MBEDTLS_V3 is disabled)
+ * @return Random value in the range 0~255 (always 0 when CONFIG_MBEDTLS_V3 is disabled)
  */
 uint8_t aicwf_random_byte(void)
 {
@@ -1973,7 +1985,7 @@ uint8_t aicwf_random_byte(void)
  * @brief Initialize the task notification mechanism (stub)
  *
  * @param task Task handle
- * @return 0 (always success, currently an empty implementation)
+ * @return 0 (always succeeds; empty implementation for now)
  */
 int aicwf_rtos_task_init_notification(rtos_task_handle task)
 {
@@ -1985,7 +1997,7 @@ int aicwf_rtos_task_init_notification(rtos_task_handle task)
  * @brief Wait for a task notification (stub)
  *
  * @param timeout Timeout in milliseconds
- * @return 0 (currently an empty implementation)
+ * @return 0 (empty implementation for now)
  */
 uint32_t aicwf_rtos_task_wait_notification(int timeout)
 {
@@ -1998,7 +2010,7 @@ uint32_t aicwf_rtos_task_wait_notification(int timeout)
  *
  * @param task_handle Target task handle
  * @param value       Notification value
- * @param isr         true=called from ISR context
+ * @param isr         true if called from ISR context
  */
 void aicwf_rtos_task_notify(rtos_task_handle task_handle, uint32_t value, bool isr)
 {
@@ -2012,7 +2024,7 @@ void aicwf_rtos_task_notify(rtos_task_handle task_handle, uint32_t value, bool i
  *
  * @param task_handle Target task handle
  * @param value       Notification bit mask
- * @param isr         true=called from ISR context
+ * @param isr         true if called from ISR context
  */
 void aicwf_rtos_task_notify_setbits(rtos_task_handle task_handle, uint32_t value, bool isr)
 {
@@ -2024,9 +2036,9 @@ void aicwf_rtos_task_notify_setbits(rtos_task_handle task_handle, uint32_t value
 /**
  * @brief Enter an ISR-safe critical section
  *
- * Short critical section protection for queues shared by USB URB complete (ISR) and tasks.
- * Returns the interrupt mask before entry; pass it to aicwf_rtos_critical_exit to restore.
- * RT-Thread: rt_hw_interrupt_disable disables global interrupts, safe in task and ISR context.
+ * Provides short critical-section protection for queues shared by USB URB complete (ISR) and tasks.
+ * Returns the CPU interrupt mask from before entry; pass it to aicwf_rtos_critical_exit to restore.
+ * RT-Thread: rt_hw_interrupt_disable masks global interrupts, safe in both task and ISR context.
  *
  * @return Interrupt mask before entering the critical section (rt_base_t)
  */
@@ -2048,7 +2060,7 @@ void aicwf_rtos_critical_exit(uint32_t level)
 /**
  * @brief Print memory resource list information (stub)
  *
- * Currently an empty implementation, reserved for debugging resource usage.
+ * Current implementation is empty; reserved for debug output of resource usage.
  */
 void aicwf_rtos_mem_list_info(void)
 {

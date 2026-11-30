@@ -19,7 +19,7 @@
 #include "aic_fw_port.h"
 #include "wifi_def.h"
 
-#if CONFIG_LOAD_FW == 2   /* innermode: firmware embedded as C array, firmware array headers needed */
+#if CONFIG_LOAD_FW == 2   /* innermode: firmware embedded as C arrays, so the FW array headers are needed */
     /* WiFi firmware binary headers */
     #if defined(CONFIG_AIC8801)
         #include "fw/fmacfw.h"
@@ -44,7 +44,7 @@
                 #define fmacfw_patch_tbl_8800dc_h_u02  fmacfw_patch_tbl_8800dc_hbt_u02
                 #define fmacfw_calib_8800dc_h_u02      fmacfw_calib_8800dc_hbt_u02
             #else
-                /* DC_H/DW_H/DL_H (sub_id 2) firmware — saves Flash, excludes non-H firmware */
+                /* DC_H/DW_H/DL_H (sub_id 2) firmware — saves Flash, no non-H firmware included */
                 #include "fw/fmacfw_patch_8800dc_h_u02.h"
                 #include "fw/fmacfw_patch_tbl_8800dc_h_u02.h"
                 #include "fw/fmacfw_calib_8800dc_h_u02.h"
@@ -59,9 +59,9 @@
         #if !defined(CONFIG_AIC8800D80_H)
             /* D80 base (U01/U02/U03) firmware */
             #if defined(AIC_HCI_OVER_SDIO)
-                /* SDIO mailbox HCI needs the BT-capable fmac: plain d80_u02 lacks the
-                * TDLS_SDIO_BT message, so HCI triggers a FW ke_task_handler_get assertion
-                * (idx < TASK_DESC[type].idx_max) (matches Linux aic_bsp_main.c CONFIG_SDIO_BT) */
+                /* SDIO mailbox HCI needs the FMAC build with BT: plain d80_u02 has no TDLS_SDIO_BT
+                * message, so HCI sent to it trips the FW assertion in ke_task_handler_get
+                * (idx < TASK_DESC[type].idx_max) (the CONFIG_SDIO_BT branch of Linux aic_bsp_main.c) */
                 #include "fw/fmacfwbt_8800d80_u02.h"
                 #define fmacfw_8800d80_u02      fmacfwbt_8800d80_u02
             #else
@@ -73,7 +73,7 @@
         #else
             /* D80_H (H version) firmware — selected by bus + IPC scenario (aligned with Linux) */
             #if defined(CONFIG_USB_SUPPORT)
-                /* USB H firmware (binary differs from SDIO) */
+                /* USB H firmware (different binary from SDIO) */
                 #if defined(CONFIG_FOR_IPCAM)
                     #include "fw/fmacfw_8800d80_h_u02_usb_ipc.h"
                 #else
@@ -94,14 +94,14 @@
     #endif
 
     #if defined(CONFIG_AIC8800D80N)
-        /* D80N WiFi firmware: patch_load multi-stage loading (see Linux aic8800d80n_compat.c) */
+        /* D80N WiFi firmware: multi-stage patch_load (see Linux aic8800d80n_compat.c) */
         /* U02 (chip_sub_id==1) — version used by the current chip */
         #include "fw/fmacfw_patch_8800d80n_u02.h"
         #include "fw/fmacfw_patch_tbl_8800d80n_u02.h"
         #include "fw/fmacfw_cinit_8800d80n_u02.h"
         #include "fw/fmacfw_calib_8800d80n_u02.h"
         #if defined(CONFIG_AIC8800D80N_U02C)
-            /* U02C (chip_sub_id!=1) — compiled only when CONFIG_AIC8800D80N_U02C is defined */
+            /* U02C (chip_sub_id!=1) — built only when CONFIG_AIC8800D80N_U02C is defined */
             #include "fw/fmacfw_patch_8800d80n_u02c.h"
             #include "fw/fmacfw_patch_tbl_8800d80n_u02c.h"
             #include "fw/fmacfw_cinit_8800d80n_u02c.h"
@@ -121,6 +121,18 @@
         #endif
     #endif
 
+    #if defined(CONFIG_AIC8800DLN)
+        /* DL-N (U03 baseline) WiFi firmware */
+        #include "fw/fmacfw_patch_8800dln_u03.h"
+        #include "fw/fmacfw_patch_tbl_8800dln_u03.h"
+        #include "fw/fmacfw_cinit_8800dln_u03.h"
+        #include "fw/fmacfw_calib_8800dln_u03.h"
+        #if defined(CONFIG_WIFI_MODE_RFTEST)
+            #include "fw/lmacfw_rf_8800dln.h"
+            #include "fw/lmacfw_rf_8800dln_rfcalib.h"
+        #endif
+    #endif
+
     /* BT firmware binary headers */
     #ifdef CONFIG_BT_SUPPORT
         #if defined(CONFIG_AIC8801)
@@ -133,7 +145,7 @@
             #include "fw/fw_patch_8800d80_u02.h"
             #include "fw/fw_patch_table_8800d80_u02.h"
             #include "fw/fw_patch_8800d80_u02_ext0.h"
-            #include "fw/fw_patch_8800d80_u02_ext1.h"   /* ext patch of BT patch table id=1 */
+            #include "fw/fw_patch_8800d80_u02_ext1.h"   /* ext patch for BT patch table id=1 */
         #endif
         #if defined(CONFIG_AIC8800D80N)
             #include "fw/fw_adid_8800d80n_u02.h"
@@ -147,7 +159,7 @@
                 #include "fw/fw_patch_8800d80n_u02c_ext0.h"
             #endif /* CONFIG_AIC8800D80N_U02C */
             #if defined(CONFIG_WIFI_MODE_RFTEST)
-                /* D80N RFTEST BT firmware (the _rf_ variant used by Linux CPMODE_TEST) */
+                /* D80N RFTEST BT firmware (the _rf_ variant used only by Linux CPMODE_TEST) */
                 #include "fw/fw_patch_8800d80n_rf_u02.h"
                 #include "fw/fw_patch_8800d80n_rf_u02_ext0.h"
                 #include "fw/fw_patch_table_8800d80n_rf_u02.h"
@@ -180,17 +192,34 @@
 /**
  * @brief Get the firmware data pointer
  *
- * Return the firmware array pointer embedded at build time for the given ID.
- * Covers WiFi firmware (per chip model) and BT firmware.
+ * Returns the pointer to the firmware array embedded at build time for the
+ * given firmware ID. Covers WiFi firmware (all chip models) and BT firmware.
  *
  * @param id firmware type ID
- * @return firmware data pointer, NULL=not found
+ * @return firmware data pointer, NULL = not found
  */
 #if CONFIG_LOAD_FW == 2
 void *aic_fw_ptr_get(enum aic_fw id)
 {
     switch (id)
     {
+#if defined(CONFIG_AIC8800DLN)
+    case FMACFW_PATCH_8800DLN_U03:
+        return (void *)fmacfw_patch_8800dln_u03;
+    case FMACFW_PATCH_TBL_8800DLN_U03:
+        return (void *)fmacfw_patch_tbl_8800dln_u03;
+    case FMACFW_CINIT_8800DLN_U03:
+        return (void *)fmacfw_cinit_8800dln_u03;
+    case FMACFW_CALIB_8800DLN_U03:
+        return (void *)fmacfw_calib_8800dln_u03;
+#if defined(CONFIG_WIFI_MODE_RFTEST)
+    case LMACFW_RF_8800DLN:
+        return (void *)lmacfw_rf_8800dln;
+    case LMACFW_RF_8800DLN_RFCALIB:
+        return (void *)lmacfw_rf_8800dln_rfcalib;
+#endif
+#endif
+
 #if defined(CONFIG_AIC8801)
     case FMACFW:
         return (void *)fmacfw;
@@ -273,7 +302,7 @@ void *aic_fw_ptr_get(enum aic_fw id)
         return (void *)fmacfw_cinit_8800d80n_u02;
     case FMACFW_CALIB_8800D80N_U02:
         return (void *)fmacfw_calib_8800d80n_u02;
-        /* U02C — compiled only when CONFIG_AIC8800D80N_U02C is defined */
+        /* U02C — built only when CONFIG_AIC8800D80N_U02C is defined */
 #if defined(CONFIG_AIC8800D80N_U02C)
     case FMACFW_PATCH_8800D80N_U02C:
         return (void *)fmacfw_patch_8800d80n_u02c;
@@ -287,7 +316,7 @@ void *aic_fw_ptr_get(enum aic_fw id)
 #if defined(CONFIG_WIFI_MODE_RFTEST)
     case LMACFW_RF_8800D80N:
         return (void *)lmacfw_rf_8800d80n;
-    /* 8819i (upper 2 bits of chip_id = 0xC0) RF test firmware */
+    /* 8819i (top 2 bits of chip_id = 0xC0) RF test firmware */
     case LMACFW_RF_8800D80N_I:
         return (void *)lmacfw_rf_8800d80n_i;
 #endif
@@ -349,7 +378,7 @@ void *aic_fw_ptr_get(enum aic_fw id)
         return (void *)fw_patch_8800d80n_u02c_ext0;
 #endif /* CONFIG_AIC8800D80N_U02C */
 #if defined(CONFIG_WIFI_MODE_RFTEST)
-    /* D80N RFTEST BT firmware (the _rf_ variant used by Linux CPMODE_TEST) */
+    /* D80N RFTEST BT firmware (the _rf_ variant used only by Linux CPMODE_TEST) */
     case FW_PATCH_8800D80N_RF_U02:
         return (void *)fw_patch_8800d80n_rf_u02;
     case FW_PATCH_8800D80N_RF_U02_EXT:
@@ -395,14 +424,31 @@ void *aic_fw_ptr_get(enum aic_fw id)
 }
 
 /**
- * @brief Get the firmware data size
+ * @brief Get firmware data size
  * @param id firmware type ID
- * @return firmware size in bytes, 0=not found
+ * @return firmware size in bytes, 0 = not found
  */
 uint32_t aic_fw_size_get(enum aic_fw id)
 {
     switch (id)
     {
+#if defined(CONFIG_AIC8800DLN)
+    case FMACFW_PATCH_8800DLN_U03:
+        return sizeof(fmacfw_patch_8800dln_u03);
+    case FMACFW_PATCH_TBL_8800DLN_U03:
+        return sizeof(fmacfw_patch_tbl_8800dln_u03);
+    case FMACFW_CINIT_8800DLN_U03:
+        return sizeof(fmacfw_cinit_8800dln_u03);
+    case FMACFW_CALIB_8800DLN_U03:
+        return sizeof(fmacfw_calib_8800dln_u03);
+#if defined(CONFIG_WIFI_MODE_RFTEST)
+    case LMACFW_RF_8800DLN:
+        return sizeof(lmacfw_rf_8800dln);
+    case LMACFW_RF_8800DLN_RFCALIB:
+        return sizeof(lmacfw_rf_8800dln_rfcalib);
+#endif
+#endif
+
 #if defined(CONFIG_AIC8801)
     case FMACFW:
         return sizeof(fmacfw);
@@ -485,7 +531,7 @@ uint32_t aic_fw_size_get(enum aic_fw id)
         return sizeof(fmacfw_cinit_8800d80n_u02);
     case FMACFW_CALIB_8800D80N_U02:
         return sizeof(fmacfw_calib_8800d80n_u02);
-        /* U02C — compiled only when CONFIG_AIC8800D80N_U02C is defined */
+        /* U02C — built only when CONFIG_AIC8800D80N_U02C is defined */
 #if defined(CONFIG_AIC8800D80N_U02C)
     case FMACFW_PATCH_8800D80N_U02C:
         return sizeof(fmacfw_patch_8800d80n_u02c);
@@ -499,7 +545,7 @@ uint32_t aic_fw_size_get(enum aic_fw id)
 #if defined(CONFIG_WIFI_MODE_RFTEST)
     case LMACFW_RF_8800D80N:
         return sizeof(lmacfw_rf_8800d80n);
-    /* 8819i (upper 2 bits of chip_id = 0xC0) RF test firmware */
+    /* 8819i (top 2 bits of chip_id = 0xC0) RF test firmware */
     case LMACFW_RF_8800D80N_I:
         return sizeof(lmacfw_rf_8800d80n_i);
 #endif
@@ -561,7 +607,7 @@ uint32_t aic_fw_size_get(enum aic_fw id)
         return sizeof(fw_patch_8800d80n_u02c_ext0);
 #endif /* CONFIG_AIC8800D80N_U02C */
 #if defined(CONFIG_WIFI_MODE_RFTEST)
-    /* D80N RFTEST BT firmware (the _rf_ variant used by Linux CPMODE_TEST) */
+    /* D80N RFTEST BT firmware (the _rf_ variant used only by Linux CPMODE_TEST) */
     case FW_PATCH_8800D80N_RF_U02:
         return sizeof(fw_patch_8800d80n_rf_u02);
     case FW_PATCH_8800D80N_RF_U02_EXT:
@@ -604,7 +650,7 @@ uint32_t aic_fw_size_get(enum aic_fw id)
         return 0;
     }
 }
-#else /* CONFIG_LOAD_FW != 2: firmware array not embedded, file/Flash mode does not use this interface */
+#else /* CONFIG_LOAD_FW != 2: firmware arrays are not embedded, file/flash modes do not use this API */
 void *aic_fw_ptr_get(enum aic_fw id)
 {
     (void)id;
@@ -627,14 +673,14 @@ uint32_t aic_fw_size_get(enum aic_fw id)
 #include <fcntl.h>
 
 /**
- * @brief Read a firmware binary file from the file system
+ * @brief Read a firmware binary from the filesystem
  *
- * Look up the file named fw_name under AICBSP_FW_PATH and read its
- * entire content into a dynamically allocated buffer.
+ * Looks up the file named fw_name under AICBSP_FW_PATH and reads its whole
+ * contents into a dynamically allocated buffer.
  *
  * @param fw_name firmware file name
  * @param fw_buf  output firmware buffer pointer
- * @return firmware size in bytes, 0=failure
+ * @return firmware size in bytes, 0 = failure
  */
 int aicwf_rwnx_read_fw_bin(char *fw_name, uint32_t **fw_buf)
 {
@@ -681,13 +727,12 @@ int aicwf_rwnx_read_fw_bin(char *fw_name, uint32_t **fw_buf)
 /**
  * @brief Load WiFi firmware
  *
- * Select the firmware file name based on chip ID and mode, then load it
- * from the file system.
+ * Picks the firmware entry by chip ID and mode, then loads it from filesystem, flash or array.
  *
  * @param chipid chip product ID
  * @param mode   WiFi mode
  * @param fw_buf output firmware buffer pointer
- * @return firmware size in bytes, 0=failure
+ * @return firmware size in bytes, 0 = failure
  */
 int aicwf_rwnx_load_firmware(uint16_t chipid, int mode, uint32_t **fw_buf)
 {
@@ -777,7 +822,7 @@ int aicwf_rwnx_load_firmware(uint16_t chipid, int mode, uint32_t **fw_buf)
         }
         else
         {
-            /* U02/U03 and later versions */
+            /* U02/U03 and later revisions */
             if (mode == WIFI_MODE_RFTEST)
             {
                 fw_name = "lmacfw_rf_8800d80_u02.bin";
@@ -807,11 +852,11 @@ int aicwf_rwnx_load_firmware(uint16_t chipid, int mode, uint32_t **fw_buf)
 /**
  * @brief Load patch table firmware
  *
- * Only DC/DW series chips need the patch table.
+ * Only DC/DW series chips need to load a patch table.
  *
  * @param chipid chip product ID
  * @param fw_buf output firmware buffer pointer
- * @return firmware size in bytes, 0=not needed or failure
+ * @return firmware size in bytes, 0 = not needed or failure
  */
 int aicwf_rwnx_load_patch_tbl(uint16_t chipid, uint32_t **fw_buf)
 {
@@ -830,7 +875,7 @@ int aicwf_rwnx_load_patch_tbl(uint16_t chipid, uint32_t **fw_buf)
 }
 
 /**
- * @brief Release the firmware buffer
+ * @brief Free the firmware buffer
  * @param fw_buf pointer to the firmware buffer pointer
  */
 void aicwf_rwnx_restore_firmware(uint32_t **fw_buf)
@@ -839,7 +884,7 @@ void aicwf_rwnx_restore_firmware(uint32_t **fw_buf)
     *fw_buf = NULL;
 }
 
-/* filemode: no flash firmware type detection, fallback returns 0 */
+/* filemode: no flash firmware type probing, always returns 0 */
 uint32_t aicwf_get_wifi_fw_type(void)
 {
     return 0;
@@ -865,9 +910,9 @@ static void *wifibin = NULL;
 static uint8_t rdwifi_fw_type = 0;
 
 /**
- * @brief Check whether firmware data is in LZMA compressed format
+ * @brief Check whether the firmware data is LZMA compressed
  * @param src firmware data pointer
- * @return 1=compressed, 0=uncompressed
+ * @return 1 = compressed, 0 = not compressed
  */
 static unsigned char aicwf_isLzmaCompressed(const unsigned char *src)
 {
@@ -898,12 +943,12 @@ uint32_t aicwf_get_wifi_fw_type(void)
 }
 
 /**
- * @brief Detect the WiFi firmware type from Flash partitions
+ * @brief Probe the WiFi firmware type from the flash partitions
  *
- * Read the firmware type flags from the WiFi and MRD areas in Flash to
- * determine whether normal firmware or RF test firmware is stored.
+ * Reads the firmware type flags from the WiFi area and the MRD area in flash
+ * to determine whether normal firmware or RF test firmware is stored.
  *
- * @return firmware type flags (bit0=normal firmware, bit1=RF test firmware, bit2=calibration area firmware)
+ * @return firmware type flags (bit0 = normal fw, bit1 = RF test fw, bit2 = calib area fw)
  */
 unsigned char RDWIFI_Fw_type(void)
 {
@@ -948,7 +993,7 @@ unsigned char RDWIFI_Fw_type(void)
 
     aicwf_rtos_free(WiFiArea);
 
-    DBG_FMAC_INF("%s: WIFIFirm=%x,MRDStart=%x,type=%x", __func__,
+    DBG_FMAC_INF("%s: WIFIFirm=%x,MRDStart=%x,type=%x\n", __func__,
                  pFlashLayout->WIFIFirmAddress, pFlashLayout->MRDStartAddress, rdwifi_fw_type);
 
     return rdwifi_fw_type;
@@ -956,15 +1001,15 @@ unsigned char RDWIFI_Fw_type(void)
 
 
 /**
- * @brief Read WiFi firmware from Flash partitions (internal)
+ * @brief Read WiFi firmware from the flash partitions (internal implementation)
  *
- * Walk the Flash MRD partition to find firmware with the given file name and
- * type; decompress automatically if the firmware is LZMA compressed.
+ * Walks the flash MRD partition looking for firmware with the given name and
+ * type, and decompresses it automatically when it is LZMA compressed.
  *
  * @param fw_name firmware file name
  * @param fw_buf  output firmware buffer pointer
- * @param type    firmware type (1=normal firmware, 2=RF calibration firmware)
- * @return firmware size, negative=failure
+ * @param type    firmware type (1 = normal fw, 2 = RF calibration fw)
+ * @return firmware size, negative = failure
  */
 static int __aicwf_RDWIFI_ReadFm(char *fw_name, uint32_t **fw_buf, unsigned char type)
 {
@@ -983,7 +1028,7 @@ static int __aicwf_RDWIFI_ReadFm(char *fw_name, uint32_t **fw_buf, unsigned char
 
     if (NULL == WiFiArea)
     {
-        DBG_FMAC_ERR("malloc wifiarea error");
+        DBG_FMAC_ERR("malloc wifiarea error\n");
         return -1;
     }
 
@@ -1000,7 +1045,7 @@ static int __aicwf_RDWIFI_ReadFm(char *fw_name, uint32_t **fw_buf, unsigned char
         fwaddr = pFlashLayout->MRDStartAddress;
     }
 
-    DBG_FMAC_INF("Read WiFi Firmware--->:%s, fwaddr=%x, type:%d", fw_name, fwaddr, type);
+    DBG_FMAC_INF("Read WiFi Firmware--->:%s, fwaddr=%x, type:%d\n", fw_name, fwaddr, type);
 
     hlen = sizeof(RD_BUFFER_HEADER);
     do
@@ -1017,7 +1062,7 @@ static int __aicwf_RDWIFI_ReadFm(char *fw_name, uint32_t **fw_buf, unsigned char
             memcpy(&entry, (RD_ENTRY *)pRAMbuf, sizeof(RD_ENTRY));
             entry_size = (entry.fileAndPadSize & 0x00FFFFFF);
             pad_size = (UINT8)(((entry.fileAndPadSize & 0xFF000000) >> 24));
-            DBG_FMAC_INF("name:%s:%d,%d", entry.file_name, entry_size, pad_size);
+            DBG_FMAC_INF("name:%s:%d,%d\n", entry.file_name, entry_size, pad_size);
 
             //check type
             if (type == 1 && entry.entryType == MRD_WIFI_NORMAL_FM ||
@@ -1117,13 +1162,12 @@ static int aicwf_rwnx_read_fw_bin(char *fw_name, uint32_t **fw_buf, unsigned cha
 /**
  * @brief Load WiFi firmware
  *
- * Select the firmware file name based on chip ID and mode, then load it
- * from the file system.
+ * Picks the firmware entry by chip ID and mode, then loads it from filesystem, flash or array.
  *
  * @param chipid chip product ID
  * @param mode   WiFi mode
  * @param fw_buf output firmware buffer pointer
- * @return firmware size in bytes, 0=failure
+ * @return firmware size in bytes, 0 = failure
  */
 int aicwf_rwnx_load_firmware(uint16_t chipid, int mode, uint32_t **fw_buf)
 {
@@ -1265,11 +1309,11 @@ int aicwf_rwnx_load_firmware(uint16_t chipid, int mode, uint32_t **fw_buf)
 /**
  * @brief Load patch table firmware
  *
- * Only DC/DW series chips need the patch table.
+ * Only DC/DW series chips need to load a patch table.
  *
  * @param chipid chip product ID
  * @param fw_buf output firmware buffer pointer
- * @return firmware size in bytes, 0=not needed or failure
+ * @return firmware size in bytes, 0 = not needed or failure
  */
 int aicwf_rwnx_load_patch_tbl(uint16_t chipid, uint32_t **fw_buf)
 {
@@ -1295,11 +1339,11 @@ int aicwf_rwnx_load_patch_tbl(uint16_t chipid, uint32_t **fw_buf)
 /**
  * @brief Load calibration firmware (flash mode)
  *
- * Only DC/DW series chips need calibration data.
+ * Only DC/DW series chips need to load calibration data.
  *
  * @param chipid chip product ID
  * @param fw_buf output firmware buffer pointer
- * @return firmware size, 0=not needed or failure
+ * @return firmware size, 0 = not needed or failure
  */
 int aicwf_rwnx_load_calib(uint16_t chipid, uint32_t **fw_buf)
 {
@@ -1323,7 +1367,7 @@ int aicwf_rwnx_load_calib(uint16_t chipid, uint32_t **fw_buf)
 }
 
 /**
- * @brief Release the firmware buffer
+ * @brief Free the firmware buffer
  * @param fw_buf pointer to the firmware buffer pointer
  */
 void aicwf_rwnx_restore_firmware(uint32_t **fw_buf)
@@ -1337,13 +1381,12 @@ void aicwf_rwnx_restore_firmware(uint32_t **fw_buf)
 /**
  * @brief Load WiFi firmware
  *
- * Select the firmware file name based on chip ID and mode, then load it
- * from the file system.
+ * Picks the firmware entry by chip ID and mode, then loads it from filesystem, flash or array.
  *
  * @param chipid chip product ID
  * @param mode   WiFi mode
  * @param fw_buf output firmware buffer pointer
- * @return firmware size in bytes, 0=failure
+ * @return firmware size in bytes, 0 = failure
  */
 int aicwf_rwnx_load_firmware(uint16_t chipid, int mode, uint32_t **fw_buf)
 {
@@ -1395,20 +1438,20 @@ int aicwf_rwnx_load_firmware(uint16_t chipid, int mode, uint32_t **fw_buf)
             {
                 if (mode == WIFI_MODE_RFTEST)
                 {
-                    DBG_FMAC_INF("aic load lmacfw_rf_8800dc.bin\n\r");
+                    DBG_FMAC_INF("aic load lmacfw_rf_8800dc.bin\r\n");
                     *fw_buf = (uint32_t *)aic_fw_ptr_get(LMACFW_RF_8800DC);
                     size = aic_fw_size_get(LMACFW_RF_8800DC);
                 }
                 else
                 {
-                    DBG_FMAC_INF("aic load fmacfw_patch_8800dc_u02.bin\n\r");
+                    DBG_FMAC_INF("aic load fmacfw_patch_8800dc_u02.bin\r\n");
                     *fw_buf = (uint32_t *)aic_fw_ptr_get(FMACFW_PATCH_8800DC_U02);
                     size = aic_fw_size_get(FMACFW_PATCH_8800DC_U02);
                 }
             }
             else if (aic_get_aic8800dc_calib_flag() == 1)
             {
-                DBG_FMAC_INF("aic load fmacfw_calib_8800dc_u02.bin\n\r");
+                DBG_FMAC_INF("aic load fmacfw_calib_8800dc_u02.bin\r\n");
                 *fw_buf = (uint32_t *)aic_fw_ptr_get(FMACFW_CALIB_8800DC_U02);
                 size = aic_fw_size_get(FMACFW_CALIB_8800DC_U02);
             }
@@ -1419,20 +1462,20 @@ int aicwf_rwnx_load_firmware(uint16_t chipid, int mode, uint32_t **fw_buf)
             {
                 if (mode == WIFI_MODE_RFTEST)
                 {
-                    DBG_FMAC_INF("aic load lmacfw_rf_8800dc.bin\n\r");
+                    DBG_FMAC_INF("aic load lmacfw_rf_8800dc.bin\r\n");
                     *fw_buf = (uint32_t *)aic_fw_ptr_get(LMACFW_RF_8800DC);
                     size = aic_fw_size_get(LMACFW_RF_8800DC);
                 }
                 else
                 {
-                    DBG_FMAC_INF("aic load fmacfw_patch_8800dc_h_u02.bin\n\r");
+                    DBG_FMAC_INF("aic load fmacfw_patch_8800dc_h_u02.bin\r\n");
                     *fw_buf = (uint32_t *)aic_fw_ptr_get(FMACFW_PATCH_8800DC_H_U02);
                     size = aic_fw_size_get(FMACFW_PATCH_8800DC_H_U02);
                 }
             }
             else if (aic_get_aic8800dc_calib_flag() == 1)
             {
-                DBG_FMAC_INF("aic load fmacfw_calib_8800dc_h_u02.bin\n\r");
+                DBG_FMAC_INF("aic load fmacfw_calib_8800dc_h_u02.bin\r\n");
                 *fw_buf = (uint32_t *)aic_fw_ptr_get(FMACFW_CALIB_8800DC_H_U02);
                 size = aic_fw_size_get(FMACFW_CALIB_8800DC_H_U02);
             }
@@ -1490,7 +1533,7 @@ int aicwf_rwnx_load_firmware(uint16_t chipid, int mode, uint32_t **fw_buf)
         }
         else
         {
-            /* U02/U03 and later versions */
+            /* U02/U03 and later revisions */
             if (mode == WIFI_MODE_RFTEST)
             {
 #if defined(CONFIG_WIFI_MODE_RFTEST)
@@ -1548,11 +1591,11 @@ int aicwf_rwnx_load_firmware(uint16_t chipid, int mode, uint32_t **fw_buf)
 /**
  * @brief Load patch table firmware
  *
- * Only DC/DW series chips need the patch table.
+ * Only DC/DW series chips need to load a patch table.
  *
  * @param chipid chip product ID
  * @param fw_buf output firmware buffer pointer
- * @return firmware size in bytes, 0=not needed or failure
+ * @return firmware size in bytes, 0 = not needed or failure
  */
 int aicwf_rwnx_load_patch_tbl(uint16_t chipid, uint32_t **fw_buf)
 {
@@ -1563,13 +1606,13 @@ int aicwf_rwnx_load_patch_tbl(uint16_t chipid, uint32_t **fw_buf)
 #if defined(CONFIG_AIC8800DC) || defined(CONFIG_AIC8800DW)
         if (aic_get_chip_sub_id() == 1)
         {
-            DBG_FMAC_INF("aic load fmacfw_patch_tbl_8800dc_u02.bin\n\r");
+            DBG_FMAC_INF("aic load fmacfw_patch_tbl_8800dc_u02.bin\r\n");
             *fw_buf = (uint32_t *)aic_fw_ptr_get(FMACFW_PATCH_TBL_8800DC_U02);
             size = aic_fw_size_get(FMACFW_PATCH_TBL_8800DC_U02);
         }
         else if (aic_get_chip_sub_id() == 2)
         {
-            DBG_FMAC_INF("aic load fmacfw_patch_tbl_8800dc_h_u02.bin\n\r");
+            DBG_FMAC_INF("aic load fmacfw_patch_tbl_8800dc_h_u02.bin\r\n");
             *fw_buf = (uint32_t *)aic_fw_ptr_get(FMACFW_PATCH_TBL_8800DC_H_U02);
             size = aic_fw_size_get(FMACFW_PATCH_TBL_8800DC_H_U02);
         }
@@ -1581,11 +1624,11 @@ int aicwf_rwnx_load_patch_tbl(uint16_t chipid, uint32_t **fw_buf)
 /**
  * @brief Load calibration firmware (flash mode)
  *
- * Only DC/DW series chips need calibration data.
+ * Only DC/DW series chips need to load calibration data.
  *
  * @param chipid chip product ID
  * @param fw_buf output firmware buffer pointer
- * @return firmware size, 0=not needed or failure
+ * @return firmware size, 0 = not needed or failure
  */
 int aicwf_rwnx_load_calib(uint16_t chipid, uint32_t **fw_buf)
 {
@@ -1595,13 +1638,13 @@ int aicwf_rwnx_load_calib(uint16_t chipid, uint32_t **fw_buf)
     {
         if (aic_get_chip_sub_id() == 1)
         {
-            DBG_FMAC_INF("aic load fmacfw_calib_8800dc_u02.bin\n\r");
+            DBG_FMAC_INF("aic load fmacfw_calib_8800dc_u02.bin\r\n");
             *fw_buf = (uint32_t *)aic_fw_ptr_get(FMACFW_CALIB_8800DC_U02);
             size = aic_fw_size_get(FMACFW_CALIB_8800DC_U02);
         }
         else if (aic_get_chip_sub_id() == 2)
         {
-            DBG_FMAC_INF("aic load fmacfw_calib_8800dc_h_u02.bin\n\r");
+            DBG_FMAC_INF("aic load fmacfw_calib_8800dc_h_u02.bin\r\n");
             *fw_buf = (uint32_t *)aic_fw_ptr_get(FMACFW_CALIB_8800DC_H_U02);
             size = aic_fw_size_get(FMACFW_CALIB_8800DC_H_U02);
         }
@@ -1611,7 +1654,7 @@ int aicwf_rwnx_load_calib(uint16_t chipid, uint32_t **fw_buf)
 }
 
 /**
- * @brief Release the firmware buffer
+ * @brief Free the firmware buffer
  * @param fw_buf pointer to the firmware buffer pointer
  */
 void aicwf_rwnx_restore_firmware(uint32_t **fw_buf)
@@ -1619,7 +1662,7 @@ void aicwf_rwnx_restore_firmware(uint32_t **fw_buf)
     *fw_buf = NULL;
 }
 
-/* innermode: no flash firmware type detection, fallback returns 0 */
+/* innermode: no flash firmware type probing, always returns 0 */
 uint32_t aicwf_get_wifi_fw_type(void)
 {
     return 0;
@@ -1628,12 +1671,12 @@ uint32_t aicwf_get_wifi_fw_type(void)
 #endif
 
 /**
- * @brief Check whether RF test firmware is available (platform layer added it via RFTEST switch)
+ * @brief Check whether the RF test firmware is available (whether the platform included it via RFTEST)
  *
- * innermode: check per build-time chip model that the RF firmware array was compiled in.
- * filemode/flashmode: reuse fw_type bit detection (valid for flash; filemode has none, returns 0).
+ * innermode: checks per build-time chip model whether the matching RF firmware array is in the image.
+ * filemode/flashmode: reuses the fw_type bit probe (valid for flash; filemode has no probe, returns 0).
  *
- * @return 1=available, 0=unavailable
+ * @return 1 = available, 0 = not available
  */
 int aicwf_rftest_fw_available(void)
 {
@@ -1646,6 +1689,8 @@ int aicwf_rftest_fw_available(void)
     return (aic_fw_ptr_get(FMACFW_RF_8800D80_U02) != NULL && aic_fw_size_get(FMACFW_RF_8800D80_U02) > 0) ? 1 : 0;
 #elif defined(CONFIG_AIC8800D80N)
     return (aic_fw_ptr_get(LMACFW_RF_8800D80N) != NULL && aic_fw_size_get(LMACFW_RF_8800D80N) > 0) ? 1 : 0;
+#elif defined(CONFIG_AIC8800DLN)
+    return (aic_fw_ptr_get(LMACFW_RF_8800DLN) != NULL && aic_fw_size_get(LMACFW_RF_8800DLN) > 0) ? 1 : 0;
 #elif defined(CONFIG_AIC8800D80X2)
     return (aic_fw_ptr_get(LMACFW_RF_8800D80X2) != NULL && aic_fw_size_get(LMACFW_RF_8800D80X2) > 0) ? 1 : 0;
 #else

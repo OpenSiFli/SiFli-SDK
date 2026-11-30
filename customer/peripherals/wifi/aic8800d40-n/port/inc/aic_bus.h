@@ -45,11 +45,10 @@
 #endif
 
 /* ---- Bus-specific backend includes --------------------------------- */
-/* Note: only the public port/inc headers and the published include/ interface
+/* Note: only public headers under port/inc and the release package's export interface
  * headers (drv_api/inc etc., see the copy_release_headers.py list) may be included;
- * host-internal headers (e.g. sdio_co.h/usb_co.h under layer_common/inc) are
- * strictly forbidden, otherwise the platform layer cannot build in release mode
- * (no host sources).
+ * including host-internal headers (e.g. layer_common/inc/sdio_co.h or usb_co.h) is
+ * strictly forbidden, otherwise the platform layer cannot build in release mode (no host sources).
  */
 #ifdef CONFIG_SDIO_SUPPORT
     #include "sdio_port.h"
@@ -104,13 +103,13 @@
     #define aicwf_bus_crc8_ponl_107     aicwf_crc8_ponl_107
 #elif defined(CONFIG_USB_SUPPORT)
     /*
-    * USB does not need the following SDIO concepts (cf. Linux aicwf_usb.c):
-    *   - claim_host/release_host (no SDIO host concept on USB)
+    * USB does not need the following SDIO concepts (compare Linux aicwf_usb.c):
+    *   - claim_host/release_host (USB has no SDIO host concept)
     *   - readsb/writesb (USB uses URB bulk in/out)
-    *   - readb_cmd52/writeb_cmd52 (no CMD52 register access on USB)
-    *   - release_func2 (SDIO function 2 release, not applicable to USB)
+    *   - readb_cmd52/writeb_cmd52 (USB has no CMD52 register access)
+    *   - release_func2 (SDIO function 2 release; not applicable to USB)
     *   - host_enable_isr/set_irq_handler/interrupt_init/isr (USB uses URB completion)
-    *   - func_init_v3 (SDIO v3 register init, not applicable to USB)
+    *   - func_init_v3 (SDIO v3 register init; not applicable to USB)
     * Therefore these aicwf_bus_* macros are not defined in USB mode.
     */
     #define aicwf_bus_func_init         aicwf_usb_func_init
@@ -125,7 +124,6 @@
     #define aicwf_bus_tx_init           aicwf_usb_tx_init
     #define aicwf_bus_send              aicwf_usb_send
     #define aicwf_bus_send_check        aicwf_usb_send_check
-    #define aicwf_bus_flow_ctrl         aicwf_usb_flow_ctrl
     #define aicwf_bus_tx_msg            aicwf_usb_tx_msg
     #define aicwf_bus_func_flag_tx_set  aicwf_usb_func_flag_tx_set
     #define aicwf_bus_func_flag_rx_set  aicwf_usb_func_flag_rx_set

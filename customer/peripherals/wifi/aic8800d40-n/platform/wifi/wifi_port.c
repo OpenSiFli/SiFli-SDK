@@ -18,6 +18,7 @@
 #include "sdio_port.h"
 #include "netif_port.h"
 #include "aic_log.h"
+#include "aic_bt_host.h" /* BT host unified entry (reverse-synced 2026-10-21) */
 #include <string.h>
 
 /* ============================================================
@@ -32,27 +33,22 @@ struct aic_wifi_dev aicwf_wifi_dev =
 };
 
 int g_vendor_specific_apple = 0;
-static wifi_event_handle m_scan_result_handle = NULL;
-static wifi_event_handle m_scan_done_handle = NULL;
-static wifi_event_handle m_join_success_handle = NULL;
-static wifi_event_handle m_join_fail_handle = NULL;
-static wifi_event_handle m_leave_handle = NULL;
 wifi_priv_event_cb priv_aic_wifi_event_cb = NULL;
-
-/* [AIC8800-PORT] Generic event extension callback (for the rt_wlan bridge layer etc. to consume all events).
- * Distinct from priv_aic_wifi_event_cb (signature (MAC_addr,mode), for MAC/mode notification):
- * this callback receives (AIC_WIFI_EVENT, aic_wifi_event_data). The original m_xxx_handle handlers are static
- * with no external registration entry and stay NULL; this hook is added by the platform side, NULL-guarded,
- * zero overhead when unregistered, and has no impact on route 1 (OFF). */
-static aic_wifi_event_cb m_ext_event_cb = NULL;
 static uint8_t wifi_auto_start = 0;
+
+/* Common event extension callback (upper frameworks/apps consume all events, e.g.
+ * the RT-Thread rt_wlan bridge). Distinct from priv_aic_wifi_event_cb (signature
+ * (MAC_addr,mode), MAC/mode notification): this one receives (AIC_WIFI_EVENT,
+ * aic_wifi_event_data). Optional, NULL-guarded, zero cost if unregistered; the old
+ * m_xxx_handle statics had no entry and were removed with their switch branches. */
+static aic_wifi_event_cb m_ext_event_cb = NULL;
 
 void aic_wifi_cmd(char *atcmd, unsigned int athandle, unsigned char chan_num);
 void wifi_driver_action(unsigned int act);
 
 /**
- * @brief Set the WiFi configuration flag
- * @param value Configuration state; 1 means configured
+ * @brief Set the WiFi config flag
+ * @param value Config state; 1 = configured
  */
 void SetWifiConfigFlag(uint8_t value)
 {
@@ -61,8 +57,8 @@ void SetWifiConfigFlag(uint8_t value)
 }
 
 /**
- * @brief Get the WiFi configuration flag
- * @return Current configuration state
+ * @brief Get the WiFi config flag
+ * @return Current config state value
  */
 unsigned char GetWifiConfigFlag(void)
 {
@@ -71,7 +67,7 @@ unsigned char GetWifiConfigFlag(void)
 
 /**
  * @brief Get the current WiFi working mode
- * @return WiFi mode, see the AIC_WIFI_MODE enumeration
+ * @return WiFi mode, see the AIC_WIFI_MODE enum
  */
 int aic_wifi_get_mode(void)
 {
@@ -79,14 +75,14 @@ int aic_wifi_get_mode(void)
 }
 
 /**
- * @brief Get the WiFi BSS state
+ * @brief Get the WiFi BSS status
  *
- * Returns the WiFi state based on the configuration flag and the actual AP state:
- * - Configured and AP started: return 1
- * - Configured but AP not started: return 0
- * - Not configured: return 0xff
+ * Return the WiFi status from the config flag and the actual AP running state:
+ * - Configured and AP started: 1
+ * - Configured but AP not started: 0
+ * - Not configured: 0xff
  *
- * @return 0=AP stopped, 1=AP started, 0xff=not configured
+ * @return 0 = AP stopped, 1 = AP started, 0xff = not configured
  */
 uint8_t GetWifiStatus(void)
 {
@@ -104,7 +100,7 @@ uint8_t GetWifiStatus(void)
 }
 
 /**
- * @brief Get the WiFi MAC address (internal implementation)
+ * @brief Get the WiFi MAC address (internal)
  * @param wifi_mac Output buffer for the 6-byte MAC address
  * @return Always returns 0
  */
@@ -125,7 +121,7 @@ static int aicwf_get_wifi_mac(uint8_t *wifi_mac)
  */
 int GetMACAddr(uint8_t *macbuf)
 {
-    DBG_APP_INF("%s", __func__);
+    DBG_APP_INF("%s\n", __func__);
     aicwf_get_wifi_mac(macbuf);
     return 0;
 }
@@ -135,7 +131,7 @@ int GetMACAddr(uint8_t *macbuf)
  * @param s1 First string
  * @param s2 Second string
  * @param n  Maximum number of characters to compare
- * @return 0=equal, positive=s1 greater than s2, negative=s1 less than s2
+ * @return 0 = equal, positive = s1 > s2, negative = s1 < s2
  */
 int strncasecmp(const char *s1, const char *s2, size_t n)
 {
@@ -162,8 +158,8 @@ int strncasecmp(const char *s1, const char *s2, size_t n)
 }
 
 /**
- * @brief Get the WiFi initialization state
- * @return WiFi initialization state (set by the driver init task)
+ * @brief Get the WiFi init status
+ * @return WiFi init status value (set by the driver init task)
  */
 uint8_t GetWiFiInitStat(void)
 {
@@ -172,8 +168,36 @@ uint8_t GetWiFiInitStat(void)
 }
 
 /**
- * @brief Get the WPS configuration method string
- * @return Configuration method string ("push_button keypad")
+ * @brief Driver operation gate (is the WiFi driver ready for an operation)
+ *
+ * [BUGFIX] (reset common backport) Upper layers calling start/stop during the
+ * reset teardown/reinit window would concurrently touch released resources
+ * (CPU Exception) or hang waiting for an ack from a stopped driver (30s timeout).
+ * Two conditions are checked together; either one failing rejects the call:
+ * 1) chip_online: cleared at the aic_wifi_close entry, set again on successful
+ *    re-open, which exactly covers the close/teardown/reinit window;
+ * 2) wifi_init_status: rejects "init not finished / re-init failed".
+ *
+ * Note: wifi_driver_action(RESET) itself is the recovery path and must not be
+ * gated here.
+ *
+ * @param caller caller function name (__func__), used for the reject log only
+ * @return 1 = allowed, 0 = rejected
+ */
+int wifi_driver_op_allow(const char *caller)
+{
+    if (!wifi_chip_status_get() || !aicwf_wifi_dev.wifi_init_status)
+    {
+        DBG_APP_ERR("wifi_driver_op: %s reject (chip_online=%d init_status=%d)\n",
+                    caller, wifi_chip_status_get(), aicwf_wifi_dev.wifi_init_status);
+        return 0;
+    }
+    return 1;
+}
+
+/**
+ * @brief Get the WPS config method string
+ * @return Config method string ("push_button keypad")
  */
 const char *aic_get_wps_configmethod(void)
 {
@@ -191,37 +215,20 @@ const char *aic_get_wps_Manufac(void)
     return cm;
 }
 
-#if defined(CONFIG_AIC8800DW)
 /**
- * @brief Get the WPS model name (DW series)
- * @return Model name ("AIC-8800-DW")
+ * @brief Get the WPS model name
+ * @return Model name ("AIC-8800D")
+ *
+ * [PLATFORM] The WPS ModelName is only a device identifier in WPS exchanges and
+ * is unrelated to the chip model, so a generic string is returned for every
+ * chip. This also removes the conditional branches (and the link failure when
+ * no chip macro is defined).
  */
 const char *aic_get_wps_ModelName(void)
 {
-    const char *cm = "AIC-8800-DW";
+    const char *cm = "AIC-8800D";
     return cm;
 }
-#elif defined(CONFIG_AIC8800D80)
-/**
- * @brief Get the WPS model name (D80 series)
- * @return Model name ("AIC-8800-D80")
- */
-const char *aic_get_wps_ModelName(void)
-{
-    const char *cm = "AIC-8800-D80";
-    return cm;
-}
-#elif defined(CONFIG_AIC8800D80N)
-/**
- * @brief Get the WPS model name (D80N series)
- * @return Model name ("AIC-8800-D80N")
- */
-const char *aic_get_wps_ModelName(void)
-{
-    const char *cm = "AIC-8800-D80N";
-    return cm;
-}
-#endif
 
 /**
  * @brief Get the WPS serial number
@@ -254,8 +261,8 @@ const char *aic_get_wps_DeviceName(void)
 }
 
 /**
- * @brief Get the WPA configuration extra flag
- * @return Configuration extra flag (0x0)
+ * @brief Get the WPA config extra flag
+ * @return Config extra flag (0x0)
  */
 unsigned char aic_get_wpas_config_extra(void)
 {
@@ -265,8 +272,8 @@ unsigned char aic_get_wpas_config_extra(void)
 /**
  * @brief Get the ACS (automatic channel selection) noise parameters
  * @param fix  Output fixed flag
- * @param n24g Output 2.4GHz noise value (dBm)
- * @param n5g  Output 5GHz noise value (dBm)
+ * @param n24g Output 2.4 GHz noise value (dBm)
+ * @param n5g  Output 5 GHz noise value (dBm)
  */
 void aic_get_acs_noise(unsigned char *fix, signed char *n24g, signed char *n5g)
 {
@@ -295,8 +302,8 @@ unsigned char aic_get_acs_scan_num(void)
 }
 
 /**
- * @brief Get the power save level
- * @return Power save level (5)
+ * @brief Get the power-save level
+ * @return Power-save level (5)
  */
 unsigned char aic_get_ps_level(void)
 {
@@ -304,8 +311,8 @@ unsigned char aic_get_ps_level(void)
 }
 
 /**
- * @brief Get the saved MAMT configuration value
- * @return Configuration value (20)
+ * @brief Get the saved MAMT config value
+ * @return Config value (20)
  */
 unsigned int aic_config_mamt_saved(void)
 {
@@ -315,8 +322,8 @@ unsigned int aic_config_mamt_saved(void)
 /**
  * @brief Set the WiFi working mode
  *
- * Determines the WiFi working mode from the firmware type and the requested mode.
- * RF test mode can be entered automatically via the firmware type flag or production mode.
+ * Decide the WiFi mode from the firmware type and the mode argument; RF test mode
+ * can be entered via the firmware type flag or production mode.
  *
  * @param mode Target WiFi mode
  */
@@ -335,18 +342,20 @@ void wifi_set_default_mode(void)
         wifidev->wifi_mode = WIFI_MODE_UNKNOWN;
     }
 
-    /* No AT/factory fwtype: keep the combo fmac path (the mailbox HCI needs
-       the WiFi firmware to be started). */
-    if (wifidev->wifi_mode == WIFI_MODE_UNKNOWN)
-        wifidev->wifi_mode = WIFI_MODE_STA;
+    /* [PLATFORM] No AT/factory fwtype: keep the combo fmac path (the mailbox HCI
+       needs the WiFi firmware started). Note: UNKNOWN is no longer mapped to STA:
+       init treats UNKNOWN as STA (only RFTEST splits firmware) and
+       REBOOT_CLOSE->OPEN already inits as UNKNOWN. A phantom STA marker would make
+       the first AP start wrongly take the "STA+AP concurrent" branch (APSTA), block
+       the first P2P start behind the "exit STA first" gate, run the first STA through
+       the entity-less reconnect chain and open netif TX/RX with no data plane; UNKNOWN = idle/no-role. */
 }
 
 /**
- * @brief Force the WiFi working mode (without checking the current state)
+ * @brief Force the WiFi working mode (current state is not checked)
  *
- * Sets both levels of the mode: platform (wifi_mode) and driver (rwnx_hw->mode).
- * Typically used by external triggers such as AT commands, together with
- * wifi_driver_action(0x03) to restart the driver for the change to take effect.
+ * Set both platform (wifi_mode) and driver (rwnx_hw->mode) modes in sync.
+ * Usually triggered externally (e.g. AT command) plus wifi_driver_action(0x03).
  *
  * @param mode Target WiFi mode
  */
@@ -354,7 +363,7 @@ void wifi_set_mode(AIC_WIFI_MODE mode)
 {
     struct aic_wifi_dev *wifidev = &aicwf_wifi_dev;
 
-    /* Sync the platform/driver two-level mode so the reset path can run deinit/init for the target mode */
+    /* Sync platform/driver modes so the reset path can deinit/init the target mode */
     wifidev->wifi_mode = mode;
     aic_wifi_mode_set((int)mode);
 }
@@ -362,17 +371,25 @@ void wifi_set_mode(AIC_WIFI_MODE mode)
 /**
  * @brief Switch the WiFi working mode
  *
- * If the target mode differs from the current mode and the current mode is not
- * WIFI_MODE_UNKNOWN, returns -1, meaning the current mode must be exited first.
- * When the mode is allowed, switches to the target mode via aic_wifi_mode_set.
+ * If the target mode differs from the current one and the current mode is not
+ * WIFI_MODE_UNKNOWN, return -1 to indicate the current mode must be exited first.
+ * When the mode is allowed, switch to the target via aic_wifi_mode_set.
  *
  * @param mode Target WiFi mode
- * @return 0=success, -1=must exit the current mode first
+ * @return 0 = success, -1 = current mode must be exited first
  */
 int wifi_switch_mode(AIC_WIFI_MODE mode)
 {
     struct aic_wifi_dev *wifidev = &aicwf_wifi_dev;
     AIC_WIFI_MODE cur = wifidev->wifi_mode;
+
+    /* [BUGFIX] (reset common backport) Reject while the teardown window is open,
+     * so upper-layer start/stop cannot race with resource release. The gate
+     * implementation is in wifi_driver_op_allow() (see its comment). */
+    if (!wifi_driver_op_allow(__func__))
+    {
+        return -1;
+    }
 
     if (cur == mode || cur == WIFI_MODE_UNKNOWN)
     {
@@ -382,9 +399,14 @@ int wifi_switch_mode(AIC_WIFI_MODE mode)
         return 0;
     }
 
-    /* STA + SoftAP concurrent: allow STA<->AP without tearing the other down */
+    /* [BUGFIX] (common backport, observed on the T33 integration tree) STA + SoftAP
+     * concurrency only allows "STA connects first -> AP starts later" (AP follows the
+     * STA channel). With a single radio and no MCC, AP->STA must not be allowed to go
+     * concurrent: it would set APSTA first, create/tear the concurrent iface, and then
+     * the host wlan_start_sta returns -12, leaving a stale AP iface and opening the tx
+     * crash window during ap stop. AP->STA falls through to the -1 return at the end of
+     * this function so the caller is told to exit the current mode first. */
     if ((cur == WIFI_MODE_STA && mode == WIFI_MODE_AP) ||
-            (cur == WIFI_MODE_AP && mode == WIFI_MODE_STA) ||
             (cur == WIFI_MODE_APSTA &&
              (mode == WIFI_MODE_STA || mode == WIFI_MODE_AP || mode == WIFI_MODE_APSTA)))
     {
@@ -395,11 +417,10 @@ int wifi_switch_mode(AIC_WIFI_MODE mode)
     }
 
 #ifdef CONFIG_P2P_SUPPORT
-    /* APP2P concurrency has a fixed start order: P2P first, then AP (matching STA/AP: STA first, then AP).
-     * If AP starts first, the P2P GO can only follow the AP channel (including the one actually picked by ACS),
-     * and a phone cannot discover the GO on a non-discovery 5G channel
-     * (e.g. ch44); so reject starting P2P while AP is running,
-     * the user must ap stop first and then p2p start */
+    /* APP2P concurrency has a fixed start order: P2P first, then AP (same as STA
+     * then AP). If AP starts first, the P2P GO can only follow the AP channel
+     * (including the ACS-selected one), and phones cannot find the GO on a
+     * non-discovery 5 GHz channel (e.g. ch44); so reject P2P while AP runs: ap stop first */
     if ((cur == WIFI_MODE_P2P && mode == WIFI_MODE_AP) ||
             (cur == WIFI_MODE_APP2P &&
              (mode == WIFI_MODE_AP || mode == WIFI_MODE_P2P || mode == WIFI_MODE_APP2P)))
@@ -434,9 +455,9 @@ void aic_wifi_priv_event_register(wifi_priv_event_cb cb)
     priv_aic_wifi_event_cb = cb;
 }
 
-/* [AIC8800-PORT] Register the generic event extension callback (see the m_ext_event_cb description).
- * The rt_wlan bridge layer (aic8800_wlan_dev.c) registers it in wlan_init to
- * capture asynchronous events such as SCAN_DONE / LEAVE / STA_DISCONNECT and convert them into rt_wlan events. */
+/* Register the common event extension callback (see m_ext_event_cb above).
+ * Upper framework bridges (e.g. aic8800_rt_wlan_dev.c of RT-Thread rt_wlan)
+ * register at init to convert SCAN_DONE / LEAVE / STA_DISCONNECT into events. */
 void aic_wifi_ext_event_register(aic_wifi_event_cb cb)
 {
     m_ext_event_cb = cb;
@@ -445,111 +466,61 @@ void aic_wifi_ext_event_register(aic_wifi_event_cb cb)
 /**
  * @brief WiFi event callback dispatcher
  *
- * Dispatches events to the registered handlers according to the event type.
- * Supported events include: scan result, scan done, join success/failure,
- * leave, probe request, EAPOL done, assoc/disassoc indication, etc.
+ * [PLATFORM] Log every enum the host actually emits to ease field triage: host
+ * emitters are only 3 (P2P stop reuses the historic SCAN_RESULT_EVENT=0 value,
+ * fhost_cntrl emits ASSOC_IND / DISASSOC_STA_IND, and this file's demo emits
+ * WPA_STATE_EVENT); other enums have no host emitter and fall to default.
+ * Association/disassociation logs at INF, wpa state transitions at VRB. All events
+ * are still dispatched via m_ext_event_cb, so bridge consumers are unaffected.
  *
  * @param enEvent Event type
- * @param enData  Event data
+ * @param enData Event data
  */
 void aic_wifi_event_callback(AIC_WIFI_EVENT enEvent, aic_wifi_event_data *enData)
 {
     switch (enEvent)
     {
-    case SCAN_RESULT_EVENT:
-    {
-        if (m_scan_result_handle)
-        {
-            m_scan_result_handle(enData);
-        }
+    case SCAN_RESULT_EVENT: /* P2P stop path reuses the historic 0 value, no payload */
+        DBG_APP_INF("event: SCAN_RESULT(0)\n");
         break;
-    }
-    case SCAN_DONE_EVENT:
-    {
-        if (m_scan_done_handle)
-        {
-            m_scan_done_handle(enData);
-        }
-        break;
-    }
-    case JOIN_SUCCESS_EVENT:
-    {
-        if (m_join_success_handle)
-        {
-            m_join_success_handle(enData);
-        }
-        break;
-    }
-    case JOIN_FAIL_EVENT:
-    {
-        if (m_join_fail_handle)
-        {
-            m_join_fail_handle(enData);
-        }
-        break;
-    }
-    case LEAVE_RESULT_EVENT:
-    {
-        if (m_leave_handle)
-        {
-            m_leave_handle(enData);
-        }
-        break;
-    }
-    case PRO_DISC_REQ_EVENT:
-    {
-        uint32_t *mac_addr = (uint32_t *)enData->data.auth_deauth_data.reserved;
-        DBG_APP_VRB("PRO_DISC_REQ_EVENT mac_addr = %02x:%02x:%02x:%02x:%02x:%02x\r\n"
-                    , mac_addr[0], mac_addr[1], mac_addr[2], mac_addr[3], mac_addr[4], mac_addr[5]);
-        break;
-    }
-    case EAPOL_STA_FIN_EVENT:
-    {
-        uint32_t *mac_addr = (uint32_t *)enData->data.auth_deauth_data.reserved;
-        DBG_APP_VRB("EAPOL_STA_FIN_EVENT mac_addr = %02x:%02x:%02x:%02x:%02x:%02x\r\n"
-                    , mac_addr[0], mac_addr[1], mac_addr[2], mac_addr[3], mac_addr[4], mac_addr[5]);
-        break;
-    }
-    case EAPOL_P2P_FIN_EVENT:
-    {
-        uint32_t *mac_addr = (uint32_t *)enData->data.auth_deauth_data.reserved;
-        DBG_APP_VRB("EAPOL_P2P_FIN_EVENT mac_addr = %02x:%02x:%02x:%02x:%02x:%02x\r\n"
-                    , mac_addr[0], mac_addr[1], mac_addr[2], mac_addr[3], mac_addr[4], mac_addr[5]);
-        break;
-    }
     case ASSOC_IND_EVENT:
-    {
-        uint32_t *mac_addr = (uint32_t *)enData->data.auth_deauth_data.reserved;
-        DBG_APP_VRB("ASSOC_IND_EVENT mac_addr = %02x:%02x:%02x:%02x:%02x:%02x\r\n"
-                    , mac_addr[0], mac_addr[1], mac_addr[2], mac_addr[3], mac_addr[4], mac_addr[5]);
+        if (enData)
+        {
+            DBG_APP_INF("event: ASSOC_IND mac=%02x:%02x:%02x:%02x:%02x:%02x\n",
+                        enData->data.auth_deauth_data.reserved[0],
+                        enData->data.auth_deauth_data.reserved[1],
+                        enData->data.auth_deauth_data.reserved[2],
+                        enData->data.auth_deauth_data.reserved[3],
+                        enData->data.auth_deauth_data.reserved[4],
+                        enData->data.auth_deauth_data.reserved[5]);
+        }
         break;
-    }
-    case STA_DISCONNECT_EVENT:
-    {
-        DBG_APP_INF("STA_DISCONNECT_EVENT\r\n");
-        break;
-    }
     case DISASSOC_STA_IND_EVENT:
-    {
-        uint32_t *mac_addr = (uint32_t *)enData->data.auth_deauth_data.reserved;
-        DBG_APP_VRB("DISASSOC_STA_IND_EVENT mac_addr = %02x:%02x:%02x:%02x:%02x:%02x\r\n"
-                    , mac_addr[0], mac_addr[1], mac_addr[2], mac_addr[3], mac_addr[4], mac_addr[5]);
+        if (enData)
+        {
+            DBG_APP_INF("event: DISASSOC_STA_IND mac=%02x:%02x:%02x:%02x:%02x:%02x\n",
+                        enData->data.auth_deauth_data.reserved[0],
+                        enData->data.auth_deauth_data.reserved[1],
+                        enData->data.auth_deauth_data.reserved[2],
+                        enData->data.auth_deauth_data.reserved[3],
+                        enData->data.auth_deauth_data.reserved[4],
+                        enData->data.auth_deauth_data.reserved[5]);
+        }
         break;
-    }
-    case DISASSOC_P2P_IND_EVENT:
-    {
-        uint32_t *mac_addr = (uint32_t *)enData->data.auth_deauth_data.reserved;
-        DBG_APP_VRB("DISASSOC_P2P_IND_EVENT mac_addr = %02x:%02x:%02x:%02x:%02x:%02x\r\n"
-                    , mac_addr[0], mac_addr[1], mac_addr[2], mac_addr[3], mac_addr[4], mac_addr[5]);
+    case WPA_STATE_EVENT:
+        if (enData)
+        {
+            DBG_APP_VRB("event: WPA_STATE old=%d new=%d reason=%d\n",
+                        (int)enData->data.auth_deauth_data.reserved[0],
+                        (int)enData->data.auth_deauth_data.reserved[1],
+                        (int)enData->data.auth_deauth_data.reserved[2]);
+        }
         break;
-    }
     default:
-    {
+        DBG_APP_VRB("event: %d (no host emitter)\n", (int)enEvent);
         break;
-    }
     }
 
-    /* [AIC8800-PORT] Dispatch to the extension event callback (rt_wlan bridge layer); NULL-guarded, zero overhead when unregistered */
     if (m_ext_event_cb)
     {
         m_ext_event_cb(enEvent, enData);
@@ -557,7 +528,7 @@ void aic_wifi_event_callback(AIC_WIFI_EVENT enEvent, aic_wifi_event_data *enData
 }
 
 /**
- * @brief CLI command response callback, returns the result through the AT interface
+ * @brief CLI command response callback; results are returned via the AT interface
  * @param rsp Command response string
  */
 static void aicwf_CliCmdCb(char *rsp)
@@ -566,11 +537,25 @@ static void aicwf_CliCmdCb(char *rsp)
 }
 
 /**
- * @brief Entry of the WiFi driver init task
+ * @brief [PLATFORM] host event bus outlet hook
  *
- * The task manages the WiFi driver lifecycle through a semaphore, supporting:
- * - AIC_DRIVER_REBOOT_PU/OPEN: power-up reset and WiFi initialization
- * - AIC_DIRVER_REBOOT_PD/CLOSE: power-down and WiFi de-initialization
+ * Whoever implements it registers it: host no longer hard-codes the platform's
+ * aic_wifi_event_callback (zero platform symbols in the host library); platform
+ * registers after aic_wifi_init success, unregisters before aic_wifi_deinit.
+ *
+ * @param on 1 = register the demo outlet, 0 = unregister
+ */
+static void wifi_port_event_bus_hook(int on)
+{
+    aic_wifi_event_register(on ? aic_wifi_event_callback : NULL);
+}
+
+/**
+ * @brief WiFi driver init task entry
+ *
+ * The task drives WiFi driver lifecycle management via a semaphore, supporting:
+ * - AIC_DRIVER_REBOOT_PU/OPEN: power-cycle and initialize WiFi
+ * - AIC_DIRVER_REBOOT_PD/CLOSE: power down and deinitialize WiFi
  * - AIC_DRIVER_REBOOT_ADP/RESET: full reset flow in adapter test mode
  *
  * @param argv Task argument (unused)
@@ -588,20 +573,27 @@ static void aicwf_wifi_init_task(void *argv)
     aic_cli_set_cb(aicwf_CliCmdCb);
     while (1)
     {
-        aicwf_rtos_semaphore_wait(wifidev->wifi_task_sem, AIC_RTOS_WAIT_FOREVEVR);
+        aicwf_rtos_semaphore_wait(wifidev->wifi_task_sem, AIC_RTOS_WAIT_FOREVER);
         DBG_APP_INF("wifi_drive_op: %d\n", wifidev->wifi_drive_op);
 
         switch (wifidev->wifi_drive_op)
         {
         case AIC_DRIVER_REBOOT_PU:
         {
-            aicwf_sdio_reset_wifi();
-            if (aicwf_sdio_reset())
+            aicwf_chip_reset();
+            if (aicwf_bus_reset())
                 break;
             need_start = wifi_auto_start;
         }
         case AIC_DRIVER_REBOOT_OPEN:
             aic_wifi_init(wifidev->wifi_mode, NULL);
+            wifi_port_event_bus_hook(1); /* attach the event outlet with init */
+            /* After WiFi bring-up succeeds, start BT host alongside (unified
+             * entry, picks NIMBLE/BLUEDROID via AIC_BT_HOST; reverse-synced 2026-10-21) */
+            if (wifidev->g_wifi_init)
+            {
+                (void)aic_bt_host_start();
+            }
             if ((need_start) && (wifidev->g_wifi_init))
             {
                 wifidev->wifi_init_status = wifidev->g_wifi_init;
@@ -618,34 +610,64 @@ static void aicwf_wifi_init_task(void *argv)
             }
             break;
 
-        case AIC_DIRVER_REBOOT_PD:
-            aic_sdio_host_predeinit();
-            aicwf_sdio_pdn_wifi();
         case AIC_DRIVER_REBOOT_CLOSE:
+        case AIC_DIRVER_REBOOT_PD:
+            /* [BUGFIX] The BT host must be stopped before the bus is deinitialized
+             * (common backport from D126FCR): nimble's ble_hs_stop sends HCI
+             * commands over the bus mailbox, which are unreachable once the chip is
+             * powered down (observed CPU Exception NO.1, mepc=0). */
+            (void)aic_bt_host_stop();
+            if (wifidev->wifi_drive_op == AIC_DIRVER_REBOOT_PD)
+            {
+                aicwf_bus_predeinit();
+                aicwf_platform_pwr_wifi_pin_disable();
+            }
+            wifi_port_event_bus_hook(0); /* remove the event outlet before deinit */
             aic_wifi_deinit(wifidev->wifi_mode);
-            /* deinit stops everything, so reset the mode to UNKNOWN */
+            /* deinit stops everything; reset the mode to UNKNOWN */
             wifidev->wifi_mode = WIFI_MODE_UNKNOWN;
             need_start = 0;
             break;
 
         case AIC_DRIVER_REBOOT_ADP:
             aic_set_adap_test(1);
+        /* fall through: ADP does not trigger the fwlog switch */
+        case AIC_DRIVER_REBOOT_FWLOG:
+            /* [DC/DW FW log] One-shot switch: set only by "shut 7" (FWLOG); once set it
+             * survives the RESET power cycle, the next set_stack_start carries
+             * fwtrace_redir=1 and the FW CFG_PRINT 0x13 passthrough stays enabled until
+             * the next reload (only DC/DW consume this switch). */
+            if (wifidev->wifi_drive_op == AIC_DRIVER_REBOOT_FWLOG)
+            {
+                aic_set_fwlog_test(1);
+            }
+        /* fall through */
         case AIC_DRIVER_REBOOT_RESET:
         {
-            /* Record the mode before reset: deinit uses it for cleanup, init uses it to pick the firmware (RFTEST distinction) */
+            /* Save pre-reset mode: deinit cleans with it, init picks firmware (RFTEST) */
             AIC_WIFI_MODE restore_mode = wifidev->wifi_mode;
-            aic_sdio_host_predeinit();
-            aicwf_sdio_pdn_wifi();
+            /* [BUGFIX] Stop the BT host before the bus power-down (same reason as
+             * the REBOOT_PD branch above). */
+            (void)aic_bt_host_stop(); /* stop BT host alongside (reverse-synced 2026-10-21) */
+            aicwf_bus_predeinit();
+            aicwf_platform_pwr_wifi_pin_disable();
+            wifi_port_event_bus_hook(0); /* remove the event outlet before deinit */
             aic_wifi_deinit(restore_mode);
-            aicwf_sdio_reset_wifi();
-            if (!aicwf_sdio_reset())
+            aicwf_chip_reset();
+            if (!aicwf_bus_reset())
             {
                 if (aic_wifi_init(restore_mode, NULL) >= 0)
                 {
+                    wifi_port_event_bus_hook(1); /* attach the event outlet with init */
                     wifidev->wifi_init_status = wifidev->g_wifi_init;
                     wifi_bss_st = 0;
-                    /* Restore AP only automatically (same mode is allowed by wifi_switch_mode);
-                       STA restore only reconfigures the scan channels, the upper layer re-initiates the connection */
+                    /* Restart BT host alongside after reset recovery (sync 2026-10-21) */
+                    if (wifidev->g_wifi_init)
+                    {
+                        (void)aic_bt_host_start();
+                    }
+                    /* Only AP is auto-restored (same mode passes wifi_switch_mode);
+                       STA restore only resets scan channels; upper layer reconnects */
                     if (restore_mode == WIFI_MODE_AP)
                     {
                         app_wlan_bss_config(1);
@@ -669,6 +691,7 @@ static void aicwf_wifi_init_task(void *argv)
 
         wifidev->wifi_drive_op = 0;
         aic_set_adap_test(0);
+        aic_set_fwlog_test(0);
         wifidev->wifi_init_status = wifidev->g_wifi_init;
 
         if (!wifidev->g_wifi_init)
@@ -676,18 +699,70 @@ static void aicwf_wifi_init_task(void *argv)
     }
 }
 
+/* wpa_supplicant wpa_states enum values ([BUGFIX] reset common backport: strictly
+ * match host thirdparty src/common/defs.h::enum wpa_states, including WPA_INACTIVE;
+ * a missing entry shifts everything after ASSOCIATED by 1, so the COMPLETED check
+ * landed on GROUP_HANDSHAKE) */
+#define WPA_STATE_DISCONNECTED       0
+#define WPA_STATE_INTERFACE_DISABLED 1
+#define WPA_STATE_INACTIVE           2
+#define WPA_STATE_SCANNING           3
+#define WPA_STATE_AUTHENTICATING     4
+#define WPA_STATE_ASSOCIATING        5
+#define WPA_STATE_ASSOCIATED         6
+#define WPA_STATE_4WAY_HANDSHAKE     7
+#define WPA_STATE_GROUP_HANDSHAKE    8
+#define WPA_STATE_COMPLETED          9
+
+/**
+ * @brief [PLATFORM] wpa state old/new notification demo (separate callback set)
+ *
+ * Host-side wpas_notify_state_changed passes the raw state pair on every
+ * transition (no business logic); this function builds a WPA_STATE_EVENT from
+ * the old/new combo and dispatches it via aic_wifi_event_callback (consumed by
+ * m_ext_event_cb bridges/apps); data.auth_deauth_data.reserved[0]=old_state,
+ * [1]=new_state. Independent of the old fhost_mac_status_get_callback mechanism.
+ * Registered via aic_wifi_wpa_state_notify_cb_set() (see wifi_driver_init).
+ */
+static void wifi_port_wpa_state_notify_demo_cb(int old_state, int new_state, int reason)
+{
+    aic_wifi_event_data data;
+
+    /* Combo examples: entering COMPLETED = connected; falling back from an associated
+     * state = disconnected. Apps/bridges may add combos (e.g. 4WAY_HANDSHAKE = key
+     * negotiation). reason only matters on disconnect (802.11 code; host-initiated = 3) */
+    if (new_state == WPA_STATE_COMPLETED && old_state != WPA_STATE_COMPLETED)
+    {
+        DBG_APP_INF("[PLATFORM] wpa state: connected (old=%d new=%d)\n", old_state, new_state);
+    }
+    else if (old_state >= WPA_STATE_ASSOCIATED && new_state < WPA_STATE_ASSOCIATED)
+    {
+        DBG_APP_INF("[PLATFORM] wpa state: disconnected (old=%d new=%d reason=%d)\n",
+                    old_state, new_state, reason);
+    }
+
+    memset(&data, 0, sizeof(data));
+    data.data.auth_deauth_data.reserved[0] = (unsigned int)old_state;
+    data.data.auth_deauth_data.reserved[1] = (unsigned int)new_state;
+    data.data.auth_deauth_data.reserved[2] = (unsigned int)reason;
+    aic_wifi_event_callback(WPA_STATE_EVENT, &data);
+}
+
 /**
  * @brief Initialize the WiFi driver
  *
- * Creates the WiFi init semaphore and the driver management task.
- * After the task is created, wifi_driver_action() triggers the start operation.
+ * Create the WiFi init semaphore and the driver management task.
+ * After task creation, wifi_driver_action() triggers the startup operation.
  */
 void wifi_driver_init(void)
 {
     int ret = 0;
     struct aic_wifi_dev *wifidev = &aicwf_wifi_dev;
 
-    DBG_APP_INF("%s", __func__);
+    DBG_APP_INF("%s\n", __func__);
+
+    /* [PLATFORM] Register the wpa old/new passthrough demo callback (separate, optional) */
+    aic_wifi_wpa_state_notify_cb_set(wifi_port_wpa_state_notify_demo_cb);
 
 
     ret = aicwf_rtos_semaphore_create_only(&wifidev->wifi_task_sem, "wifi_init_sem", 1, 0);
@@ -711,12 +786,12 @@ void wifi_driver_init(void)
 /**
  * @brief Trigger a WiFi driver operation
  *
- * Signals the WiFi init task to trigger the specified driver operation.
+ * Signal the WiFi init task to trigger the specified driver operation.
  * Operation codes:
- * - 0x01: power-up reset and open
- * - 0x02: power-down and close
+ * - 0x01: power-cycle and open
+ * - 0x02: power down and close
  * - 0x03: full reset
- * - other: custom operation
+ * - others: custom operations
  *
  * @param act Driver operation code
  */
@@ -725,7 +800,7 @@ void wifi_driver_action(unsigned int act)
     struct aic_wifi_dev *wifidev = &aicwf_wifi_dev;
     if (aicwf_rtos_semaphore_get_count(wifidev->wifi_task_sem) != 0)
     {
-        DBG_APP_INF("r u creazy?");
+        DBG_APP_INF("r u creazy?\n");
         return;
     }
 

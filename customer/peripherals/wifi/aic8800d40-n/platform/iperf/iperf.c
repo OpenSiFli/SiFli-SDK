@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2018-2026 AICSemi Ltd.
+ * SPDX-FileCopyrightText: 2025 SiFli Technologies(Nanjing) Co., Ltd
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -7,12 +7,11 @@
 /**
  * iperf2-style network performance tool (TCP/UDP, server/client).
  *
- * Ported from t3x shell/cmds/net/cmds_iperf.c (iperf 2.0.9 compatible).
- * TCP/UDP TX/RX logic, wire format and report format are identical to the
- * platform implementation; only platform dependencies (FreeRTOS/systick/
- * shell/newlib getopt) are replaced by the aicwf_rtos_* abstraction layer.
- * Entry point is changed from shell command to iperf_parse_argv/iperf_start/
- * iperf_stop (wifi_port_cmd.c: iwpriv iperf start/stop).
+ * Ported from shell/cmds/net/cmds_iperf.c in the t3x platform tree
+ * (iperf 2.0.9 compatible): TCP/UDP send/receive logic, wire format and
+ * report format match the platform implementation exactly; only platform
+ * dependencies (FreeRTOS/systick/shell/newlib getopt) now use aicwf_rtos_*.
+ * Entry points are iperf_parse_argv/iperf_start/iperf_stop (wifi_port_cmd.c).
  */
 
 #include "iperf_internal.h"
@@ -33,20 +32,20 @@
 #include "lwip/sockets.h"
 
 /* ============================================================
- * Platform adaptation layer (t3x FreeRTOS/shell deps -> aicwf_rtos_* abstraction)
+ * Platform adaptation layer (t3x FreeRTOS/shell deps -> aicwf_rtos_* abstract)
  * ============================================================ */
 #ifndef unlikely
     #define unlikely(x)                     (x)
 #endif
 
 #define iperf_msleep(ms)                aicwf_rtos_msleep(ms)
-/* Abstraction layer only provides an ms timebase; µs timestamps are ms x1000 (1ms jitter resolution) */
+/* Only an ms timebase is available; µs timestamps are ms x1000 (1 ms jitter) */
 #define iperf_timer_get_time()          ((uint64_t)aicwf_rtos_now(0) * 1000ULL)
-/* pacer token bucket timebase: 1 tick = 1ms */
+/* Pacer token bucket timebase: 1 tick = 1 ms */
 #define IPERF_TICKS_PER_SECOND          1000U
 #define iperf_tick_now()                ((uint32_t)aicwf_rtos_now(0))
 
-/* Single-instance tool, no nested critical sections; keep the IRQ mask in a static */
+/* Single instance, no nested critical sections; keep the irq mask in a static */
 static uint32_t s_iperf_crit_level;
 #define taskENTER_CRITICAL()            ((s_iperf_crit_level = aicwf_rtos_critical_enter()))
 #define taskEXIT_CRITICAL()             (aicwf_rtos_critical_exit(s_iperf_crit_level))
@@ -67,15 +66,12 @@ static uint32_t s_iperf_crit_level;
 #define IPERF_DEFAULT_TIME          10
 
 #define IPERF_TRAFFIC_TASK_NAME     "iperf_traffic"
-/* Synced back from SDK measurements: the original TCPIP_PRIORITY - 1 put the
-   traffic task below the tcpip thread. Under LWIP_TCPIP_CORE_LOCKING, socket
-   recv runs synchronously in the caller task holding the core lock, so a
-   priority-2 traffic task queues at the tail of the protocol task chain,
-   buffer draining / window return lags, and TCP throughput is clearly lower
-   than the SDK shell implementation of the same lineage (whose priority
-   equals tcpip). Raise it to the same level to align. */
+/* Back-synced from SDK runs: TCPIP_PRIORITY - 1 put the traffic task below the
+   tcpip thread. With LWIP_TCPIP_CORE_LOCKING, socket recv runs synchronously in
+   the caller holding the core lock, so a priority-2 traffic task trails the
+   protocol chain, drains late and loses TCP throughput; use tcpip priority. */
 #define IPERF_TRAFFIC_TASK_PRIORITY (TCPIP_PRIORITY)
-/* Raised from t3x's 2048: report lines use float printf, keep stack headroom */
+/* Raised from 2048 on t3x: report lines use float printf, keep stack headroom */
 #define IPERF_TRAFFIC_TASK_STACK_DEPTH 4096
 #define IPERF_REPORT_TASK_NAME      "iperf_report"
 #define IPERF_REPORT_TASK_STACK_DEPTH 2048
@@ -413,14 +409,12 @@ static iperf_err_t iperf_set_recv_timeout_ms(int sockfd, uint32_t timeout_ms)
 
 /*
  * UDP receive wait that can be interrupted by stop.
- * A single blocking recvfrom waits the whole fixed timeout (250ms/1000ms) at
- * once and is unaware of s_iperf_ctrl.finish; if the lwIP port does not really
- * implement SO_RCVTIMEO it may even block forever. Here the wait is split into
- * 50ms short-timeout slices, checking finish between slices so that the stop
- * command can interrupt promptly.
+ * A blocking recvfrom waits out the whole fixed timeout (250/1000 ms) and
+ * ignores s_iperf_ctrl.finish; a lwIP port without real SO_RCVTIMEO may block
+ * forever. So slice the wait into 50 ms chunks, checking finish in between.
  *
  * @param timeout_ms total wait budget (must be > 0)
- * @return >0 bytes received; 0 interrupted by finish; -1 overall timeout; -2 hard socket error
+ * @return >0 bytes received; 0 finish interrupt; -1 overall timeout; -2 socket error
  */
 static int iperf_recvfrom_interruptible(int sockfd,
                                         void *buf,
@@ -541,7 +535,7 @@ static int iperf_accept_client(int listen_socket,
 
 static void iperf_notify_report_task(void)
 {
-    /* Task notification is a stub in this project; the report task polls at 100ms, no explicit wakeup needed */
+    /* Task notification is a stub here; the report task polls every 100 ms */
 }
 
 static void iperf_print_udp_report_line(double start_seconds,
@@ -592,7 +586,7 @@ static void iperf_print_transfer_report_line(double start_seconds,
            bandwidth_mbps);
 }
 
-/* Report task periodic wait: 100ms polling so it exits promptly after iperf stop */
+/* Report task periodic wait: poll in 100 ms steps so iperf stop exits promptly */
 static void iperf_interval_sleep(uint32_t total_ms)
 {
     uint32_t elapsed = 0;
@@ -2699,10 +2693,9 @@ static bool iperf_parse_option(const char *option_name,
     return false;
 }
 
-/* ---- Compact reentrant getopt (replaces newlib getopt_r) ----
- * Same semantics: with a leading ':' in the optstring, a missing argument
- * returns ':' and an unknown option returns '?'; supports both -c1.2.3.4
- * attached and -c 1.2.3.4 separated argument forms. */
+/* ---- Compact reentrant getopt (replacement for newlib getopt_r) ----
+ * Semantics: with a leading ':' in optstring, a missing argument returns ':'
+ * and an unknown option returns '?'; both "-c1.2.3.4" and "-c 1.2.3.4" work. */
 typedef struct
 {
     const char *optarg;
@@ -2728,12 +2721,12 @@ static int getopt_r(int argc, char **argv, const char *optstring, getopt_data *d
         arg = argv[d->optind];
         if (arg[0] != '-' || arg[1] == '\0')
         {
-            return -1;      /* non-option argument, stop parsing */
+            return -1;      /* Non-option argument, stop parsing */
         }
         d->optind++;
         if (arg[1] == '-' && arg[2] == '\0')
         {
-            return -1;      /* "--" terminates */
+            return -1;      /* "--" terminator */
         }
         d->next = arg + 1;
     }
@@ -2773,7 +2766,7 @@ static int getopt_r(int argc, char **argv, const char *optstring, getopt_data *d
     return d->optopt;
 }
 
-/* Parse command line into cfg_out; 0=parsed OK, -1=bad args, -2=handled in place (stop/help/version) */
+/* Parse argv into cfg_out; 0=ok, -1=bad argument, -2=handled in place (stop/help/version) */
 static int iperf_cmd(int argc, char **argv, iperf_cfg_t *cfg_out)
 {
     int opt;
@@ -3083,11 +3076,11 @@ static int iperf_cmd(int argc, char **argv, iperf_cfg_t *cfg_out)
 }
 
 /* ============================================================
- * Public API glue layer (wifi_port_cmd.c: iwpriv iperf start/stop)
- * Single instance, handle is always 0; iperf_parse_argv return values:
+ * Public glue layer (wifi_port_cmd.c: iwpriv iperf start/stop)
+ * Single instance, handle fixed at 0; iperf_parse_argv returns:
  *   0  = arguments parsed, config staged for iperf_start
- *   -1 = argument error (usage already printed)
- *   -2 = handled in place (-Q/-h/-v/-a), no need to start tasks
+ *   -1 = bad arguments (usage already printed)
+ *   -2 = handled in place (-Q/-h/-v/-a), no task to start
  * ============================================================ */
 static iperf_cfg_t s_pending_cfg;
 
@@ -3095,7 +3088,7 @@ int iperf_parse_argv(int argc, char *argv[])
 {
     memset(&s_pending_cfg, 0, sizeof(s_pending_cfg));
 
-    /* Legacy command format: "-Q" argument of iperf stop */
+    /* Legacy command form: the "-Q" argument for iperf stop */
     if (argc >= 1 && strcmp(argv[0], "-Q") == 0)
     {
         iperf_engine_stop();
@@ -3145,8 +3138,7 @@ int iperf_handle_start(struct netif *nif, int handle)
 
 /* ============================================================
  * UDP pacer / statistics / sequence tracking (formerly cmds_iperf_internal.c,
- * merged into this file because the platform project only builds a single
- * file; contents are identical to t3x)
+ * merged here as the project compiles a single file; identical to t3x)
  * ============================================================ */
 static uint64_t iperf_saturating_multiply_u64(uint64_t left, uint64_t right)
 {

@@ -7,12 +7,11 @@
  *
  * Chip description port interface - single library (one host lib for all chip families).
  *
- * The host side no longer uses CONFIG_AIC88xx model macros: all model differences
- * are folded into this description table, the platform provides the static data
- * per model (platform/fmac/aic_chip_desc_port.c), and the host dispatches by
- * chipid lookup at runtime.
+ * The host side no longer uses CONFIG_AIC88xx chip macros: all chip differences
+ * are collapsed into this descriptor table. The platform supplies per-chip
+ * static data (platform/fmac/aic_chip_desc_port.c); the host dispatches by chipid at runtime.
  *
- * Precedent: aic_fw_port.h (platform provides firmware data, host fetches by fw_id).
+ * Precedent: aic_fw_port.h (platform supplies firmware data, host fetches it by fw_id).
  */
 
 #ifndef _AIC_CHIP_DESC_H_
@@ -20,34 +19,35 @@
 
 #include "aic_porting_types.h"
 
-/* Chip product id — consistent with the AICWF_IC enum in host drv_api/inc/sys_api.h.
- * The port header does not depend on driver-internal headers, so it is defined here. */
+/* Chip product ID — matches the AICWF_IC enum in host drv_api/inc/sys_api.h.
+ * The port header does not depend on driver-internal headers, so IDs are defined here. */
 #define AIC_CHIP_ID_8801        0
 #define AIC_CHIP_ID_8800DC      1
 #define AIC_CHIP_ID_8800DW      2
 #define AIC_CHIP_ID_8800D80     3
 #define AIC_CHIP_ID_8800D80N    4
 #define AIC_CHIP_ID_8800D80X2   5
+#define AIC_CHIP_ID_8800DLN     6
 #define AIC_CHIP_ID_UNMATCHED   0xFFFF
 
 struct aic_chip_desc
 {
-    /* corresponding chip product id (AIC_CHIP_ID_xxx) */
+    /* matching chip product id (AIC_CHIP_ID_xxx) */
     uint16_t chipid;
 
     /* ---- SDIO/USB bus protocol behavior ----
-     * (former CONFIG macros: sdio_co.c / usb_co.c / hal_co.c) */
+     * (formerly CONFIG macros in sdio_co.c / usb_co.c / hal_co.c) */
 
-    /* TX header[3] = CRC8(ponl-107); filled with 0 (reserved) when 0.
+    /* TX header[3] = CRC8(ponl-107); filled with 0 (reserved) when this is 0.
      * D80 family: 1; 8801/DC/DW: 0. Shared by hal msg push and sdio data header. */
     uint8_t tx_hdr_crc8;
 
-    /* The SDIO flowctrl register read must be ANDed with SDIOWIFI_FLOWCTRL_MASK_REG.
-     * D80 family: 0; 8801/DC/DW: 1. */
+    /* The SDIO flowctrl register value must be ANDed with
+     * SDIOWIFI_FLOWCTRL_MASK_REG after read. D80 family: 0; 8801/DC/DW: 1. */
     uint8_t sdio_fc_reg_mask;
 
-    /* Initial value of func_flag_tx (false on the D80 family, true otherwise).
-     * func_flag_rx is always true and is not in the table. */
+    /* Initial func_flag_tx value (false on D80 family, true otherwise).
+     * func_flag_rx is always true, so it is not part of this table. */
     uint8_t func_flag_tx_init;
 
     /* ---- SDIO power management ---- */
@@ -55,18 +55,17 @@ struct aic_chip_desc
     /* bus wakeup trigger register value: 8801/DC/DW = 0x01, D80 family = 0x11 */
     uint8_t sdio_wakeup_val;
 
-    /* bus sleep must be polled for acknowledgement after setting
-     * (func2 writeb + read back and wait):
+    /* bus sleep needs an ack poll afterwards (func2 writeb + read back):
      * 8801/DC/DW = 1; D80 family = 0 (func1 writeb only) */
     uint8_t sdio_sleep_ack_poll;
 
     /* ---- SDIO RX interrupt/status read ---- */
 
-    /* RX intstatus is read from misc_int_status_reg on the D80 family,
-     * and from block_cnt_reg when 0 (8801/DC/DW) */
+    /* RX intstatus is read from misc_int_status_reg (D80 family);
+     * when 0 it is read from block_cnt_reg (8801/DC/DW) */
     uint8_t sdio_misc_int_path;
 
-    /* RX length is decoded from intmaskf2 (func2/byte/block mode), D80 family: 1 */
+    /* RX length is decoded via intmaskf2 (func2/byte/block mode), D80 family: 1 */
     uint8_t sdio_intmaskf2_decode;
 
     /* ---- 8801 specific ---- */
@@ -76,42 +75,51 @@ struct aic_chip_desc
 
     /* ---- msg channel flow control ---- */
 
-    /* msg (hal msg) is sent without flow control (no func1 flow_ctrl_reg credit
-     * query). The D80N FW does not maintain msg fc (that register is always 0),
-     * so it must be set to 1 to send directly, matching the model special case in
-     * Linux aicsdio.c aicwf_sdio_tx_msg.
-     * Default 0 = flow control (original behavior): when a platform tree desc
-     * table has not synced this field the behavior is unchanged, so there is no
-     * silent regression. On DC/DW the flow control is decided dynamically by the
-     * func2 release (func_flag_tx) and is unrelated to this field
-     * (see sdio_co.c sdio_msg_fc_enabled()). */
+    /* Bypass flow control for msg (hal msg) sends, i.e. do not query the
+     * func1 flow_ctrl_reg credit. D80N FW keeps msg fc at 0, so this must be
+     * 1 to send directly, as in Linux aicsdio.c aicwf_sdio_tx_msg. Default 0
+     * = flow control (original behavior): a platform desc table without this
+     * field is unchanged, no silent regression. DC/DW flow control comes from
+     * func2 release (func_flag_tx), not this field (sdio_co.c sdio_msg_fc_enabled()). */
     uint8_t msg_fc_bypass;
 
     /* ---- FW protocol behavior ---- */
 
-    /* append the more_info byte when packing the variable-length mm_get_sta_info_req
-     * (former CONFIG_AIC8800D80/D80N; not carried by D80X2) */
+    /* Append the more_info byte when packing the variable-length
+     * mm_get_sta_info_req (former CONFIG_AIC8800D80/D80N; D80X2 omits it) */
     uint8_t sta_info_more_info;
 
-    /* ---- RF capability ---- */
+    /* ---- RF capabilities ---- */
 
-    /* supports the 5GHz band (former USE_5G compile macro, defined for the D80
-     * family only in aic_cfg.mk):
-     * D80/D80N/D80X2 = 1; 8801/DC/DW = 0.
-     * Gates the 5G entries of the control channel table / regulatory domain and
-     * the band configuration. */
+    /* Support the 5GHz band (former USE_5G build macro, defined only for the
+     * D80 family in aic_cfg.mk): D80/D80N/D80X2 = 1; 8801/DC/DW = 0.
+     * Gates 5G entries in the channel table / regulatory domain and band setup. */
     uint8_t supports_5g;
+
+    /* ---- BT capabilities ---- */
+
+    /* Platform supports/enables BT (silicon capability + platform BT feature,
+     * derived from AIC_FEATURE_BT on the platform side). Host behavior gate:
+     *   1 runs aicbt_init to load the BT patch, wifisetting writes BT coex items;
+     *   0 skips all of it (no more "try, fail, then work around").
+     * Note: positive semantics, default 0 = disabled — unlike the inverted
+     * default of msg_fc_bypass. BT is not loaded until a platform tree syncs
+     * this field; each platform tree must explicitly set .bt_support = 1
+     * to get BT (see aidoc/memory/SYNC_CHANGELOG.md 2026-10-13 and the pending
+     * release chapter of docs/AICWF_CHANGELOG.md). With an uncached (NULL) desc,
+     * the host falls back to the original behavior (try loading; inner chip/fw skip paths apply). */
+    uint8_t bt_support;
 };
 
-/* Lookup interface — implemented by platform (aic_chip_desc_port.c).
- * Returns NULL for chipids not covered. */
+/* Lookup interface — implemented by the platform (aic_chip_desc_port.c).
+ * Returns NULL for a chipid that is not listed. */
 const struct aic_chip_desc *aic_chip_desc_lookup(uint16_t chipid);
 
 /* ---- host-side cache wrapper (host/driver/utils/src/aic_chip_desc.c) ----
- * cached after probe determines chipid; all layers then use it without lookup. */
+ * Cached once probe resolves the chipid; upper layers then use it without lookup. */
 void aic_chip_desc_cache_set(uint16_t chipid);
 const struct aic_chip_desc *aic_chip_desc_get(void);
-/* cached chipid (AIC_CHIP_ID_xxx); returns AIC_CHIP_ID_UNMATCHED if not cached */
+/* Cached chipid (AIC_CHIP_ID_xxx); returns AIC_CHIP_ID_UNMATCHED when not cached */
 uint16_t aic_chip_desc_chipid_get(void);
 
 #endif /* _AIC_CHIP_DESC_H_ */

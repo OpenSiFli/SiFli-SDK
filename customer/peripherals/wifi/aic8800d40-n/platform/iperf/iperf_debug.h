@@ -60,8 +60,8 @@ extern "C" {
             IPERF_SYSLOG(fmt, ##arg);   \
     } while (0)
 
-#define IPERF_DBG(fmt, arg...)  IPERF_LOG(IPERF_DBG_ON, "[iperf] "fmt"\n\r", ##arg)
-#define IPERF_WARN(fmt, arg...) IPERF_LOG(IPERF_WARN_ON, "[iperf WARN] "fmt"\r", ##arg)
+#define IPERF_DBG(fmt, arg...)  IPERF_LOG(IPERF_DBG_ON, "[iperf] "fmt"\r\n", ##arg)
+#define IPERF_WARN(fmt, arg...) IPERF_LOG(IPERF_WARN_ON, "[iperf WARN] "fmt"\r\n", ##arg)
 #define IPERF_ERR(fmt, arg...)                              \
     do {                                                    \
         IPERF_LOG(IPERF_ERR_ON, "[iperf ERR] %s():%d, "fmt, \

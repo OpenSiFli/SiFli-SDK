@@ -12,7 +12,7 @@
 #define RTOS_AL_H_
 
 #include "aic_porting_types.h"
-#include "co_list.h"
+#include "aic_co_list.h"
 #include <errno.h>
 
 /* ============================================================
@@ -104,7 +104,7 @@ typedef struct
 /* ============================================================
  * Common macros
  * ============================================================ */
-#define AIC_RTOS_WAIT_FOREVEVR      -1
+#define AIC_RTOS_WAIT_FOREVER      -1
 #define AIC_RTOS_CREATE_FAILED      121 /* EREMOTEIO */
 #ifndef EREMOTEIO
     #define EREMOTEIO                   121
@@ -125,11 +125,9 @@ typedef struct
 #define AIC_RTOS_MUTEX_SUSP         2
 #define AIC_RTOS_QUEUE_EMPTY        1
 #define AIC_RTOS_QUEUE_ERROR        1
-/* Note: AIC_RTOS_COMPLETED / AIC_RTOS_TERMINATED are early abstract state
- * constants; the RTOS ports now compare the native state directly
- * (FreeRTOS eTaskState / RT-Thread RT_THREAD_*), and they are no longer
- * referenced in the baseline; kept only for compatibility with platform
- * implementations still using them, do not use in new code. */
+/* Note: AIC_RTOS_COMPLETED / AIC_RTOS_TERMINATED are legacy abstract state constants;
+ * port implementations now compare native RTOS states directly (FreeRTOS eTaskState /
+ * RT-Thread RT_THREAD_*). Nothing references them; kept only for existing platforms, do not use in new code. */
 #define AIC_RTOS_COMPLETED          3
 #define AIC_RTOS_TERMINATED         4
 
@@ -141,7 +139,7 @@ typedef struct
 /* OsResList */
 typedef struct
 {
-    struct co_list_hdr hdr;
+    struct aic_co_list_hdr hdr;
     OsResSt res;
 } OsResList;
 
@@ -230,12 +228,9 @@ int  aicwf_rtos_mutex_lock(rtos_mutex mutex, int timeout);
 int  aicwf_rtos_mutex_unlock(rtos_mutex mutex);
 
 /* ---- RTOS critical section (ISR-safe) ----
- * Short critical section protecting queues shared between USB URB complete(ISR)
- * and tasks.
- * The returned level is the CPU interrupt mask before entry; pass it back as-is
- * on exit.
- * The implementation must be safe in both task and ISR context
- * (FreeRTOS: taskENTER_CRITICAL_FROM_ISR). */
+ * Short critical-section protection for queues shared between USB URB complete (ISR) and tasks.
+ * The returned level is the CPU interrupt mask before entering the critical section and must be passed back unchanged on exit.
+ * The implementation must be safe in both task and ISR context (FreeRTOS: taskENTER_CRITICAL_FROM_ISR). */
 uint32_t aicwf_rtos_critical_enter(void);
 void     aicwf_rtos_critical_exit(uint32_t level);
 
@@ -250,15 +245,13 @@ uint32_t aicwf_rtos_event_group_set_bits(rtos_event_group event_group, uint32_t 
 /* ---- Resource tracking (optional, platform may provide empty stubs) ---- */
 void aicwf_rtos_mem_cur_cnt(uint32_t *mtot, uint32_t *ftot, uint32_t *rtot);
 /**
- * @brief Get the task status
+ * @brief Get task state
  *
- * **Return value semantics: must be the native status value of this RTOS**; the
- * callers (aicwf_rtos_wait_task_suspend* etc.) compare it with the status
- * constants of this RTOS -- FreeRTOS: eRunning/eReady/eBlocked/eSuspended/
+ * **Return value semantics: must be this RTOS's native state value**; callers (aicwf_rtos_wait_task_suspend*
+ * etc.) compare it against this RTOS's own state constants - FreeRTOS: eRunning/eReady/eBlocked/eSuspended/
  * eDeleted (task.h); RT-Thread: RT_THREAD_* (see rtos_rtt.c).
- * Do NOT map it to the AIC_RTOS_* abstract constants: the values do not
- * correspond and would be misjudged (eBlocked=2 on FreeRTOS was once taken as
- * "runnable", which hung ap stop, see fd13c86).
+ * Do not map to the AIC_RTOS_* abstract constants: the numeric values do not correspond and cause misjudgement
+ * (on FreeRTOS, eBlocked=2 was once treated as "runnable", hanging ap stop; see fd13c86).
  */
 uint32_t aicwf_rtos_get_task_status(rtos_task_handle ref);
 uint32_t aicwf_rtos_wait_task_suspend(rtos_task_handle ref);

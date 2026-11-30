@@ -25,21 +25,17 @@
 
 /* SDIO scatter-gather list (ADMA mode)
  *
- * The field names must match the host-side usage: layer_common/src/sdio_co.c
- * writes sdiodev->sg_list[i].buf / .len when building frames
- * (an older version used addr here, so the host did not build with
- * CONFIG_SDIO_ADMA enabled).
- * The host drv_api/inc/netif_def.h also fills data segments by `buf` semantics.
+ * Field names must match host-side usage: layer_common/src/sdio_co.c builds frames with
+ *   sdiodev->sg_list[i].buf / .len
+ * (older versions used addr here, breaking the host build with CONFIG_SDIO_ADMA).
+ * The host drv_api/inc/netif_def.h also stores its data segment with `buf` semantics.
  *
- * If a platform already has its own sg type (HAL provides a type with the same
- * name and layout), it may define AICWF_SDIO_SG_LIST_EXTERNAL in the platform
- * port header and include the platform HAL header first, skipping this
- * definition and avoiding a duplicate declaration (#256 invalid redeclaration).
- * Example (ASR/064 platform):
+ * If the platform already has its own sg type (a HAL type with the same name and layout), you
+ * may define AICWF_SDIO_SG_LIST_EXTERNAL in the platform port header and include the platform
+ * HAL header first to skip this definition and avoid duplicate declarations (#256). Example (ASR/064):
  *   #define AICWF_SDIO_SG_LIST_EXTERNAL
  *   #include "sdio.h"   // typedef struct { unsigned char *buf; unsigned int len; } sdio_sg_list;
- * Constraint: the platform type must match the host semantics -- the first
- * member is the segment start address, the second is the segment length.
+ * Constraint: the platform type must match host semantics - first member is the segment address, second the length.
  */
 #ifdef CONFIG_SDIO_ADMA
 #ifndef AICWF_SDIO_SG_LIST_EXTERNAL

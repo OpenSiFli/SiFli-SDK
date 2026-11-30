@@ -5,10 +5,10 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  *
- * BT HCI UART passthrough backend (chosen in aic_hci.c via AIC_HCI_OVER_UART).
- * Two sections in this file:
- *   [AIC8800-PORT] platform section -- UART HAL glue, replaced wholesale on port;
- *   generic transport section -- H4 reassembly state machine, no HAL calls.
+ * BT HCI UART passthrough backend (selected at compile time in aic_hci.c via AIC_HCI_OVER_UART).
+ * The file is split into two regions:
+ *   [AIC8800-PORT] platform adaptation region - UART HAL glue, replaced wholesale when porting to another platform;
+ *   generic transport region - H4 frame reassembly state machine and transport entry points, platform-independent, must not call the HAL.
  */
 
 #include "aic_bt_uart.h"
@@ -16,7 +16,7 @@
 #include "aic_log.h"
 
 /* ============================================================
- * [AIC8800-PORT] platform section -- UART HAL glue (replace on port)
+ * [AIC8800-PORT] platform adaptation region - UART HAL glue (replace wholesale when porting)
  * Depends on platform header uart.h: xUartOpen / vUartInit / iUartRead / iUartWrite
  * ============================================================ */
 #include "uart.h"
@@ -25,14 +25,14 @@
 #define BT_UART_PORT_ID     UART_ID1
 /** BT UART baud rate (HCI H4 passthrough convention) */
 #define BT_UART_BAUDRATE    921600
-/** Per read/write blocking limit (ticks) */
+/** Blocking limit for a single read/write (ticks) */
 #define BT_UART_RW_TIMEOUT  pdMS_TO_TICKS(20)
 
 static UartPort_t *uap = NULL;
 
 /**
- * @brief Open the BT UART (reuse if already open)
- * @return 0 on success, -1 on failure
+ * @brief Open the BT UART (reuse it if already open)
+ * @return 0=success, -1=failure
  */
 static int bt_uart_plat_open(void)
 {
@@ -51,10 +51,10 @@ static int bt_uart_plat_open(void)
 }
 
 /**
- * @brief Read BT data from UART (platform adaptation)
- * @param buf receive buffer
+ * @brief Read Bluetooth data from the UART (platform adaptation)
+ * @param buf read buffer
  * @param len expected read length
- * @return bytes actually read, 0 = timeout with no data, <0 = failure
+ * @return actual bytes read, 0=timeout with no data, <0=failure
  */
 static int bt_uart_plat_read(uint8_t *buf, uint32_t len)
 {
@@ -68,10 +68,10 @@ static int bt_uart_plat_read(uint8_t *buf, uint32_t len)
 }
 
 /**
- * @brief Send BT data over UART (platform adaptation)
+ * @brief Send Bluetooth data over the UART (platform adaptation)
  * @param buf transmit buffer
  * @param len transmit length
- * @return bytes actually sent, 0 = timeout with nothing sent, <0 = failure
+ * @return actual bytes sent, 0=timeout with nothing sent, <0=failure
  */
 static int bt_uart_plat_write(uint8_t *buf, uint32_t len)
 {
@@ -85,23 +85,22 @@ static int bt_uart_plat_write(uint8_t *buf, uint32_t len)
 }
 
 /* ============================================================
- * Generic transport section -- H4 frame reassembly, TX and RX (platform independent)
+ * Generic transport region - H4 frame reassembly and send/receive (platform-independent)
  * ============================================================ */
 
 static rtos_queue bt_driver_server_queue = NULL, bt_server_driver_queue = NULL;
 static rtos_task_handle bt_uart_server_driver_task_handle;
 /* UART H4 reassembly task: the legacy and hci entry points share one instance;
- * two tasks reading the same UART concurrently split the byte stream and thus
- * corrupt frames */
+ * two tasks reading the same UART concurrently would split the byte stream and corrupt frames */
 static rtos_task_handle s_rx_reasm_task;
 static aic_bt_uart_rx_cb_t s_hci_rx_cb;
 static int s_uart_hci_started;
 
 /**
- * @brief BT UART Server->Driver direction task
+ * @brief Bluetooth UART Server->Driver direction task
  *
  * Reads HCI packets (CMD/ACL/SCO) from the BT Server queue,
- * parses the HCI packet length and sends them to the BT chip over UART.
+ * parses the HCI packet length and sends it to the Bluetooth chip over the UART.
  *
  * @param args task argument (unused)
  */
@@ -137,7 +136,7 @@ static void aicwf_bt_uart_server_driver_task(void *args)
                 ret = bt_uart_plat_write(server_buffer + sent_len, hci_len - sent_len);
                 if (ret <= 0)
                 {
-                    /* write failure (incl. timeout): stop advancing, drop this packet */
+                    /* Write failed (including timeout): stop advancing and drop this packet */
                     DBG_BT_ERR("uart write fail, ret = %d\n", ret);
                     break;
                 }
@@ -153,11 +152,10 @@ static void aicwf_bt_uart_server_driver_task(void *args)
 }
 
 /**
- * @brief BT UART Driver->Server direction task
+ * @brief Bluetooth UART Driver->Server direction task
  *
- * Reads HCI packets (EVT/ACL/SCO) of the BT chip from UART,
- * parses the HCI headers and payload with a state machine, then sends the
- * packets to the BT Server through the queue.
+ * Reads HCI packets (EVT/ACL/SCO) from the Bluetooth chip over the UART,
+ * parses the HCI layer headers and data with a state machine, then queues them to the BT Server.
  *
  * @param args task argument (unused)
  */
@@ -187,16 +185,15 @@ static void aicwf_bt_uart_driver_server_task(void *args)
                 rd = bt_uart_plat_read(tmp_buf, HCI_TYPE_LEN);
                 if (rd < 0)
                 {
-                    /* real error (HAL failure); timeout (=0) means link idle */
+                    /* Real error (HAL failure); timeout (=0) is treated as an idle link */
                     DBG_BT_ERR("read len_type error, ret=%d\n", rd);
                     read_done = true;
                     break;
                 }
                 if (rd != HCI_TYPE_LEN)
                 {
-                    /* timeout with no data = link idle (e.g. the chip stays
-                     * silent during BLE idle advertising); silently wait for
-                     * the next byte, not treated as an error */
+                    /* Timeout with no data = idle link (e.g. the chip does not respond during idle BLE advertising);
+                     * silently keep waiting for the next byte instead of treating it as an error */
                     break;
                 }
                 len_type = (uint32_t)HCI_TYPE_LEN;
@@ -294,7 +291,7 @@ static void aicwf_bt_uart_driver_server_task(void *args)
                     if (!len_data)
                     {
                         DBG_BT_ERR("read acl len_data error, len_data = %d\n", len_data);
-                        /* the original code missed read_done here, so a read timeout spun in a 20ms busy loop */
+                        /* The original implementation missed setting read_done here; a read timeout fell into a 20ms busy loop */
                         read_done = true;
                         break;
                     }
@@ -364,11 +361,10 @@ static void aicwf_bt_uart_driver_server_task(void *args)
 /**
  * @brief Start the UART H4 reassembly task (single instance)
  *
- * The legacy and hci entry points share one reassembly task; if it is
- * already running it is reused directly, so that two tasks never read the
- * same UART concurrently and split the byte stream.
+ * The legacy and hci entry points share the same reassembly task; if it is already running it is reused,
+ * avoiding two tasks reading the same UART concurrently and splitting the byte stream.
  *
- * @return 0 on success, -1 on failure
+ * @return 0=success, -1=failure
  */
 static int bt_uart_reasm_task_start(void)
 {
@@ -389,12 +385,12 @@ static int bt_uart_reasm_task_start(void)
 }
 
 /**
- * @brief Start BT UART communication (legacy dual-queue BT Server entry)
+ * @brief Start Bluetooth UART communication (legacy dual-queue BT Server entry)
  *
  * Creates the bidirectional message queues, opens the UART (921600 baud),
  * and creates the Server->Driver and Driver->Server data transfer tasks.
  *
- * Legacy dual-queue BT Server entry. NimBLE/AT bt_uart_start is not in this file.
+ * Legacy dual-queue BT Server entry. bt_uart_start for NimBLE/AT is not in this file.
  */
 int aic_bt_uart_legacy_start(void)
 {

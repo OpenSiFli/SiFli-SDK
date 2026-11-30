@@ -133,6 +133,24 @@ typedef struct
 extern aic_nvram_info_t aic_nvram_info;
 extern aic_userconfig_info_t aic_userconfig_info;
 
+/* [PLATFORM] WiFi settings parameter patch table {offset, value}
+ * Mirrors the patch_tbl_wifisetting mechanism in SDK rom_patch.c: write FW parameter
+ * fields directly through wifisetting_cfg_addr + offset; the host, during patch config, writes
+ * them in one shot via SDIO/USB dbg mem write. Entries list fields one by one, not the whole wifi_settings_t layout.
+ * offset is the byte offset relative to wifisetting_cfg_addr (4-byte aligned).
+ * Master switch aic_wifi_patch_enable: 0 = table not applied, 1 = write entries (value may be 0).
+ * Layout: concrete offset/value and per-chip differences are all maintained per chip in userconfig.c,
+ * and the host only writes the table with no chip branches. */
+typedef struct
+{
+    uint32_t offset; /* field offset relative to wifisetting_cfg_addr */
+    uint32_t value;  /* 32-bit value to write */
+} aic_wifi_patch_entry_t;
+
+extern const uint8_t aic_wifi_patch_enable;
+extern const aic_wifi_patch_entry_t aic_wifi_patch_tbl[];
+extern const uint32_t aic_wifi_patch_tbl_num;
+
 enum aicbtu_btport_type
 {
     AICBTU_BTPORT_NULL,

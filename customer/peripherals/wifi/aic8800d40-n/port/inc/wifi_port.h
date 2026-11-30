@@ -30,4 +30,15 @@ struct aic_wifi_dev
 
 extern struct aic_wifi_dev aicwf_wifi_dev;
 
+/* ---- WiFi event bus / mode-sync public interface (implemented in platform/wifi/wifi_port.c) ---- */
+/* host-to-platform event callback outlet: registered into the host library
+ * through the public host API aic_wifi_event_register() at driver init; internal
+ * host async events enter the platform here and are then forwarded to the extension callbacks registered via aic_wifi_ext_event_register. */
+void aic_wifi_event_callback(AIC_WIFI_EVENT enEvent, aic_wifi_event_data *enData);
+/* Register a generic event extension callback (bridging layers such as rt_wlan / zephyr consume all events). */
+void aic_wifi_ext_event_register(aic_wifi_event_cb cb);
+/* Synchronize platform and driver mode; switches to APSTA when both STA and AP are enabled. */
+int wifi_switch_mode(AIC_WIFI_MODE mode);
+void wifi_set_mode(AIC_WIFI_MODE mode);
+
 #endif /* _WIFI_PORT_H_ */

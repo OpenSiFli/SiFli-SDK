@@ -1,3 +1,9 @@
+/*
+ * SPDX-FileCopyrightText: 2025 SiFli Technologies(Nanjing) Co., Ltd
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 /**
  ****************************************************************************************
  *
@@ -6,8 +12,6 @@
  * @brief Common optimized math functions
  *
  * Copyright (C) RivieraWaves 2011-2019
- *
- * SPDX-License-Identifier: Apache-2.0
  *
  ****************************************************************************************
  */

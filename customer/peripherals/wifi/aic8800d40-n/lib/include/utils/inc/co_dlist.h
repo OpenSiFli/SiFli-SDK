@@ -1,11 +1,15 @@
+/*
+ * SPDX-FileCopyrightText: 2025 SiFli Technologies(Nanjing) Co., Ltd
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 /**
  ****************************************************************************************
  *
  * @file co_dlist.h
  *
  * Copyright (C) RivieraWaves 2011-2019
- *
- * SPDX-License-Identifier: Apache-2.0
  *
  * @brief Double linked list structures definitions
  *
@@ -36,7 +40,7 @@
 // for NULL and size_t
 #include <stddef.h>
 
-// for __INLINE
+// for __STATIC_INLINE
 #include "compiler.h"
 
 #define NX_DLIST_DEBUG 0
@@ -138,7 +142,7 @@ void co_dlist_extract(struct co_dlist *list,
  * @return true if the list is empty, false else otherwise.
  ****************************************************************************************
  */
-__INLINE bool co_dlist_is_empty(struct co_dlist const *list)
+__STATIC_INLINE bool co_dlist_is_empty(struct co_dlist const *list)
 {
     bool listempty;
     listempty = (list->first == NULL);
@@ -154,7 +158,7 @@ __INLINE bool co_dlist_is_empty(struct co_dlist const *list)
  * @return The number of elements in the list.
  ****************************************************************************************
  */
-__INLINE uint32_t co_dlist_cnt(struct co_dlist const *list)
+__STATIC_INLINE uint32_t co_dlist_cnt(struct co_dlist const *list)
 {
     return (list->cnt);
 }
@@ -168,7 +172,7 @@ __INLINE uint32_t co_dlist_cnt(struct co_dlist const *list)
  * @return First element address. Returns NULL pointer if the list is empty.
  ****************************************************************************************
  */
-__INLINE struct co_dlist_hdr *co_dlist_pick(struct co_dlist const *list)
+__STATIC_INLINE struct co_dlist_hdr *co_dlist_pick(struct co_dlist const *list)
 {
     return (list->first);
 }
@@ -183,7 +187,7 @@ __INLINE struct co_dlist_hdr *co_dlist_pick(struct co_dlist const *list)
  * @return The pointer to the next element.
  ****************************************************************************************
  */
-__INLINE struct co_dlist_hdr *co_dlist_next(struct co_dlist_hdr const *list_hdr)
+__STATIC_INLINE struct co_dlist_hdr *co_dlist_next(struct co_dlist_hdr const *list_hdr)
 {
     return (list_hdr->next);
 }

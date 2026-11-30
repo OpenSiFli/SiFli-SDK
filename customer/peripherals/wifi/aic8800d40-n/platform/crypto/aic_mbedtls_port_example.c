@@ -1,36 +1,35 @@
 /*
- * Copyright (C) 2018-2026 AICSemi Ltd.
+ * SPDX-FileCopyrightText: 2025 SiFli Technologies(Nanjing) Co., Ltd
  *
  * SPDX-License-Identifier: Apache-2.0
  */
 
 /*
  * ================================================================
- * aic_mbedtls_port_example.c — example external implementation of mbedTLS crypto interface
+ * aic_mbedtls_port_example.c - example external implementation of the mbedTLS crypto interface
  *
  * Purpose (USE_BUILTIN_MBEDTLS=0, see "mbedTLS Crypto library selection" in platform_config.mk):
- *   When the platform SDK already ships standard mbedTLS (>=3.6), there is no need to
- *   link the built-in libaic_mbedtls.a; only the 35 aic_mbedtls_* symbols
- *   (22 MPI + 13 ECP) must be provided.
+ *   When the platform SDK already ships a standard mbedTLS (>=3.6), there is no need to link the built-in libaic_mbedtls.a;
+ *   only the 35 aic_mbedtls_* symbols need to be provided (22 MPI + 13 ECP).
  *
  * Interface mapping (core idea):
- *   aic_mbedtls_* = standard mbedtls API + "aic_" prefix, identical signature, so every
- *   function below strips the aic_ prefix and forwards to the standard mbedtls interface:
+ *   aic_mbedtls_* interfaces = the standard mbedtls API with an "aic_" prefix; the signatures are identical.
+ *   Each function in this example therefore forwards directly to the standard mbedtls interface with the aic_ prefix removed:
  *     aic_mbedtls_mpi_init(X)      → mbedtls_mpi_init(X)
  *     aic_mbedtls_ecp_group_load() → mbedtls_ecp_group_load()
- *   Full contract in host/thirdparty/mbedtls_v3_6_2/include/aic_mbedtls_crypto_if.h
+ *   The full contract is in host/thirdparty/mbedtls_v3_6_2/include/aic_mbedtls_crypto_if.h
  *
  * Usage:
  *   1. platform_config.mk: USE_BUILTIN_MBEDTLS=0
  *   2. SRC_PLATFORM += $(PLATFORM_PATH)/crypto/aic_mbedtls_port_example.c
- *      (with USE_BUILTIN_MBEDTLS=0 the top-level Makefile includes this file by default;
- *       AIC_MBEDTLS_FWD_EXAMPLE=0 disables it in favor of a fully custom implementation)
- *   3. EXT_INC_DIRS += <platform mbedtls include path> (so #include <mbedtls/bignum.h> works)
- *   4. SDK links the platform mbedtls library (no longer libaic_mbedtls.a)
+ *      (with USE_BUILTIN_MBEDTLS=0 the top-level Makefile builds this file by default;
+ *       AIC_MBEDTLS_FWD_EXAMPLE=0 disables it in favour of a fully custom implementation)
+ *   3. EXT_INC_DIRS += <platform mbedtls header path> (so #include <mbedtls/bignum.h> works)
+ *   4. Have the SDK link the platform mbedtls library (link libaic_mbedtls.a no longer)
  *
  * Note: this file targets the platform's own "standard mbedtls" (functions named mbedtls_*).
- *       The driver's vendored mbedtls (host/thirdparty/mbedtls_v3_6_2) already carries the
- *       aic_ prefix in its function names and must not be mixed with this file.
+ *       The driver's vendored mbedtls (host/thirdparty/mbedtls_v3_6_2) has
+ *       aic_-prefixed function names and must not be mixed with this file.
  * ================================================================
  */
 
@@ -38,8 +37,8 @@
 #include "mbedtls/ecp.h"
 
 /* ================================================================
- * Part 1: big number (MPI) interfaces — 22 functions
- * Each function → standard mbedtls interface of the same name without aic_ prefix
+ * Part 1: big number interfaces (MPI) - 22 functions
+ * Each function -> the same-named standard mbedtls interface with the aic_ prefix removed
  * ================================================================ */
 
 /* --- Lifecycle --- */
@@ -121,7 +120,7 @@ int aic_mbedtls_mpi_cmp_int(const mbedtls_mpi *X, mbedtls_mpi_sint z)
     return mbedtls_mpi_cmp_int(X, z);
 }
 
-/* --- Shift --- */
+/* --- Shifts --- */
 
 /* aic_mbedtls_mpi_shift_r → mbedtls_mpi_shift_r */
 int aic_mbedtls_mpi_shift_r(mbedtls_mpi *X, size_t count)
@@ -180,7 +179,7 @@ int aic_mbedtls_mpi_sub_abs(mbedtls_mpi *X, const mbedtls_mpi *A,
     return mbedtls_mpi_sub_abs(X, A, B);
 }
 
-/* --- Modular arithmetic --- */
+/* --- Modular operations --- */
 
 /* aic_mbedtls_mpi_mod_mpi → mbedtls_mpi_mod_mpi */
 int aic_mbedtls_mpi_mod_mpi(mbedtls_mpi *R, const mbedtls_mpi *A,
@@ -205,8 +204,8 @@ int aic_mbedtls_mpi_inv_mod(mbedtls_mpi *X, const mbedtls_mpi *A,
 }
 
 /* ================================================================
- * Part 2: elliptic curve (ECP) interfaces — 13 functions
- * Each function → standard mbedtls interface of the same name without aic_ prefix
+ * Part 2: elliptic curve interfaces (ECP) - 13 functions
+ * Each function -> the same-named standard mbedtls interface with the aic_ prefix removed
  * ================================================================ */
 
 /* --- Lifecycle --- */
@@ -279,7 +278,7 @@ int aic_mbedtls_ecp_point_read_binary(const mbedtls_ecp_group *grp,
     return mbedtls_ecp_point_read_binary(grp, P, buf, ilen);
 }
 
-/* --- Checks --- */
+/* --- Predicates --- */
 
 /* aic_mbedtls_ecp_check_pubkey → mbedtls_ecp_check_pubkey */
 int aic_mbedtls_ecp_check_pubkey(const mbedtls_ecp_group *grp,

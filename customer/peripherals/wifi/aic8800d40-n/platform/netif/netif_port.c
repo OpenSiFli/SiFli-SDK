@@ -9,7 +9,7 @@
 //-------------------------------------------------------------------
 // Driver Header Files
 //-------------------------------------------------------------------
-#include "co_math.h"
+#include "aic_co_math.h"
 #include "netif_api.h"
 #include "wifi_api.h"
 #include "rtos_port.h"
@@ -20,8 +20,8 @@
 #include "lwip/pbuf.h"
 #include "lwip/tcpip.h"
 #include "lwip/init.h"
-/* [AIC8800-PORT][SiFli] lwIP headers used directly by route 1: included
- * transitively in the baseline, not by SiFli lwIP-2.1.2; options enabled in lwipopts.h */
+/* [AIC8800-PORT][SiFli] lwIP headers route 1 depends on directly: the baseline got them
+ * transitively, SiFli lwIP-2.1.2 does not; lwipopts.h enables NETIF_API/ARP/DHCP=1 */
 #include "lwip/netif.h"      /* struct netif, netif_linkoutput_fn */
 #include "lwip/netifapi.h"   /* netifapi_netif_add, netifapi_dhcp_start/stop/release */
 #include "lwip/etharp.h"     /* etharp_output, ETHARP_HWADDR_LEN */
@@ -31,6 +31,7 @@
     #include "wlan_dev.h"  /* rt_wlan_dev_report_data, struct rt_wlan_device */
     extern struct rt_wlan_device *aic8800_wlan_get_device(void);
     extern struct rt_wlan_device *aic8800_wlan_get_ap_device(void);
+    extern int aic8800_wlan_is_ap_active(void);
 #endif
 
 /* host layer byte-order / inet utilities (aic_sock.c) */
@@ -50,17 +51,26 @@ extern int aic_inet_aton(const char *cp, void *addr);
     #define NET_TXBUF_CNT           (28)
 #endif
 #define NET_TXBUF_TH            (NET_TXBUF_CNT/2-2)
+/* fhost TX desc low-watermark flow-control thresholds (overridable with -D in platform_config):
+ * free <= LOW enters throttling, >= HIGH leaves it (hysteresis against flapping).
+ * steady-state free lower bound ~= TXBUF_CNT(96) - NET_TXBUF_CNT(64) - few control frames ~= 28,
+ * LOW must stay below that value to keep margin for normal jitter */
+#ifndef NET_TX_DESC_LOW_TH
+    #define NET_TX_DESC_LOW_TH      16
+#endif
+#ifndef NET_TX_DESC_HIGH_TH
+    #define NET_TX_DESC_HIGH_TH     24
+#endif
 #define NET_RX_LWIP_CNT         (40)
 
 /**
- * @brief DHCP packet tracing
+ * @brief DHCP packet tracking
  *
- * Parses a contiguous Ethernet frame layer by layer per protocol
- * (ETH+IPv4+UDP+DHCP), validates the magic cookie, then scans option 53 for
- * the msg type and prints xid/yiaddr/chaddr.
- * Replaces the old hard-coded offset implementation (breaks on frame length change).
+ * Parses consecutive Ethernet frames layer by layer (ETH+IPv4+UDP+DHCP), validates the
+ * magic cookie, scans option 53 for the message type and prints xid/yiaddr/chaddr.
+ * Replaces the old hard-coded offset implementation (which broke on frame length changes).
  *
- * @param data frame start (contiguous; caller linearizes/skips chained pbufs)
+ * @param data start of the Ethernet frame (contiguous; chained pbufs are linearized/skipped by the caller)
  * @param len  frame length
  * @param tag  log tag (e.g. "send"/"recv")
  */
@@ -97,7 +107,7 @@ static void aicwf_dhcp_trace(uint8_t *f, uint32_t len, const char *tag)
           ((uint32_t)f[dhcp + 6] << 8) | f[dhcp + 7];
     yiaddr = ((uint32_t)f[dhcp + 16] << 24) | ((uint32_t)f[dhcp + 17] << 16) |
              ((uint32_t)f[dhcp + 18] << 8) | f[dhcp + 19];
-    /* option 53 (msg type): scan after the cookie, skip Pad/other options */
+    /* option 53 (msg type): scan after the cookie, skipping Pad/other options */
     opt = dhcp + 240;
     while (opt + 1 < len)
     {
@@ -133,27 +143,28 @@ struct aic_netif_dev netif_dev = {0};
 /*
  * Platform-internal netif pool.
  *
- * net_if_t (void*) stores struct netif* directly (a slot in s_netif_pool).
- * No extra handle→slot mapping array is needed.
+ * net_if_t (void*) directly stores struct netif* (pointing to a slot in s_netif_pool).
+ * No extra handle->slot mapping array is needed.
  * Index 0 = STA vif (default).
  *
- * Allocation and type conversion rules:
- *  - netif_alloc_for_handle(&h): if *p_h is not already inside the pool, allocates
- *    a free slot, stores the slot address in *p_h and returns that slot.
+ * Parameter allocation and type-conversion rules:
+ *  - netif_alloc_for_handle(&h): checks whether *p_h already lies inside the pool; if not,
+ *    allocates a free pool slot, stores its address in *p_h and returns that slot.
  *  - netif_from_handle(h): checks whether h falls inside s_netif_pool and, if so,
- *    returns it cast directly to (struct netif*).
+ *    returns it directly as (struct netif*)h.
  *  - netif_handle_in_pool(h): checks whether h falls inside the pool.
  */
 #define PLAT_NETIF_POOL_SIZE  4
 static struct netif s_netif_pool[PLAT_NETIF_POOL_SIZE];
+static bool s_netif_pool_used[PLAT_NETIF_POOL_SIZE];
 
 /**
- * @brief Check whether the handle points to a slot in s_netif_pool
+ * @brief Check whether a handle points to a slot in s_netif_pool
  *
- * Compares the pointer address range, no mapping table walk needed.
+ * Decided by pointer address range, no mapping table traversal needed.
  *
- * @param h netif handle (actually a struct netif*)
- * @return true=inside the pool range, false=not inside
+ * @param h network interface handle (actually a struct netif*)
+ * @return true=inside the pool, false=outside
  */
 static bool netif_handle_in_pool(net_if_t h)
 {
@@ -163,10 +174,10 @@ static bool netif_handle_in_pool(net_if_t h)
 }
 
 /**
- * @brief Type conversion: net_if_t → struct netif*
+ * @brief Type conversion: net_if_t -> struct netif*
  *
- * The handle itself is a pointer to a pool slot; cast it directly once the
- * range check passes. Returns NULL when out of range.
+ * The handle itself is a pointer to a pool slot, so it is cast directly once inside range.
+ * Returns NULL when outside the range.
  */
 static struct netif *netif_from_handle(net_if_t h)
 {
@@ -177,17 +188,16 @@ static struct netif *netif_from_handle(net_if_t h)
 }
 
 /**
- * @brief Allocate a free slot from the pool and write its address to *p_h
+ * @brief Allocate a free slot from the pool and store its address in *p_h
  *
  * Logic:
- *  1. If *p_h is already inside the pool → already allocated, return that slot.
- *  2. If not inside the pool → find a free slot (all zero), clear it and store
- *     its address in *p_h.
+ *  1. If *p_h already lies inside the pool, it was allocated before: return that slot.
+ *  2. Otherwise, find a free slot (all-zero content), clear it and store its address in *p_h.
  *
  * Allocation runs single-threaded during driver init, so no lock is needed.
  *
- * @param p_h  pointer to the handle variable (in/out: set to slot address on success)
- * @return allocated netif slot pointer, NULL when the pool is full
+ * @param p_h  pointer to the handle variable (in/out: set to the slot address on success)
+ * @return allocated netif slot, or NULL when the pool is full
  */
 static struct netif *netif_alloc_for_handle(net_if_t *p_h)
 {
@@ -196,17 +206,18 @@ static struct netif *netif_alloc_for_handle(net_if_t *p_h)
     if (!p_h)
         return NULL;
 
-    /* 1. *p_h already in the pool → return it directly */
+    /* 1. *p_h already in the pool -> return it directly */
     if (netif_handle_in_pool(*p_h))
         return (struct netif *)*p_h;
 
-    /* 2. Allocate a free slot */
+    /* 2. Allocate a free slot. rt_wlan mode does not register pool netifs, output stays NULL,
+     * so occupancy must be tracked separately, otherwise STA/AP would get the same handle. */
     for (i = 0; i < PLAT_NETIF_POOL_SIZE; i++)
     {
-        /* Free slot test: not initialized (num==0 and output==NULL) */
-        if (s_netif_pool[i].output == NULL)
+        if (!s_netif_pool_used[i])
         {
             memset(&s_netif_pool[i], 0, sizeof(struct netif));
+            s_netif_pool_used[i] = true;
             *p_h = (net_if_t)&s_netif_pool[i];
             return &s_netif_pool[i];
         }
@@ -249,11 +260,10 @@ void *aicwf_platform_net_buf_rx_alloc(uint32_t length)
 /**
  * @brief RX zero-copy fallback: allocate a pbuf and copy the Ethernet frame into its payload
  *
- * The host layer does not own the lwip headers, so the platform layer performs
- * alloc + copy. Returns a pbuf pointer (same semantics as
- * aicwf_platform_net_buf_rx_alloc), NULL on failure.
+ * The host layer does not hold lwIP headers, so alloc + copy are done here. Returns a pbuf
+ * pointer (same semantics as aicwf_platform_net_buf_rx_alloc), NULL on failure.
  *
- * @param eth_data Ethernet frame start
+ * @param eth_data start of the Ethernet frame
  * @param len      frame length
  * @return pbuf pointer, NULL on failure
  */
@@ -266,12 +276,34 @@ void *aicwf_platform_net_buf_rx_alloc_copy(const uint8_t *eth_data, uint32_t len
         DBG_NETAL_ERR("%s alloc fail len:%u\n", __func__, len);
         return NULL;
     }
-    memcpy(p_buf->payload, eth_data, len);
+    /* pbuf_take handles chained pbufs and keeps len/tot_len in sync, which is more
+     * defensive than a bare memcpy */
+    pbuf_take(p_buf, eth_data, len);
     return (void *)p_buf;
 }
 
 /**
- * @brief Get the descriptor pointer preceding the buffer
+ * @brief Get the data pointer of an RX net buf pool page
+ *
+ * Used by the copy fallback path: the frame has been copied into the pool page payload and
+ * the host layer needs the data start to read the ethertype for EAPOL demux (no lwIP headers).
+ *
+ * @param ref pbuf pointer (returned by rx_alloc / rx_alloc_copy)
+ * @return data start, NULL on failure
+ */
+uint8_t *aicwf_platform_net_buf_rx_data(void *ref)
+{
+    struct pbuf *p_buf = (struct pbuf *)ref;
+
+    if (p_buf == NULL)
+    {
+        return NULL;
+    }
+    return (uint8_t *)p_buf->payload;
+}
+
+/**
+ * @brief Get the buffer's leading descriptor pointer
  *
  * @param buffer data buffer address
  * @return descriptor pointer (buffer - sizeof(void*))
@@ -284,9 +316,9 @@ void *aicwf_platform_net_buf_rx_desc(uint8_t *buffer)
 /**
  * @brief Free an RX network buffer (pbuf)
  *
- * Note: pbuf_free() may only be called here when the upstream path has
- *       already called pbuf_ref() to bump the reference count. If upstream
- *       did not call pbuf_ref(), the pbuf is owned by LwIP.
+ * Note: pbuf_free() may be called here only after the upstream path has
+ *       incremented the reference count with pbuf_ref(). If upstream did not
+ *       call pbuf_ref(), the pbuf is owned by LwIP
  *
  * @param ref pbuf pointer
  */
@@ -294,14 +326,14 @@ void *aicwf_platform_net_buf_rx_desc(uint8_t *buffer)
 void aicwf_platform_net_buf_tx_free(void *ref)
 {
 #if NET_IF_UAP_NCPYBUF
-    /* nocopy: pbuf_ref() was called on TX, release the driver-side reference.
-     * Only called for frames already queued (pmsg); drop/fallback copy paths must not call it */
+    /* nocopy: pbuf_ref() was taken at TX time, release the driver-side reference here.
+     * Only for frames already queued (pmsg); never call it on the drop/copy fallback path */
     if (ref)
     {
         pbuf_free((struct pbuf *)ref);
     }
 #else
-    /* no matching pbuf_ref(), must not free to avoid a double free */
+    /* no matching pbuf_ref(), must not free, avoid double free */
     // pbuf_free((struct pbuf *)ref);
     (void)ref;
 #endif
@@ -309,19 +341,17 @@ void aicwf_platform_net_buf_tx_free(void *ref)
 
 #if NET_IF_UAP_NCPYBUF
 /**
- * @brief nocopy TX aggregation-stage copy hook (called by host lib sdio_co.c)
+ * @brief nocopy TX aggregation copy hook (called by the host library sdio_co.c)
  *
- * Single-segment pbuf: plain memcpy; chained pbuf: scatter copy per segment.
- * src points to the start of the contiguous logical view of
- * [hostdesc(28B) + payload without the Ethernet header],
- * where [src+14, src+28) overlaps the first 14B (Ethernet header) of the first
- * pbuf segment; fhost_tx has already written the hostdesc there before the
- * call, so copying len+14 for the first segment is enough.
+ * Single-segment pbuf: plain memcpy; chained pbuf: per-segment scatter copy.
+ * src points to a logically contiguous view of [hostdesc(28B) + payload without Ethernet
+ * header]; [src+14, src+28) overlaps the first 14B (Ethernet header) of the first segment,
+ * where fhost_tx has already written the hostdesc, so the first segment copies len+14.
  *
  * @param pmsg pbuf chain head pointer
- * @param src  logical contiguous view start (= first segment payload - 14)
+ * @param src  logically contiguous view start (= first segment payload - 14)
  * @param len  total length (= tot_len + 14)
- * @param dst  aggregation buf write position
+ * @param dst  aggregation buffer write position
  */
 void aicwf_platform_nocopy_aggr_copy(void *pmsg, const uint8_t *src,
                                      uint32_t len, uint8_t *dst)
@@ -330,12 +360,12 @@ void aicwf_platform_nocopy_aggr_copy(void *pmsg, const uint8_t *src,
 
     if (p->next == NULL)
     {
-        /* single segment: memory is already contiguous */
+        /* single segment: memory already contiguous */
         memcpy(dst, src, len);
         return;
     }
 
-    /* chained: first segment [src, src + p->len + 14) covers hostdesc + all first-segment data */
+    /* chained: first segment [src, src + p->len + 14) covers hostdesc + all its data */
     uint32_t first_len = p->len + NET_HEAD_OFFSET;
     memcpy(dst, src, first_len);
     dst += first_len;
@@ -351,27 +381,27 @@ void aicwf_platform_nocopy_aggr_copy(void *pmsg, const uint8_t *src,
 
 #ifdef CONFIG_RX_NOCOPY
 #if LWIP_SUPPORT_CUSTOM_PBUF
-/* host layer layer_common symbols (implemented in hal_co.c; platform layer does not include hal_co.h) */
+/* host-layer layer_common symbols (implemented in hal_co.c, platform layer does not include hal_co.h) */
 extern void aicwf_hal_buf_ref(void *node);
 extern void aicwf_hal_buf_unref(void *node);
 
-/* [PLATFORM] RX zero-copy: small pool of custom pbuf headers. Not written
- * into the SDIO shared buffer body (control area is read-only), allocated from
- * a dedicated static pool; pbuf_custom has no arg field, so a wrapper carries node. */
-#define AICWF_RX_ZCOPY_HDR_CNT  96   /* >= SDIO_RX_BUF_COUNT_DEFAULT, avoid running dry before the node pool */
+/* [PLATFORM] RX zero-copy: small pool of custom pbuf headers.
+ * Never write into the SDIO shared buffer itself (control area is not writable); use a separate static pool;
+ * pbuf_custom has no arg field, so a wrapper struct carries the node pointer. */
+#define AICWF_RX_ZCOPY_HDR_CNT  96   /* >= SDIO_RX_BUF_COUNT_DEFAULT, so it runs out no earlier than the node pool */
 
 struct aicwf_rx_zcopy_hdr
 {
     struct pbuf_custom pc;
-    void *node;               /* SDIO RX node holding a reference */
-    struct aicwf_rx_zcopy_hdr *next;  /* free list link */
+    void *node;               /* referenced SDIO RX node */
+    struct aicwf_rx_zcopy_hdr *next;  /* free-list link */
 };
 
 static struct aicwf_rx_zcopy_hdr rx_zcopy_hdr_pool[AICWF_RX_ZCOPY_HDR_CNT];
 static struct aicwf_rx_zcopy_hdr *rx_zcopy_free_list;
 static rtos_mutex rx_zcopy_mutex;
 static uint8_t rx_zcopy_inited;
-static uint32_t rx_zcopy_fallback_cnt;  /* fallback-to-copy count when the header pool runs dry */
+static uint32_t rx_zcopy_fallback_cnt;  /* count of copies taken when the header pool is exhausted */
 
 static void aicwf_rx_zcopy_init(void)
 {
@@ -391,8 +421,8 @@ static void aicwf_rx_zcopy_init(void)
     rx_zcopy_inited = 1;
 }
 
-/* Called back when lwip finishes consuming the pbuf (ref==0): reclaim the header
- * and release the node reference; may run in any context, unref is locked. */
+/* Callback when lwIP finishes consuming the pbuf (ref drops to zero): reclaim the header, drop the node ref.
+ * May run in the tcpip thread, a timer or the rx task context; unref is internally locked and safe. */
 static void aicwf_rx_zcopy_pbuf_free(struct pbuf *p)
 {
     struct aicwf_rx_zcopy_hdr *hdr = (struct aicwf_rx_zcopy_hdr *)p;
@@ -408,11 +438,11 @@ static void aicwf_rx_zcopy_pbuf_free(struct pbuf *p)
 }
 
 /**
- * @brief RX zero-copy hook: build a custom pbuf pointing at the Ethernet frame in the SDIO buffer
+ * @brief RX zero-copy hook: build a custom pbuf pointing at the Ethernet frame inside the SDIO buffer
  *
- * @param eth_data frame start (Ethernet header), inside the SDIO RX node buffer
+ * @param eth_data frame start (Ethernet header), inside an SDIO RX node buffer
  * @param len      frame length
- * @param node     SDIO RX node owning the frame (void*, may be NULL under USB config → fallback)
+ * @param node     owning SDIO RX node (void*; may be NULL in USB config -> fall back)
  * @return pbuf pointer; NULL on failure, the caller then falls back to the copy path
  */
 void *aicwf_platform_rx_zero_copy(uint8_t *eth_data, uint32_t len, void *node)
@@ -450,12 +480,12 @@ void *aicwf_platform_rx_zero_copy(uint8_t *eth_data, uint32_t len, void *node)
 
     hdr->node = node;
     hdr->pc.custom_free_function = aicwf_rx_zcopy_pbuf_free;
-    /* PBUF_RAW: no protocol header offset, payload points at the Ethernet header; len must fit u16 */
+    /* PBUF_RAW: no protocol header offset, payload points straight at the Ethernet header; len must fit u16 */
     p = pbuf_alloced_custom(PBUF_RAW, (u16_t)len, PBUF_RAM, &hdr->pc,
                             eth_data, (u16_t)len);
     if (p == NULL)
     {
-        /* bad parameters (only when length>payload_mem_len): return the header and fall back */
+        /* invalid parameters (only when length > payload_mem_len): return the header and fall back */
         aicwf_rtos_mutex_lock(rx_zcopy_mutex, -1);
         hdr->node = NULL;
         hdr->pc.custom_free_function = NULL;
@@ -470,14 +500,12 @@ void *aicwf_platform_rx_zero_copy(uint8_t *eth_data, uint32_t len, void *node)
 }
 
 /**
- * @brief RX zero-copy deinit: free the custom pbuf header pool + mutex + state reset
+ * @brief RX zero-copy deinit: release the custom pbuf header pool + mutex + reset state
  *
- * Must be called before the SDIO/USB node pool is freed (aicwf_sdio_buf_deinit);
- * in the normal sequence all custom pbufs have been consumed by lwip at this
- * point (custom_free_fn returns the headers), so the header pool should be fully
- * back on free_list. If any header is still in use, some pbuf was not consumed;
- * freeing the node pool then would make custom_free_fn later unref a dangling
- * node → use-after-free.
+ * Must be called before the SDIO/USB node pool is freed (aicwf_sdio_buf_deinit); in the
+ * normal sequence every custom pbuf has been consumed by lwIP (custom_free_fn returns
+ * its header) and the pool is fully back on free_list; if not, freeing the node pool
+ * leaves a later custom_free_fn unref'ing a dangling node -> use-after-free.
  */
 void aicwf_rx_zcopy_deinit(void)
 {
@@ -489,7 +517,7 @@ void aicwf_rx_zcopy_deinit(void)
         return;
     }
 
-    /* Verify the header pool is fully idle: free_list should hold all AICWF_RX_ZCOPY_HDR_CNT headers */
+    /* Verify the header pool is completely free: free_list must hold all AICWF_RX_ZCOPY_HDR_CNT headers */
     h = rx_zcopy_free_list;
     while (h)
     {
@@ -507,10 +535,9 @@ void aicwf_rx_zcopy_deinit(void)
     rx_zcopy_inited = 0;
     rx_zcopy_fallback_cnt = 0;
 }
-#else /* !LWIP_SUPPORT_CUSTOM_PBUF: platform lwip lacks custom pbuf, always fall back to copy */
-/* [PLATFORM] RX zero-copy hook fallback: platform lwip does not enable
- * LWIP_SUPPORT_CUSTOM_PBUF, so no custom pbuf can be built; always return NULL
- * to make the host take the alloc+memcpy copy path. */
+#else /* !LWIP_SUPPORT_CUSTOM_PBUF: platform lwIP has no custom pbuf support, always fall back to copy */
+/* [PLATFORM] RX zero-copy hook fallback: platform lwIP is built without LWIP_SUPPORT_CUSTOM_PBUF,
+ * so no custom pbuf can be created; always return NULL to make the host use the alloc+memcpy path. */
 void *aicwf_platform_rx_zero_copy(uint8_t *eth_data, uint32_t len, void *node)
 {
     (void)eth_data;
@@ -531,14 +558,14 @@ void aicwf_platform_net_buf_rx_free(void *ref)
 }
 
 /**
- * @brief Pass the packet to the LwIP stack input
+ * @brief Hand a packet to the LwIP stack input
  *
  * Injects the pbuf into LwIP through the netif->input callback.
  *
  * @param data  data pointer (not used directly)
  * @param len   data length (not used directly)
  * @param desc  pbuf descriptor
- * @param netif netif handle
+ * @param netif network interface handle
  * @return ERR_OK(0)=success, other=LwIP error code
  */
 static int __aicwf_aicwifi_pkt_send_to_platform(uint8_t *data, uint32_t len, uint8_t *desc, net_if_t netif)
@@ -551,9 +578,9 @@ static int __aicwf_aicwifi_pkt_send_to_platform(uint8_t *data, uint32_t len, uin
     //p_buf->len = len;
 
 #if LWIP_TCPIP_CORE_LOCKING
-    /* [PLATFORM] The RX direct-inject path runs in the fhost task context and
-     * races with the tcpip thread; with LWIP_TCPIP_CORE_LOCKING enabled the core
-     * lock must be held to enter the stack (see lwipopts.md) */
+    /* [PLATFORM] The RX direct-to-stack path runs in the fhost task context concurrently with
+     * the tcpip thread; with LWIP_TCPIP_CORE_LOCKING enabled the core lock must be held to
+     * enter the stack (see the throughput optimization note, section 2.6) */
     LOCK_TCPIP_CORE();
 #endif /* LWIP_TCPIP_CORE_LOCKING */
     errcode = nif->input(p_buf, nif);
@@ -562,7 +589,7 @@ static int __aicwf_aicwifi_pkt_send_to_platform(uint8_t *data, uint32_t len, uin
 #endif /* LWIP_TCPIP_CORE_LOCKING */
     if (errcode != ERR_OK)
     {
-        DBG_NETAL_ERR("netif input failed, errcode = %d/n", errcode);
+        DBG_NETAL_ERR("netif input failed, errcode = %d\n", errcode);
     }
     return errcode;
 }
@@ -570,7 +597,7 @@ static int __aicwf_aicwifi_pkt_send_to_platform(uint8_t *data, uint32_t len, uin
 /**
  * @brief Send data to the WiFi UAP in zero-copy mode
  *
- * Forwards directly to aicwf_tx_eth_data_process.
+ * Forwarded directly to aicwf_tx_eth_data_process.
  *
  * @param data data pointer
  * @param len  data length
@@ -587,16 +614,15 @@ static unsigned long aicwf_netif_send_to_wifi_uap_nocpy(uint8_t *data, uint32_t 
  *
  * Called by the LwIP ARP layer to send a packet to the WiFi driver.
  *
- * @param net_if netif handle
+ * @param net_if network interface handle
  * @param p_buf  pbuf to send
  * @return processing result
  */
 static err_t __aicwf_net_if_output(net_if_t net_if, struct pbuf *p_buf)
 {
-    /* Chained pbuf (e.g. [head pbuf]→[REF payload]) must pass tot_len:
-     * the first segment len is only the header length; using it would make the
-     * chip send a short MSDU (truncated frame) */
-    /* net_if pass-through: in concurrent mode SoftAP/P2P (vif2) downlink uses its own interface */
+    /* Chained pbufs (e.g. [header pbuf]->[REF payload]) must pass tot_len: the first
+     * segment's len covers only the header, which would make the chip send a short MSDU (truncated) */
+    /* net_if passthrough: in concurrent mode SoftAP/P2P (vif2) downlink uses its own interface */
     return aicwf_tx_eth_data_process_if(net_if, p_buf->payload, p_buf->tot_len, p_buf);
 }
 
@@ -605,12 +631,12 @@ static err_t __aicwf_net_if_output(net_if_t net_if, struct pbuf *p_buf)
 // Driver netif base API define
 //-------------------------------------------------------------------
 /**
- * @brief Get the netif name
+ * @brief Get the network interface name
  *
- * Type conversion: net_if_t → struct netif* (via netif_from_handle).
- * Format is "wl" + numeric index.
+ * Type conversion: net_if_t -> struct netif* (via netif_from_handle).
+ * The format is "wl" followed by the numeric index.
  *
- * @param net_if netif handle
+ * @param net_if network interface handle
  * @param buf    output buffer
  * @param len    buffer size
  * @return name length (always 3)
@@ -634,22 +660,15 @@ int aicwf_net_if_get_name(net_if_t net_if, char *buf, int len)
 }
 
 /**
- * @brief Check whether the netif is up
+ * @brief Check whether the network interface is up
  *
- * Type conversion: net_if_t → struct netif* (via netif_from_handle).
+ * Type conversion: net_if_t -> struct netif* (via netif_from_handle).
  *
- * @param net_if netif handle
+ * @param net_if network interface handle
  * @return true=up, false=down or invalid parameter
  */
 uint8_t aicwf_net_if_is_up(net_if_t net_if)
 {
-#ifdef AIC8800_USE_RT_WLAN
-    /* Route 2: the netif belongs to the rt_wlan framework; the pool slot was never
-     * registered with lwIP (flags stay 0), so its up state is meaningless. The
-     * framework already did netif_set_up after eth_device_init (wlan_lwip.c) */
-    (void)net_if;
-    return true;
-#else
     struct netif *nif;
     if (!netif_handle_in_pool(net_if))
     {
@@ -658,24 +677,17 @@ uint8_t aicwf_net_if_is_up(net_if_t net_if)
     }
     nif = netif_from_handle(net_if);
     return netif_is_up(nif);
-#endif
 }
 
 /**
- * @brief Bring the netif up
+ * @brief Bring the network interface up
  *
- * Type conversion: net_if_t → struct netif* (via netif_from_handle).
+ * Type conversion: net_if_t -> struct netif* (via netif_from_handle).
  *
- * @param net_if netif handle
+ * @param net_if network interface handle
  */
 void aicwf_net_if_up(net_if_t net_if)
 {
-#ifdef AIC8800_USE_RT_WLAN
-    /* Route 2: the netif is created and brought up by the rt_wlan framework; an
-     * unregistered pool slot must not be touched */
-    (void)net_if;
-    DBG_NETAL_INF("%s: skipped (rt_wlan owns netif)\r\n", __func__);
-#else
     struct netif *nif;
     if (!netif_handle_in_pool(net_if))
     {
@@ -684,30 +696,21 @@ void aicwf_net_if_up(net_if_t net_if)
     }
     nif = netif_from_handle(net_if);
     netif_set_up(nif);
-#endif
 }
 
 /**
- * @brief Bring the netif down
+ * @brief Bring the network interface down
  *
- * Type conversion: net_if_t → struct netif* (via netif_from_handle).
+ * Type conversion: net_if_t -> struct netif* (via netif_from_handle).
  *
- * @param net_if netif handle
+ * @param net_if network interface handle
  */
 void aicwf_net_if_down(net_if_t net_if)
 {
-#ifdef AIC8800_USE_RT_WLAN
-    /* Route 2: the netif is managed by the rt_wlan framework; the pool slot was
-     * never registered with lwIP, so no set_down here */
-    (void)net_if;
-    DBG_NETAL_INF("%s: skipped (rt_wlan owns netif)\r\n", __func__);
-    return;
-#else
     struct netif *nif;
     int i;
-    /* [BUGFIX] (common: netif lifecycle) NULL now means "bring down all active
-     * netifs in the pool"; the old implementation skipped NULL as not-in-pool,
-     * i.e. did nothing */
+    /* [BUGFIX] (common: netif lifecycle) NULL now means "take down every active netif in the pool";
+     * the old implementation treated NULL as not-in-pool and skipped it, i.e. did nothing */
     if (net_if == NULL)
     {
         for (i = 0; i < PLAT_NETIF_POOL_SIZE; i++)
@@ -725,57 +728,37 @@ void aicwf_net_if_down(net_if_t net_if)
     }
     nif = netif_from_handle(net_if);
     netif_set_down(nif);
-#endif
 }
 
 /**
- * @brief Set the default netif
+ * @brief Set the default network interface
  *
- * Type conversion: net_if_t → struct netif* (via netif_from_handle).
+ * Type conversion: net_if_t -> struct netif* (via netif_from_handle).
  *
- * @param net_if netif handle
+ * @param net_if network interface handle
  */
 void aicwf_net_if_set_default(net_if_t net_if)
 {
-#ifdef AIC8800_USE_RT_WLAN
-    /* Route 2: the pool slot was never registered with lwIP and cannot serve as
-     * the default interface; the default route is set by the framework in
-     * netif_add (for the first interface) */
-    (void)net_if;
-    DBG_NETAL_INF("%s: skipped (rt_wlan owns netif)\r\n", __func__);
-#else
     if (!netif_handle_in_pool(net_if))
     {
         DBG_NETAL_ERR("%s: handle %p not in pool\r\n", __func__, net_if);
         return;
     }
     netif_set_default(netif_from_handle(net_if));
-#endif
 }
 
 /**
- * @brief Set the netif IP address, netmask and gateway
+ * @brief Set the network interface IP address, subnet mask and gateway
  *
- * Type conversion: net_if_t → struct netif* (via netif_from_handle).
+ * Type conversion: net_if_t -> struct netif* (via netif_from_handle).
  *
- * @param net_if netif handle
+ * @param net_if network interface handle
  * @param ip     IPv4 address
- * @param mask   netmask
+ * @param mask   subnet mask
  * @param gw     gateway address
  */
 void aicwf_net_if_set_ip(net_if_t net_if, uint32_t ip, uint32_t mask, uint32_t gw)
 {
-#ifdef AIC8800_USE_RT_WLAN
-    /* Route 2: the netif belongs to the rt_wlan framework; the pool slot was
-     * never registered with lwIP. The STA address is obtained by the framework
-     * DHCP client; the SoftAP address is written by the framework dhcpd_start()
-     * (DHCPD_SERVER_IP), so the pool slot must not be touched here. */
-    (void)net_if;
-    (void)ip;
-    (void)mask;
-    (void)gw;
-    DBG_NETAL_INF("%s: skipped (rt_wlan owns netif)\r\n", __func__);
-#else
     struct netif *nif;
 
     if (!netif_handle_in_pool(net_if))
@@ -795,17 +778,16 @@ void aicwf_net_if_set_ip(net_if_t net_if, uint32_t ip, uint32_t mask, uint32_t g
     netif_mask.addr = mask;
     netif_gw.addr = gw;
     netif_set_addr(nif, &netif_ip, &netif_mask, &netif_gw);
-#endif /* AIC8800_USE_RT_WLAN */
 }
 
 /**
- * @brief Get the current netif IP address, netmask and gateway
+ * @brief Get the current IP address, subnet mask and gateway of the network interface
  *
- * Type conversion: net_if_t → struct netif* (via netif_from_handle).
+ * Type conversion: net_if_t -> struct netif* (via netif_from_handle).
  *
- * @param net_if_h netif handle (NULL=default interface)
+ * @param net_if_h network interface handle (NULL=default interface)
  * @param ip       output IPv4 address (may be NULL)
- * @param mask     output netmask (may be NULL)
+ * @param mask     output subnet mask (may be NULL)
  * @param gw       output gateway address (may be NULL)
  * @return 0=success, -1=failure
  */
@@ -813,9 +795,8 @@ int aicwf_net_if_get_ip(net_if_t net_if_h, uint32_t *ip, uint32_t *mask, uint32_
 {
     struct netif *net_if;
 
-    /* [BUGFIX] (common: netif lookup) NULL means the default interface: look it up
-     * by the real STA vif (idx 0) instead of assuming pool[0]
-     * (on driver re-init/APSTA with AP started first, pool[0] is not the STA) */
+    /* [BUGFIX] (common: netif lookup) NULL means the default interface: look up the real STA vif (idx 0)
+     * instead of assuming pool[0] (pool[0] is not STA after re-init or when AP starts first in APSTA) */
     if (net_if_h == NULL)
     {
         net_if_h = net_if_find_from_wifi_idx(0);
@@ -849,14 +830,14 @@ int aicwf_net_if_get_ip(net_if_t net_if_h, uint32_t *ip, uint32_t *mask, uint32_
 static err_t aicwf_net_if_init(struct netif *net_if);
 
 /**
- * @brief Add a netif to LwIP
+ * @brief Add a network interface to LwIP
  *
- * Allocates a slot from the pool via netif_alloc_for_handle, writes the slot
- * address to *net_if_h, then registers it with LwIP.
+ * Allocates a slot from the pool with netif_alloc_for_handle, stores the slot address in
+ * *net_if_h, then registers it with LwIP.
  *
- * @param net_if_h pointer to the netif handle (in/out: set to the pool slot address on success)
+ * @param net_if_h pointer to the network interface handle (in/out: set to the pool slot address on success)
  * @param ipaddr   IPv4 address
- * @param netmask  netmask
+ * @param netmask  subnet mask
  * @param gw       gateway address
  * @param vif      virtual interface pointer (fhost_vif)
  * @return 0=success, -1=failure
@@ -881,9 +862,8 @@ int aicwf_net_if_add(net_if_t *net_if_h, const uint32_t *ipaddr, const uint32_t 
         return -1;
     }
 
-    /* 2. Check whether it is already registered with LwIP (output is set in the
-     * init callback, consistent with the pool free check; num cannot be used —
-     * num is fully assigned by lwIP and is no longer a registration flag) */
+    /* 2. Non-rt_wlan path: check whether already registered with LwIP; rt_wlan pool entries are
+     * only host-internal handles, never registered with lwIP, so output stays NULL. */
     if (net_if->output != NULL)
     {
         DBG_NETAL_INF("%s already added to LwIP\r\n", __func__);
@@ -900,9 +880,13 @@ int aicwf_net_if_add(net_if_t *net_if_h, const uint32_t *ipaddr, const uint32_t 
                                 aicwf_net_if_init,
                                 tcpip_input);
 #else
-    /* M2: in AIC8800_USE_RT_WLAN mode the netif is created by the rt_wlan
-     * framework (wlan_lwip.c), so the driver skips creating its own netif; the
-     * pool slot is still allocated (to satisfy host lib internal assumptions) */
+    /* AIC8800_USE_RT_WLAN: the netif is created by the rt_wlan framework (wlan_lwip.c) and
+     * registered with netdev, so the driver skips its own; the pool slot is still allocated
+     * (host lib assumes it). Host L2/WPA looks the handle up by wlN name, so VIF names must be unique. */
+    net_if->name[0] = 'w';
+    net_if->name[1] = 'l';
+    net_if->num = (uint8_t)(net_if - s_netif_pool);
+    net_if->state = vif;
     status = ERR_OK;
 #endif
 
@@ -925,7 +909,7 @@ static err_t aicwf_net_if_init(struct netif *net_if)
     void *fvif;
     const uint8_t *vmac;
 
-    /* netif_add() already stored the passed-in fhost_vif in state; fall back to vif[0] only when empty */
+    /* netif_add() already set state to the passed fhost_vif; fall back to vif[0] only if empty */
     fvif = net_if->state;
     if (!fvif)
         fvif = aic_get_fhost_default_vif();
@@ -939,9 +923,8 @@ static err_t aicwf_net_if_init(struct netif *net_if)
     net_if->name[ 0 ] = 'w';
     net_if->name[ 1 ] = 'l';
 
-    /* lwIP version visible at boot (logged once for both VIFs): the nocopy TX
-     * type-check branch follows the version, >=2.1 uses the type_internal bit
-     * check, <=2.0/1.x uses the type enum check */
+    /* lwIP version is logged once at boot (a single line for dual VIF): the nocopy TX type-check
+     * branch follows the version, >=2.1 checks the type_internal bit, <=2.0/1.x the type enum */
     {
         static bool lwip_ver_logged = false;
         if (!lwip_ver_logged)
@@ -955,17 +938,15 @@ static err_t aicwf_net_if_init(struct netif *net_if)
     net_if->flags = NETIF_FLAG_BROADCAST | NETIF_FLAG_ETHARP | NETIF_FLAG_LINK_UP | NETIF_FLAG_IGMP;
     net_if->hwaddr_len = ETHARP_HWADDR_LEN;
     net_if->mtu = 1500;
-    /* [AIC8800-PORT][SiFli] __aicwf_net_if_output takes net_if_t(void*) as its
-     * first argument while lwIP linkoutput takes struct netif*; both are the same
-     * value at runtime (the handle is passed through netif_from_handle), but GCC14
-     * promotes the incompatible pointer assignment to an error, hence the cast */
+    /* [AIC8800-PORT][SiFli] __aicwf_net_if_output takes net_if_t (void*), while lwIP linkoutput
+     * takes struct netif*; the value is the same at runtime (the handle is passed through
+     * netif_from_handle), but GCC14 promotes incompatible pointer assignments to errors, hence cast */
     net_if->linkoutput = (netif_linkoutput_fn)__aicwf_net_if_output;
 
-    /* [BUGFIX] (common: single MAC source) The single MAC source is
-     * fhost_vif->mac_addr (written by set_mac on the startup path: STA=base,
-     * AP/P2P=base+vif_idx); here it is only mirrored into netif->hwaddr and not
-     * recomputed. Fallback: if set_mac was not called first, fall back to base
-     * to keep hwaddr non-zero */
+    /* [BUGFIX] (common: single MAC source) The single MAC source is fhost_vif->mac_addr
+     * (written by set_mac on the startup path: STA=base, AP/P2P=base+vif_idx); this only mirrors
+     * it into netif->hwaddr without recomputing; if set_mac was not called first, fall back to
+     * base so that hwaddr stays non-zero */
     vmac = aic_fhost_vif_get_mac(fvif);
     if ((vmac[0] | vmac[1] | vmac[2] | vmac[3] | vmac[4] | vmac[5]) == 0)
     {
@@ -978,12 +959,10 @@ static err_t aicwf_net_if_init(struct netif *net_if)
     /* don't set NETIF_FLAG_ETHARP if this device is not an ethernet one */
     net_if->flags = NETIF_FLAG_BROADCAST | NETIF_FLAG_ETHARP | NETIF_FLAG_LINK_UP | NETIF_FLAG_IGMP;
     //net_if->flags = NETIF_FLAG_IGMP | NETIF_FLAG_ETHERNET | NETIF_FLAG_ETHARP;
-    /* [BUGFIX] (common: unique interface name) Do not overwrite net_if->num:
-     * lwIP netif_add assigns a globally unique num (name wl<num>), and unique
-     * interface names are the premise for fhost_vif_idx_from_name() to look up a
-     * vif by name; overwriting it with vif_idx once made two netifs share the
-     * name "wl2" in STA/AP concurrency, binding the AP's WPA iface to the STA
-     * vif0 (concurrent add_iface failed) */
+    /* [BUGFIX] (common: unique interface name) Do not overwrite net_if->num: lwIP netif_add
+     * assigns a globally unique num (name wl<num>), and unique names are what
+     * fhost_vif_idx_from_name() relies on to look up a vif by name; overwriting it with vif_idx
+     * once made two netifs share the name "wl2" under STA/AP concurrency, binding the AP WPA iface to STA vif0 */
 
     return 0;
 }
@@ -991,9 +970,8 @@ static err_t aicwf_net_if_init(struct netif *net_if)
 /**
  * @brief Refresh the netif hardware address mirror (single MAC source)
  *
- * Called to refresh the mirror when the netif already exists after set_mac
- * (the first add is synced by init); ensures the lwip ARP sender MAC / Ethernet
- * frame source MAC match the firmware vif TX/RX MAC.
+ * Called after set_mac when the netif exists, to refresh the mirror (the first add is synced by
+ * init); keeps the lwIP ARP sender MAC / Ethernet source MAC in sync with the vif TX/RX MAC.
  */
 void aicwf_net_if_update_mac(net_if_t net_if)
 {
@@ -1004,15 +982,13 @@ void aicwf_net_if_update_mac(net_if_t net_if)
 }
 
 /**
- * @brief Reclaim all pool netifs (called on driver deinit)
+ * @brief Release all pool netifs (called on driver deinit)
  *
- * [BUGFIX] (common: netif lifecycle) Fixes the slot leak caused by netifs only
- * ever being added: the old implementation had no netif_remove after driver
- * re-init (fhost_init clears net_if_handle to NULL), so old netifs permanently
- * occupied netif_list while pool slots with output!=NULL could not be reused,
- * names drifted (wl0→wl1→...) and the pool was exhausted after 4 re-inits.
- * Called from fhost_deinit: takes each slot down / out of lwIP and clears it
- * back to the pool (output=NULL).
+ * [BUGFIX] (common: netif lifecycle) Fixes the slot leak caused by netifs only ever being added:
+ * the old implementation never called netif_remove after a driver re-init (fhost_init clears
+ * net_if_handle to NULL), so stale netifs stayed on netif_list and their pool slots (output!=NULL)
+ * were not reusable, names drifted (wl0->wl1->...) and the pool ran dry after 4 re-inits.
+ * Called from fhost_deinit: take each slot down / remove it from lwIP, zero it back into the pool.
  */
 void aicwf_net_if_release_all(void)
 {
@@ -1021,14 +997,19 @@ void aicwf_net_if_release_all(void)
     for (i = 0; i < PLAT_NETIF_POOL_SIZE; i++)
     {
         struct netif *nif = &s_netif_pool[i];
-        if (nif->output == NULL)
+        if (!s_netif_pool_used[i])
             continue;
-        DBG_NETAL_INF("%s: remove netif %c%c%d\n", __func__,
-                      nif->name[0], nif->name[1], nif->num);
-        netif_set_down(nif);
-        netif_remove(nif);
-        /* Return the slot to the pool: netif_remove does not clear output, zero it out to make it allocatable */
+        /* rt_wlan mode pool handles are not registered with lwIP: reclaim the slot only, no netif_remove. */
+        if (nif->output != NULL)
+        {
+            DBG_NETAL_INF("%s: remove netif %c%c%d\n", __func__,
+                          nif->name[0], nif->name[1], nif->num);
+            netif_set_down(nif);
+            netif_remove(nif);
+        }
+        /* Slot back to pool: netif_remove does not clear output, zero the struct to make it allocatable again */
         memset(nif, 0, sizeof(struct netif));
+        s_netif_pool_used[i] = false;
     }
 }
 
@@ -1036,7 +1017,7 @@ void aicwf_net_if_release_all(void)
  * @brief Initialize the network subsystem
  *
  * Creates the L2 semaphore/mutex, the TX buffer pool and the RX semaphore.
- * Can be called multiple times; returns immediately when already initialized.
+ * Safe to call multiple times; returns immediately when already initialized.
  *
  * @return 0=success
  */
@@ -1068,7 +1049,7 @@ int aicwf_net_init(void)
 #endif /* CONFIG_RX_WAIT_LWIP */
 
     // Initial free tx buf
-    co_list_init(&netifdev->net_tx_buf_free_list);
+    aic_co_list_init(&netifdev->net_tx_buf_free_list);
     if (aicwf_rtos_semaphore_create(&netifdev->net_tx_buf_sema, "net_tx_buf_sema", NET_TXBUF_CNT, 0))
     {
         AIC_ASSERT_ERR(0);
@@ -1081,7 +1062,7 @@ int aicwf_net_init(void)
         if (net_tx_buffer)
         {
             //AIC_LOG_PRINTF("%s net_buf %d %x\n", __func__, i, (net_tx_buffer));
-            co_list_push_back(&netifdev->net_tx_buf_free_list, (struct co_list_hdr *)(net_tx_buffer));
+            aic_co_list_push_back(&netifdev->net_tx_buf_free_list, (struct aic_co_list_hdr *)(net_tx_buffer));
             netifdev->net_tx_buf_cnt++;
             aicwf_rtos_semaphore_signal(netifdev->net_tx_buf_sema, 0);
         }
@@ -1101,25 +1082,28 @@ int aicwf_net_init(void)
 /**
  * @brief Deinitialize the network subsystem
  *
- * Frees the TX buffer pool, deletes all semaphores and mutexes and brings the
- * netif down.
+ * Frees the TX buffer pool, deletes all semaphores and mutexes, and takes the netifs down.
  */
 void aicwf_net_deinit(void)
 {
-    //uint8_t i;
-    //struct net_tx_buf_tag *tx_buf;
+    /* [BUGFIX] (common backport from D126FCR luban-lite) The release loop used to be
+     * compiled out entirely by #ifndef CONFIG_DRIVER_ORM (aic_cfg.h defines ORM),
+     * while the init side allocates the net_tx_buf pool without that guard -> every
+     * P2P/STA/AP start/stop cycle leaked the whole pool of 64 blocks (~7.4KB) until
+     * the heap was exhausted. Restore the release loop and its locals so this stays
+     * symmetric with the other unguarded deinit cleanup. */
+    uint8_t i;
+    struct net_tx_buf_tag *tx_buf;
     struct aic_netif_dev *netifdev = &netif_dev;
 
-#ifndef CONFIG_DRIVER_ORM
     for (i = 0; i < NET_TXBUF_CNT; i++)
     {
         aicwf_rtos_mutex_lock(netifdev->net_tx_buf_mutex, -1);
-        tx_buf = (struct net_tx_buf_tag *)co_list_pop_front(&netifdev->net_tx_buf_free_list);
+        tx_buf = (struct net_tx_buf_tag *)aic_co_list_pop_front(&netifdev->net_tx_buf_free_list);
         netifdev->net_tx_buf_cnt--;
         aicwf_rtos_mutex_unlock(netifdev->net_tx_buf_mutex);
         aicwf_rtos_free(tx_buf);
     }
-#endif
 
     aicwf_rtos_semaphore_delete(netifdev->net_tx_buf_sema);
     aicwf_rtos_mutex_delete(netifdev->net_tx_buf_mutex);
@@ -1143,10 +1127,9 @@ void aicwf_net_deinit(void)
 }
 
 /**
- * @brief Network subsystem pre-deinit
+ * @brief Pre-deinitialization of the network subsystem
  *
- * Waits for outstanding TX to finish and brings the netif down, preparing for
- * the real deinit.
+ * Waits for outstanding TX to drain, then takes the netifs down to prepare the real deinit.
  */
 void aicwf_net_predeinit(void)
 {
@@ -1165,7 +1148,7 @@ void aicwf_net_predeinit(void)
 /**
  * @brief Allocate a TX network buffer
  *
- * Allocates memory and copies the payload data, supporting SDIO ADMA alignment.
+ * Allocates memory and copies the payload, supporting SDIO ADMA alignment.
  *
  * @param payload data pointer
  * @param length  data length
@@ -1179,20 +1162,20 @@ net_buf_tx_t *aicwf_net_buf_tx_alloc(const uint8_t *payload, uint32_t length)
     ext_len = 8 + 64;
     offset = 4 + 32;
 #endif
-    void *obuf = aicwf_rtos_malloc(CO_ALIGN4_HI(sizeof(net_buf_tx_t)) + CO_ALIGN4_HI(length + reserved_len) + ext_len);
+    void *obuf = aicwf_rtos_malloc(AIC_CO_ALIGN4_HI(sizeof(net_buf_tx_t)) + AIC_CO_ALIGN4_HI(length + reserved_len) + ext_len);
     if (!obuf)
     {
         DBG_NETAL_ERR("%s tx buffer null\n", __func__);
         return NULL;
     }
 #ifdef  CONFIG_SDIO_ADMA
-    void *nbuf = (void *)CO_ALIGN4_HI((uint32_t)obuf);
+    void *nbuf = (void *)AIC_CO_ALIGN4_HI((uint32_t)obuf);
 #else
     void *nbuf = obuf;
 #endif
     net_buf_tx_t *buf = (net_buf_tx_t *)nbuf;
     memset(buf, 0, (sizeof(net_buf_tx_t)));
-    uint8_t *payload_buf = (uint8_t *)buf + CO_ALIGN4_HI(sizeof(net_buf_tx_t)) + offset;
+    uint8_t *payload_buf = (uint8_t *)buf + AIC_CO_ALIGN4_HI(sizeof(net_buf_tx_t)) + offset;
     memcpy((payload_buf + reserved_len), payload, length);
     buf->data_ptr = (payload_buf + reserved_len);
     buf->data_len = length;
@@ -1208,8 +1191,7 @@ net_buf_tx_t *aicwf_net_buf_tx_alloc(const uint8_t *payload, uint32_t length)
 /**
  * @brief Free a TX network buffer
  *
- * Frees according to the packet type: TCPIP packets are freed directly, ETHER
- * packets are returned to the free list.
+ * Release depends on pkt type: TCPIP packets are freed directly, ETHER packets go back to the free list.
  *
  * @param buf TX buffer pointer
  */
@@ -1236,13 +1218,13 @@ void aicwf_net_buf_tx_free(net_buf_tx_t *buf)
     else if (TCPIP_PKTTYPE_ETHER == buf->pkt_type)
     {
         //buf->data_ptr -= (SDIO_HOSTDESC_SIZE);
-        //buf->data_ptr -= sizeof(struct co_list_hdr);
+        //buf->data_ptr -= sizeof(struct aic_co_list_hdr);
         uint8_t *list_hdr = (uint8_t *)buf;
-        list_hdr -= sizeof(struct co_list_hdr);
+        list_hdr -= sizeof(struct aic_co_list_hdr);
         //AIC_LOG_PRINTF("%s buf %p, net_buf %p\n", __func__, list_hdr, buf->data_ptr);
 #if NET_IF_UAP_NCPYBUF
-        /* [PLATFORM] nocopy TX free: pmsg==buf → free the linearized heap buffer
-         * (rtos_free); pmsg!=buf → pmsg is a referenced pbuf (pbuf_free) */
+        /* [PLATFORM] nocopy TX free: pmsg==buf -> linearized heap buffer fallback (rtos_free);
+         * pmsg!=buf -> pmsg is a referenced pbuf (pbuf_free) */
         {
             struct net_tx_buf_tag *tag = (struct net_tx_buf_tag *)list_hdr;
             if (tag->pmsg != NULL)
@@ -1260,7 +1242,7 @@ void aicwf_net_buf_tx_free(net_buf_tx_t *buf)
         }
 #endif
         aicwf_rtos_mutex_lock(netifdev->net_tx_buf_mutex, -1);
-        co_list_push_back(&netifdev->net_tx_buf_free_list, (struct co_list_hdr *)(list_hdr));
+        aic_co_list_push_back(&netifdev->net_tx_buf_free_list, (struct aic_co_list_hdr *)(list_hdr));
         netifdev->net_tx_buf_cnt++;
         aicwf_rtos_mutex_unlock(netifdev->net_tx_buf_mutex);
         aicwf_rtos_semaphore_signal(netifdev->net_tx_buf_sema, 0);
@@ -1282,7 +1264,7 @@ static uint32_t __aicwf_net_buf_tx_free_list_cnt(void)
     struct aic_netif_dev *netifdev = &netif_dev;
 #if 1
     aicwf_rtos_mutex_lock(netifdev->net_tx_buf_mutex, -1);
-    uint32_t cnt = co_list_cnt(&netifdev->net_tx_buf_free_list);
+    uint32_t cnt = aic_co_list_cnt(&netifdev->net_tx_buf_free_list);
     aicwf_rtos_mutex_unlock(netifdev->net_tx_buf_mutex);
     return cnt;
 #else
@@ -1295,13 +1277,35 @@ static uint32_t __aicwf_net_buf_tx_free_list_cnt(void)
  *
  * Returns true when the free count is <= the threshold.
  *
- * @return true=low, false=enough
+ * @return true=low, false=sufficient
  */
 bool aicwf_net_buf_tx_free_list_is_full(void)
 {
     uint32_t cnt = __aicwf_net_buf_tx_free_list_cnt();
 
     return (cnt <= NET_TXBUF_TH);
+}
+
+/* fhost TX desc low-watermark check (threshold policy stays in the platform layer for tuning):
+ * when the desc reclaim chain misbehaves (cfm stuck / bus completion lost), free stays below LOW
+ * and frames take the controlled drop path instead of being silently swallowed at the fhost
+ * entry (platform buffers dropped and returned immediately defeat semaphore backpressure and
+ * log one NULL line per frame). Hot path, per frame: lock-free count read, benign hysteresis races */
+static bool net_tx_desc_is_low(void)
+{
+    static bool desc_low;
+    uint32_t free_cnt = aicwf_tx_free_desc_cnt();
+
+    if (free_cnt <= NET_TX_DESC_LOW_TH)
+    {
+        desc_low = true;
+    }
+    else if (free_cnt >= NET_TX_DESC_HIGH_TH)
+    {
+        desc_low = false;
+    }
+
+    return desc_low;
 }
 
 /**
@@ -1346,11 +1350,11 @@ void aicwf_net_buf_rx_free(void *msg)
 /**
  * @brief Process received Ethernet data (copy version)
  *
- * Allocates a new pbuf, copies the data and passes it to LwIP.
+ * Allocates a new pbuf, copies the data and hands it to LwIP.
  *
  * @param pdata received data pointer
  * @param len   data length
- * @param netif netif handle
+ * @param netif network interface handle
  * @return 0=success, negative=failure
  */
 static int aicwf_rx_eth_data_process_copy(unsigned char *pdata,
@@ -1360,9 +1364,8 @@ static int aicwf_rx_eth_data_process_copy(unsigned char *pdata,
     void *msg;
     unsigned char *pmem = NULL;
 
-    /* Unified per-vif gating for concurrent/single mode: pass as soon as the vif
-     * bound to this netif is ready, independent of the global mode (in APSTA one
-     * side disconnecting does not affect the other) */
+    /* Unified per-vif gate for concurrent/single mode: pass as soon as the vif bound to this netif
+     * is ready, regardless of the global mode (one side going down does not affect the other in APSTA) */
     if (!aic_net_if_vif_ready(netif))
     {
         DBG_NETAL_INF("rx:vif not ready\n");
@@ -1381,14 +1384,14 @@ static int aicwf_rx_eth_data_process_copy(unsigned char *pdata,
     uint8_t *rdata = (uint8_t *)pdata;
     if (rdata[35] == 0x44 && rdata[37] == 0x43)
     {
-        DBG_NETAL_INF("DHCP:");
+        DBG_NETAL_INF("DHCP:\n");
         aicwf_dump_buffer("dhcp_payload", (uint8_t *)rdata, len);
     }
 #endif
 
 #if NETIF_PKT_PING
 #if !NETIF_PKT_DHCP
-    uint8_t *rdata = (uint8_t *)pdata;  /* reuse when the DHCP block is declared, avoiding a duplicate declaration in the same scope */
+    uint8_t *rdata = (uint8_t *)pdata;  /* reuse it if the DHCP block already declared rdata, avoiding a duplicate declaration */
 #endif
     if (rdata[12] == 0x08 && rdata[13] == 0x00 && rdata[34] == 0x08 && rdata[35] == 0x00)
     {
@@ -1422,7 +1425,7 @@ static int aicwf_rx_eth_data_process_copy(unsigned char *pdata,
         //ret !0 free buf wifi module  else lwip
         if (ret != 0)
         {
-            DBG_NETAL_ERR("lwip_wifi input fail2 ret:%d len:%d\n!!!!", ret, len);
+            DBG_NETAL_ERR("lwip_wifi input fail2 ret:%d len:%d!!!!\n", ret, len);
             aicwf_platform_net_buf_rx_free(msg);
         }
 
@@ -1434,16 +1437,15 @@ exit:
 }
 
 /**
- * @brief Common RX data entry
+ * @brief Common RX data entry point
  *
- * 5-parameter entry. Under CONFIG_RX_NOCOPY: the reorder pass-through path
- * (is_reord) and the zero-copy path (lwip_msg is a custom pbuf whose payload
- * points at pdata) inject directly; otherwise alloc+copy is used.
+ * 5-argument entry. With CONFIG_RX_NOCOPY: the reorder passthrough path (is_reord) and the zero-copy
+ * path (lwip_msg is a custom pbuf with payload pointing at pdata) go straight to the stack; else alloc+copy.
  *
  * @param pdata    data pointer
  * @param len      data length
- * @param netif    netif handle
- * @param lwip_msg pbuf; non-NULL for the zero-copy/reorder pass-through path
+ * @param netif    network interface handle
+ * @param lwip_msg pbuf; non-NULL on the zero-copy/reorder passthrough path
  * @param is_reord reorder frame flag
  * @return processing result
  */
@@ -1456,28 +1458,50 @@ int aicwf_rx_eth_data_process(uint8_t *pdata, uint16_t len, net_if_t netif,
      * rt_wlan devices; pick the target by the vif owning the netif. */
     struct rt_wlan_device *wlan = aic8800_wlan_get_device();
     int ap_vif = aic_wifi_get_ap_vif_idx();
+    struct netif *rx_netif = netif_from_handle(netif);
+    int rx_vif = (rx_netif && rx_netif->state) ? aic_fhost_vif_index(rx_netif->state) : -1;
+    struct rt_wlan_device *rx_dev = (ap_vif >= 0 && rx_vif == ap_vif) ?
+                                    aic8800_wlan_get_ap_device() : wlan;
 
     (void)is_reord;
-    if (ap_vif >= 0 && netif != NULL &&
-            netif == net_if_find_from_wifi_idx((unsigned int)ap_vif))
+#ifdef RT_WLAN_PROT_LWIP_PBUF_FORCE
+    /* FORCE mode (rtconfig: RT_WLAN_PROT_LWIP_PBUF_FORCE) passes the pbuf directly:
+     * the zero-copy hook product (lwip_msg) and the fallback copy pbuf share this
+     * path. If report_data fails the pbuf still belongs to the driver side, so it is
+     * released explicitly to return the custom pbuf node reference. */
     {
-        wlan = aic8800_wlan_get_ap_device();
+        int ret;
+
+        if (lwip_msg == NULL)
+        {
+            lwip_msg = aicwf_platform_net_buf_rx_alloc_copy(pdata, len);
+            if (lwip_msg == NULL)
+            {
+                return -1;
+            }
+        }
+
+        ret = rt_wlan_dev_report_data(rx_dev, lwip_msg, (int)len);
+        if (ret != 0)
+        {
+            aicwf_platform_net_buf_rx_free(lwip_msg);
+        }
+        return ret;
     }
-    rt_wlan_dev_report_data(wlan, pdata, (int)len);
-    /* rt_wlan has already copied the frame and delivered it to the stack, so the
-     * pbuf allocated by the driver for the reorder/zero-copy path is unused and
-     * must be freed here; otherwise every RX frame leaks one PBUF_POOL block and
-     * all RX pbuf_alloc calls fail once the pool is exhausted */
-    if (lwip_msg)
-    {
-        aicwf_platform_net_buf_rx_free(lwip_msg);
-    }
+#else
+    /* Non-FORCE mode: the framework copies the raw frame synchronously, so the
+     * original pbuf is still released by the driver */
+    rt_wlan_dev_report_data(rx_dev, pdata, (int)len);
+    /* The zero-copy path (CONFIG_RX_NOCOPY) custom pbuf (lwip_msg) points straight at pdata/node;
+     * report_data already copied the raw frame to the framework synchronously, so no consumer
+     * references this pbuf any more; free it explicitly to drop the node ref, or the RX node pool drains */
+    if (lwip_msg) aicwf_platform_net_buf_rx_free(lwip_msg);
     return 0;
+#endif
 #else
 #ifdef CONFIG_RX_NOCOPY
-    /* reorder pass-through / zero-copy: lwip_msg is already built (payload points
-     * at pdata); if injection fails, pbuf_free triggers custom_free_fn to return
-     * the header and release the node reference */
+    /* reorder passthrough / zero-copy: lwip_msg is already built (payload points at pdata);
+     * if stack injection fails, pbuf_free triggers custom_free_fn to return the header and drop the node ref */
     if (is_reord || lwip_msg)
     {
         int ret = __aicwf_aicwifi_pkt_send_to_platform(pdata, len, lwip_msg, netif);
@@ -1498,9 +1522,8 @@ int aicwf_rx_eth_data_process(uint8_t *pdata, uint16_t len, net_if_t netif,
 /**
  * @brief Send Ethernet data (with TCP ACK filtering)
  *
- * Allocates a buffer from the TX buffer pool, copies the data and sends it
- * through the WiFi driver. When CONFIG_FILTER_TCP_ACK is enabled, small TCP ACK
- * packets are filtered.
+ * Allocates a buffer from the TX buffer pool, copies the data and sends it through the WiFi driver.
+ * Small TCP ACK packets are filtered out when CONFIG_FILTER_TCP_ACK is enabled.
  *
  * @param data data pointer
  * @param len  data length
@@ -1517,11 +1540,24 @@ int aicwf_tx_eth_data_no_tcpack_process(UINT8 *data, UINT32 len, void *msg)
     //dwmp data for test
     //rwnx_data_dump("__aicwf_net_if_output", data, len);
 
-    /* Unified per-vif gating for concurrent/single mode (same as the RX path) */
+    /* Unified per-vif gate for concurrent/single mode (same as the RX path) */
     if (!aic_net_if_vif_ready(net_if))
     {
         DBG_NETAL_INF("tx:vif not ready\n");
         goto exit;
+    }
+
+    /* fhost desc low-watermark gate: a misbehaving reclaim chain (cfm stuck / bus completion lost)
+     * is treated like tx full; after a reclaim wait window, still low means controlled drop, rather
+     * than silent black-holing at the fhost entry (bufs dropped and returned at once, no backpressure) */
+    if (net_tx_desc_is_low())
+    {
+        aicwf_rtos_msleep(100);
+        if (net_tx_desc_is_low())
+        {
+            DBG_NETAL_INF("lwip_wifi_out_buf:tx desc low\n");
+            goto exit;
+        }
     }
 
     net_out_ing = 1;
@@ -1544,7 +1580,7 @@ int aicwf_tx_eth_data_no_tcpack_process(UINT8 *data, UINT32 len, void *msg)
         if (ret == 0)
         {
             aicwf_rtos_mutex_lock(netifdev->net_tx_buf_mutex, -1);
-            tx_buf = (struct net_tx_buf_tag *)co_list_pop_front(&netifdev->net_tx_buf_free_list);
+            tx_buf = (struct net_tx_buf_tag *)aic_co_list_pop_front(&netifdev->net_tx_buf_free_list);
             netifdev->net_tx_buf_cnt--;
             aicwf_rtos_mutex_unlock(netifdev->net_tx_buf_mutex);
         }
@@ -1552,7 +1588,7 @@ int aicwf_tx_eth_data_no_tcpack_process(UINT8 *data, UINT32 len, void *msg)
         if (!tx_buf)
         {
             DBG_NETAL_INF("lwip_wifi_out_buf:tx full\n");
-            /* nocopy: pbuf_ref has not been called yet, ownership stays with LwIP, must not free */
+            /* nocopy: pbuf_ref has not been taken yet, ownership stays with LwIP, must not free */
 #if !NET_IF_UAP_NCPYBUF
             aicwf_platform_net_buf_tx_free(msg);
 #endif
@@ -1560,54 +1596,57 @@ int aicwf_tx_eth_data_no_tcpack_process(UINT8 *data, UINT32 len, void *msg)
         }
 
 #if NET_IF_UAP_NCPYBUF
-        /* [PLATFORM] nocopy TX: reference the pbuf directly when headroom is
-         * sufficient and the chain head has the Ethernet header; else fall back to
-         * copy. pmsg/frag_next carry the pbuf chain to the SDIO aggregation scatter
-         * copy. The decision uses data, the actual hostdesc write position (must
-         * overlap the pbuf); ADMA/USB have no scatter hook (pkt_data must be
-         * contiguous), so chained pbufs always linearize. Type check: PBUF_REF/ROM
-         * payloads point outside, so [payload-14, payload) is not pbuf-owned
-         * headroom and passing the address check would corrupt memory before it;
-         * only RAM/POOL chain heads allow nocopy (one-sided address check, no upper
-         * bound); chained also needs first-segment len >= NET_HEAD_OFFSET so that
-         * [payload, payload+14) stays inside the first payload */
+        /* [PLATFORM] nocopy TX: reference the pbuf directly when headroom is sufficient and the
+         * first chain segment contains the Ethernet header; otherwise fall back to copy.
+         * pmsg/frag_next carry the pbuf chain pointer to the SDIO aggregation scatter copy. The
+         * check is based on data, where the hostdesc is actually written (must overlap pbuf memory);
+         * ADMA/USB have no scatter hook (pkt_data must be contiguous), so chained pbufs linearize.
+         * Type check: PBUF_REF/ROM payloads point at external memory and [payload-14, payload) is
+         * not pbuf-owned headroom, so a passing address check would let the hostdesc write overrun
+         * memory before the external buffer; only RAM/POOL chain heads allow nocopy. The address
+         * check is one-sided (only not-before-struct-end, no upper bound); chained frames also need
+         * first-segment len >= NET_HEAD_OFFSET so [payload, payload+14) stays inside its payload */
         struct pbuf *p_ref = (struct pbuf *)msg;
+        bool nocopy_ok = false;
+        if (p_ref != NULL)
+        {
 #if defined(PBUF_TYPE_FLAG_STRUCT_DATA_CONTIGUOUS)
-        bool pbuf_own_buf = (p_ref->type_internal & PBUF_TYPE_FLAG_STRUCT_DATA_CONTIGUOUS) != 0;
+            bool pbuf_own_buf = (p_ref->type_internal & PBUF_TYPE_FLAG_STRUCT_DATA_CONTIGUOUS) != 0;
 #else
-        bool pbuf_own_buf = true; /* lwip 1.x has no type flags, keep the old behavior */
+            bool pbuf_own_buf = true; /* lwip 1.x has no type flags, keep the legacy behavior */
 #endif
 #if defined(CONFIG_SDIO_ADMA) || defined(CONFIG_USB_SUPPORT)
-        bool nocopy_ok = pbuf_own_buf
-                         && (((uint8_t *)data - reserved_len)
-                             >= ((uint8_t *)p_ref + sizeof(struct pbuf)))
-                         && (p_ref->next == NULL);
+            nocopy_ok = pbuf_own_buf
+                        && (((uint8_t *)data - reserved_len)
+                            >= ((uint8_t *)p_ref + sizeof(struct pbuf)))
+                        && (p_ref->next == NULL);
 #else
-        bool nocopy_ok = pbuf_own_buf
-                         && (((uint8_t *)data - reserved_len)
-                             >= ((uint8_t *)p_ref + sizeof(struct pbuf)))
-                         && ((p_ref->next == NULL) || (p_ref->len >= NET_HEAD_OFFSET));
+            nocopy_ok = pbuf_own_buf
+                        && (((uint8_t *)data - reserved_len)
+                            >= ((uint8_t *)p_ref + sizeof(struct pbuf)))
+                        && ((p_ref->next == NULL) || (p_ref->len >= NET_HEAD_OFFSET));
 #endif
+        }
         if (nocopy_ok)
         {
             pbuf_ref(p_ref);
             tx_buf->buf = data - reserved_len;
             tx_buf->pmsg = msg;
-            /* chained frame length is self-consistent: always use the whole chain length, not the caller value */
+            /* Chained frame length is self-consistent: always use the full chain length, not the caller's value */
             len = p_ref->tot_len;
         }
-        else
+        else if (p_ref != NULL)
         {
-            /* Fallback linearize: in nocopy mode net_tx_buf_tag has no inline buf,
-             * so malloc on demand; mark tag->buf=NULL + pmsg=heap pointer, and the
-             * free path frees accordingly. The pbuf is owned by LwIP, no tx_free */
+            /* Linearization fallback: in nocopy mode net_tx_buf_tag has no inline buf, so malloc on demand;
+             * mark tag->buf=NULL + pmsg=heap pointer so the free path knows to free it.
+             * pbuf ownership stays with LwIP, do not call tx_free */
             uint32_t tot = p_ref->tot_len;
             tx_buf->buf = aicwf_rtos_malloc(reserved_len + tot);
             if (!tx_buf->buf)
             {
                 DBG_NETAL_INF("lwip_wifi_out_buf:fb alloc fail\n");
                 aicwf_rtos_mutex_lock(netifdev->net_tx_buf_mutex, -1);
-                co_list_push_back(&netifdev->net_tx_buf_free_list, (struct co_list_hdr *)tx_buf);
+                aic_co_list_push_back(&netifdev->net_tx_buf_free_list, (struct aic_co_list_hdr *)tx_buf);
                 netifdev->net_tx_buf_cnt++;
                 aicwf_rtos_mutex_unlock(netifdev->net_tx_buf_mutex);
                 aicwf_rtos_semaphore_signal(netifdev->net_tx_buf_sema, 0);
@@ -1616,6 +1655,25 @@ int aicwf_tx_eth_data_no_tcpack_process(UINT8 *data, UINT32 len, void *msg)
             tx_buf->pmsg = tx_buf->buf;
             pbuf_copy_partial(p_ref, tx_buf->buf + reserved_len, tot, 0);
             len = tot;
+        }
+        else
+        {
+            /* [PLATFORM] Flat-buffer entry (RT_WLAN ops->wlan_send): msg==NULL and data/len are already
+             * a contiguous Ethernet frame. The framework frees buff right after wlan_send returns, so the
+             * copy must happen here; pmsg=buf frees via rtos_free, frag_next=NULL aggregates with plain memcpy */
+            tx_buf->buf = aicwf_rtos_malloc(reserved_len + len);
+            if (!tx_buf->buf)
+            {
+                DBG_NETAL_INF("lwip_wifi_out_buf:fb alloc fail\n");
+                aicwf_rtos_mutex_lock(netifdev->net_tx_buf_mutex, -1);
+                aic_co_list_push_back(&netifdev->net_tx_buf_free_list, (struct aic_co_list_hdr *)tx_buf);
+                netifdev->net_tx_buf_cnt++;
+                aicwf_rtos_mutex_unlock(netifdev->net_tx_buf_mutex);
+                aicwf_rtos_semaphore_signal(netifdev->net_tx_buf_sema, 0);
+                goto end;
+            }
+            tx_buf->pmsg = tx_buf->buf;
+            memcpy(tx_buf->buf + reserved_len, data, len);
         }
 #else
         memcpy((tx_buf->buf + reserved_len), data, len);
@@ -1642,7 +1700,7 @@ int aicwf_tx_eth_data_no_tcpack_process(UINT8 *data, UINT32 len, void *msg)
         uint8_t *rdata = (uint8_t *)sent_pkt->data_ptr;
         if (rdata[12] == 0x08 && rdata[13] == 0x00 && rdata[34] == 0x00 && rdata[35] == 0x00)
         {
-            DBG_NETAL_INF("NET-OUT ICMP: %d", (rdata[40] << 8) | rdata[41]);
+            DBG_NETAL_INF("NET-OUT ICMP: %d\n", (rdata[40] << 8) | rdata[41]);
             aicwf_dump_buffer("tx_payload", rdata, len);
         }
 #endif
@@ -1657,7 +1715,7 @@ end:
     return 0;
 
 exit:
-    /* nocopy: the drop path did not pbuf_ref, ownership stays with LwIP, must not free */
+    /* nocopy: the drop path never took pbuf_ref, ownership stays with LwIP, must not free */
 #if !NET_IF_UAP_NCPYBUF
     aicwf_platform_net_buf_tx_free(msg);
 #endif
@@ -1668,8 +1726,7 @@ exit:
 /**
  * @brief Send Ethernet data to the WiFi driver (default vif0 interface)
  *
- * Compatibility entry: callers without a netif context (e.g. tcp_ack
- * reinjection) use vif0.
+ * Compatibility entry: callers without a netif context (e.g. TCP ACK re-injection) use vif0.
  *
  * @param data data pointer
  * @param len  data length
@@ -1682,15 +1739,14 @@ int aicwf_tx_eth_data_process(uint8_t *data, uint32_t len, void *msg)
 }
 
 /**
- * @brief Send Ethernet data to the WiFi driver (specified netif)
+ * @brief Send Ethernet data to the WiFi driver (specified network interface)
  *
- * Allocates a buffer from the TX buffer pool, copies the data and sends it via
- * aic_tx_start. net_if is passed through from the lwIP linkoutput callback
- * (per-vif), so in concurrent mode SoftAP/P2P (vif2) downlink data uses its own
- * interface instead of always vif0.
+ * Allocates a buffer from the TX buffer pool, copies the data and sends it through aic_tx_start.
+ * net_if is passed through from the lwIP linkoutput callback (per-vif), so in concurrent mode
+ * SoftAP/P2P (vif2) downlink data uses its own interface instead of always vif0.
  * Supports STA/AP/P2P/APSTA/APP2P mode checks and TCP ACK filtering.
  *
- * @param net_if netif handle (NULL falls back to vif0)
+ * @param net_if network interface handle (NULL falls back to vif0)
  * @param data data pointer
  * @param len  data length
  * @param msg  associated pbuf message
@@ -1708,13 +1764,23 @@ int aicwf_tx_eth_data_process_if(net_if_t net_if, uint8_t *data, uint32_t len, v
     //dwmp data for test
     //rwnx_data_dump("__aicwf_net_if_output", data, len);
 
-    /* Unified per-vif gating for concurrent/single mode: netif is passed through
-     * from the lwIP linkoutput, so SoftAP/P2P (vif2) downlink is gated precisely
-     * by its own vif state */
+    /* Unified per-vif gate for concurrent/single mode: net_if is passed through from lwIP linkoutput,
+     * so SoftAP/P2P (vif2) downlink is admitted precisely by its own interface vif state */
     if (!aic_net_if_vif_ready(net_if))
     {
         DBG_NETAL_INF("tx:vif not ready\n");
         goto exit;
+    }
+
+    /* fhost desc low-watermark gate: same as aicwf_tx_eth_data_no_tcpack_process */
+    if (net_tx_desc_is_low())
+    {
+        aicwf_rtos_msleep(100);
+        if (net_tx_desc_is_low())
+        {
+            DBG_NETAL_INF("lwip_wifi_out_buf:tx desc low\n");
+            goto exit;
+        }
     }
 
     aicwf_plat_gpio_trigger(DRV_TRG_NET_TX, 1);
@@ -1763,7 +1829,7 @@ int aicwf_tx_eth_data_process_if(net_if_t net_if, uint8_t *data, uint32_t len, v
         if (ret == 0)
         {
             aicwf_rtos_mutex_lock(netifdev->net_tx_buf_mutex, -1);
-            tx_buf = (struct net_tx_buf_tag *)co_list_pop_front(&netifdev->net_tx_buf_free_list);
+            tx_buf = (struct net_tx_buf_tag *)aic_co_list_pop_front(&netifdev->net_tx_buf_free_list);
             netifdev->net_tx_buf_cnt--;
             aicwf_rtos_mutex_unlock(netifdev->net_tx_buf_mutex);
         }
@@ -1771,7 +1837,7 @@ int aicwf_tx_eth_data_process_if(net_if_t net_if, uint8_t *data, uint32_t len, v
         if (!tx_buf)
         {
             DBG_NETAL_INF("lwip_wifi_out_buf:tx full\n");
-            /* nocopy: pbuf_ref has not been called yet, ownership stays with LwIP, must not free */
+            /* nocopy: pbuf_ref has not been taken yet, ownership stays with LwIP, must not free */
 #if !NET_IF_UAP_NCPYBUF
             aicwf_platform_net_buf_tx_free(msg);
 #endif
@@ -1779,79 +1845,74 @@ int aicwf_tx_eth_data_process_if(net_if_t net_if, uint8_t *data, uint32_t len, v
         }
 
 #if NET_IF_UAP_NCPYBUF
-        /* [PLATFORM] nocopy TX: same as aicwf_tx_eth_data_no_tcpack_process,
-         * single/chained segments both reference the pbuf with scatter copy at the
-         * aggregation stage; fall back to linearize when headroom is insufficient.
-         * The decision uses data, the actual hostdesc write position (must overlap
-         * the pbuf); ADMA/USB have no scatter hook (pkt_data must be contiguous),
-         * so chained pbufs always linearize. Type check: PBUF_REF/ROM payloads
-         * point outside, so [payload-14, payload) is not pbuf-owned headroom and
-         * passing the address check would corrupt memory before it; only RAM/POOL
-         * chain heads allow nocopy (one-sided address check, no upper bound);
-         * chained also needs first-segment len >= NET_HEAD_OFFSET so that
-         * [payload, payload+14) stays inside the first payload */
+        /* [PLATFORM] nocopy TX: same as aicwf_tx_eth_data_no_tcpack_process;
+         * single-segment and chained pbufs are referenced uniformly and scatter-copied at
+         * aggregation; insufficient headroom falls back to linearization.
+         * The check is based on data, where the hostdesc is actually written (must overlap pbuf memory);
+         * ADMA/USB have no scatter hook (pkt_data must be contiguous), so chained pbufs linearize.
+         * Type check: PBUF_REF/ROM payloads point at external memory and [payload-14, payload) is
+         * not pbuf-owned headroom, so a passing address check would let the hostdesc write overrun
+         * memory before the external buffer; only RAM/POOL chain heads allow nocopy. The address
+         * check is one-sided (only not-before-struct-end, no upper bound); chained frames also need
+         * first-segment len >= NET_HEAD_OFFSET so [payload, payload+14) stays inside its payload */
         struct pbuf *p_ref = (struct pbuf *)msg;
         bool nocopy_ok = false;
-
-        if (p_ref == NULL)
-        {
-            /* [PLATFORM] Route 2: the rt_wlan framework hands over raw Ethernet
-             * frames via wlan_send; msg==NULL means there is no pbuf context
-             * (wlan_lwip.c has already linearized chained pbufs), so data/len must
-             * be copied directly; interpreting NULL as a pbuf would trigger the
-             * "invalid buf" assert in pbuf_copy_partial. */
-            tx_buf->buf = aicwf_rtos_malloc(reserved_len + len);
-            if (!tx_buf->buf)
-            {
-                DBG_NETAL_INF("lwip_wifi_out_buf:fb alloc fail\n");
-                aicwf_rtos_mutex_lock(netifdev->net_tx_buf_mutex, -1);
-                co_list_push_back(&netifdev->net_tx_buf_free_list, (struct co_list_hdr *)tx_buf);
-                netifdev->net_tx_buf_cnt++;
-                aicwf_rtos_mutex_unlock(netifdev->net_tx_buf_mutex);
-                aicwf_rtos_semaphore_signal(netifdev->net_tx_buf_sema, 0);
-                goto end;
-            }
-            memcpy(tx_buf->buf + reserved_len, data, len);
-            /* pmsg==buf marks a linearized heap buffer; the free path frees it directly */
-            tx_buf->pmsg = tx_buf->buf;
-        }
-        else
+        if (p_ref != NULL)
         {
 #if defined(PBUF_TYPE_FLAG_STRUCT_DATA_CONTIGUOUS)
             bool pbuf_own_buf = (p_ref->type_internal & PBUF_TYPE_FLAG_STRUCT_DATA_CONTIGUOUS) != 0;
 #else
-            bool pbuf_own_buf = true; /* lwip 1.x has no type flags, keep the old behavior */
+            bool pbuf_own_buf = true; /* lwip 1.x has no type flags, keep the legacy behavior */
 #endif
             nocopy_ok = pbuf_own_buf
                         && (((uint8_t *)data - reserved_len)
                             >= ((uint8_t *)p_ref + sizeof(struct pbuf)))
                         && (p_ref->next == NULL);
-            if (nocopy_ok)
+        }
+        if (nocopy_ok)
+        {
+            pbuf_ref(p_ref);
+            tx_buf->buf = data - reserved_len;
+            tx_buf->pmsg = msg;
+            /* Chained frame length is self-consistent: always use the full chain length, not the caller's value */
+            len = p_ref->tot_len;
+        }
+        else if (p_ref != NULL)
+        {
+            uint32_t tot = p_ref->tot_len;
+            tx_buf->buf = aicwf_rtos_malloc(reserved_len + tot);
+            if (!tx_buf->buf)
             {
-                pbuf_ref(p_ref);
-                tx_buf->buf = data - reserved_len;
-                tx_buf->pmsg = msg;
-                /* chained frame length is self-consistent: always use the whole chain length, not the caller value */
-                len = p_ref->tot_len;
+                DBG_NETAL_INF("lwip_wifi_out_buf:fb alloc fail\n");
+                aicwf_rtos_mutex_lock(netifdev->net_tx_buf_mutex, -1);
+                aic_co_list_push_back(&netifdev->net_tx_buf_free_list, (struct aic_co_list_hdr *)tx_buf);
+                netifdev->net_tx_buf_cnt++;
+                aicwf_rtos_mutex_unlock(netifdev->net_tx_buf_mutex);
+                aicwf_rtos_semaphore_signal(netifdev->net_tx_buf_sema, 0);
+                goto end;
             }
-            else
+            tx_buf->pmsg = tx_buf->buf;
+            pbuf_copy_partial(p_ref, tx_buf->buf + reserved_len, tot, 0);
+            len = tot;
+        }
+        else
+        {
+            /* [PLATFORM] Flat-buffer entry (RT_WLAN ops->wlan_send): msg==NULL and data/len are already
+             * a contiguous Ethernet frame. The framework frees buff right after wlan_send returns, so the
+             * copy must happen here; pmsg=buf frees via rtos_free, frag_next=NULL aggregates with plain memcpy */
+            tx_buf->buf = aicwf_rtos_malloc(reserved_len + len);
+            if (!tx_buf->buf)
             {
-                uint32_t tot = p_ref->tot_len;
-                tx_buf->buf = aicwf_rtos_malloc(reserved_len + tot);
-                if (!tx_buf->buf)
-                {
-                    DBG_NETAL_INF("lwip_wifi_out_buf:fb alloc fail\n");
-                    aicwf_rtos_mutex_lock(netifdev->net_tx_buf_mutex, -1);
-                    co_list_push_back(&netifdev->net_tx_buf_free_list, (struct co_list_hdr *)tx_buf);
-                    netifdev->net_tx_buf_cnt++;
-                    aicwf_rtos_mutex_unlock(netifdev->net_tx_buf_mutex);
-                    aicwf_rtos_semaphore_signal(netifdev->net_tx_buf_sema, 0);
-                    goto end;
-                }
-                tx_buf->pmsg = tx_buf->buf;
-                pbuf_copy_partial(p_ref, tx_buf->buf + reserved_len, tot, 0);
-                len = tot;
+                DBG_NETAL_INF("lwip_wifi_out_buf:fb alloc fail\n");
+                aicwf_rtos_mutex_lock(netifdev->net_tx_buf_mutex, -1);
+                aic_co_list_push_back(&netifdev->net_tx_buf_free_list, (struct aic_co_list_hdr *)tx_buf);
+                netifdev->net_tx_buf_cnt++;
+                aicwf_rtos_mutex_unlock(netifdev->net_tx_buf_mutex);
+                aicwf_rtos_semaphore_signal(netifdev->net_tx_buf_sema, 0);
+                goto end;
             }
+            tx_buf->pmsg = tx_buf->buf;
+            memcpy(tx_buf->buf + reserved_len, data, len);
         }
 #else
         struct pbuf *q;
@@ -1859,14 +1920,21 @@ int aicwf_tx_eth_data_process_if(net_if_t net_if, uint8_t *data, uint32_t len, v
         uint32_t offset = 0;
         uint8_t *buf = tx_buf->buf + reserved_len;
 
-        for (q = p_buf; q != NULL; q = q->next)
+        if (p_buf == NULL)
         {
-            memcpy((void *)(buf + offset), (void *)q->payload, q->len);
-            offset += q->len;
-            //AIC_LOG_PRINTF("NET-OUT: %d",  q->len);
+            memcpy(buf, data, len);
+            offset = len;
+        }
+        else
+        {
+            for (q = p_buf; q != NULL; q = q->next)
+            {
+                memcpy((void *)(buf + offset), (void *)q->payload, q->len);
+                offset += q->len;
+            }
+            aicwf_platform_net_buf_tx_free(msg);
         }
         len = offset;
-        aicwf_platform_net_buf_tx_free(msg);
 #endif
 
         sent_pkt = &(tx_buf->pkt_hdr);
@@ -1904,7 +1972,7 @@ end:
     return 0;
 
 exit:
-    /* nocopy: the drop path did not pbuf_ref, ownership stays with LwIP, must not free */
+    /* nocopy: the drop path never took pbuf_ref, ownership stays with LwIP, must not free */
 #if !NET_IF_UAP_NCPYBUF
     aicwf_platform_net_buf_tx_free(msg);
 #endif
@@ -1921,19 +1989,11 @@ int aicwf_net_dhcp_address_obtained(net_if_t net_if);
 /**
  * @brief Start the DHCP client
  *
- * @param net_if netif handle
+ * @param net_if network interface handle
  * @return 0=success, -1=failure
  */
 int aicwf_net_dhcp_start(net_if_t net_if)
 {
-#ifdef AIC8800_USE_RT_WLAN
-    /* Route 2: the DHCP client is started by the framework on the netif
-     * connected event (wlan_lwip.c); calling dhcp_start on a pool slot that was
-     * never registered with lwIP would hit output=NULL and crash */
-    (void)net_if;
-    DBG_NETAL_INF("%s: skipped (rt_wlan owns dhcp)\r\n", __func__);
-    return 0;
-#else
 #if LWIP_IPV4 && LWIP_DHCP
     if (netifapi_dhcp_start(netif_from_handle(net_if)) ==  ERR_OK)
     {
@@ -1943,7 +2003,6 @@ int aicwf_net_dhcp_start(net_if_t net_if)
 #endif //LWIP_IPV4 && LWIP_DHCP
 
     return -1;
-#endif
 }
 
 
@@ -1955,9 +2014,8 @@ int aicwf_net_dhcp_start(net_if_t net_if)
  */
 uint8_t aicwf_net_if_dhcp_done(uint8_t act)
 {
-    /* [BUGFIX] (common: netif lookup) Look up the netif by the real STA vif (idx 0);
-     * the pool[0] assumption that STA is always the first slot does not hold on
-     * driver re-init/APSTA with AP started first, and would query the wrong interface */
+    /* [BUGFIX] (common: netif lookup) Look up the netif via the real STA vif (idx 0); assuming
+     * pool[0] is STA fails after re-init or when AP starts first in APSTA, hitting the wrong interface */
     net_if_t net_if = net_if_find_from_wifi_idx(0);
     if (!net_if)
         return 0;
@@ -1970,28 +2028,22 @@ uint8_t aicwf_net_if_dhcp_done(uint8_t act)
 
 //switch netif mode host or slave
 /**
- * @brief Switch the netif DHCP mode
+ * @brief Switch the network interface DHCP mode\
  *
- * mode=1 starts the DHCP client, otherwise stops it.
+ * mode=1 starts the DHCP client, otherwise it is stopped.
  *
  * @param mode 1=start DHCP, other=stop DHCP
  */
 void aicwf_netif_mode_switch(uint8_t mode)
 {
-    /* [BUGFIX] (common: netif lookup) Same as aicwf_net_if_dhcp_done: look up the
-     * real STA netif by vif idx 0 instead of assuming pool[0] */
+    /* [BUGFIX] (common: netif lookup) Same as aicwf_net_if_dhcp_done: look up the real STA netif
+     * by vif idx 0 instead of assuming pool[0] */
     net_if_t net_if = net_if_find_from_wifi_idx(0);
     if (!net_if)
         return;
     if (mode == 1)
     {
         aicwf_net_dhcp_start(net_if);
-        /* [BUGFIX] (common: default route) lwIP 2.1.2 netif_add() does not set the
-         * default interface automatically; without netif_default, off-subnet packets
-         * make ip4_route() return NULL (ERR_RTE), which shows up as same-subnet
-         * traffic working while ping 8.8.8.8/public network fails to send. STA is
-         * the default interface. */
-        aicwf_net_if_set_default(net_if);
         DBG_NETAL_INF("__aicwf_net_dhcp_start\n");
     }
     else
@@ -2004,22 +2056,16 @@ void aicwf_netif_mode_switch(uint8_t mode)
 /**
  * @brief Stop the DHCP client
  *
- * @param net_if netif handle
+ * @param net_if network interface handle
  */
 void aicwf_net_dhcp_stop(net_if_t net_if)
 {
-#ifdef AIC8800_USE_RT_WLAN
-    /* Route 2: DHCP is managed by the framework (net_dhcp_started stays 0; this is explicit only) */
-    (void)net_if;
-    DBG_NETAL_INF("%s: skipped (rt_wlan owns dhcp)\r\n", __func__);
-#else
     if (net_dhcp_started == 0)
         return;
 #if LWIP_IPV4 && LWIP_DHCP
     netifapi_dhcp_stop(netif_from_handle(net_if));
     net_dhcp_started = 0;
 #endif //LWIP_IPV4 && LWIP_DHCP
-#endif
 }
 
 /**
@@ -2035,49 +2081,31 @@ int aicwf_net_dhcp_start_status(void)
 /**
  * @brief Release the DHCP address
  *
- * @param net_if netif handle
+ * @param net_if network interface handle
  * @return 0=success, -1=failure
  */
 int aicwf_net_dhcp_release(net_if_t net_if)
 {
-#ifdef AIC8800_USE_RT_WLAN
-    (void)net_if;
-    DBG_NETAL_INF("%s: skipped (rt_wlan owns dhcp)\r\n", __func__);
-    return 0;
-#else
 #if LWIP_IPV4 && LWIP_DHCP
     if (netifapi_dhcp_release(netif_from_handle(net_if)) ==  ERR_OK)
         return 0;
 #endif //LWIP_IPV4 && LWIP_DHCP
     return -1;
-#endif
 }
 
 /**
  * @brief Check whether DHCP has assigned an address
  *
- * @param net_if netif handle
+ * @param net_if network interface handle
  * @return 0=assigned, -1=not assigned
  */
 int aicwf_net_dhcp_address_obtained(net_if_t net_if)
 {
-#ifdef AIC8800_USE_RT_WLAN
-    /* Route 2: the address lives on the framework netif and can never be found on
-     * the pool slot; use the IPv4 address of the default interface (the first
-     * registered STA netif, see netif_set_default in ethernetif.c), which also
-     * holds for static IP setups */
-    (void)net_if;
-    if (netif_default != NULL &&
-            !ip4_addr_isany_val(*netif_ip4_addr(netif_default)))
-        return 0;
-    return -1;
-#else
 #if LWIP_IPV4 && LWIP_DHCP
     if (dhcp_supplied_address(netif_from_handle(net_if)))
         return 0;
 #endif //LWIP_IPV4 && LWIP_DHCP
     return -1;
-#endif
 }
 
 /**
@@ -2123,7 +2151,7 @@ int aicwf_net_get_dns(uint32_t *dns_server)
 /**
  * @brief Start the DHCP server
  *
- * @param net_if netif handle
+ * @param net_if network interface handle
  */
 void aicwf_net_if_dhcp_server_start(net_if_t net_if)
 {
@@ -2144,7 +2172,7 @@ void aicwf_net_if_dhcp_server_start(net_if_t net_if)
 /**
  * @brief Stop the DHCP server
  *
- * @param net_if netif handle
+ * @param net_if network interface handle
  */
 void aicwf_net_if_dhcp_server_stop(net_if_t net_if)
 {
@@ -2160,7 +2188,7 @@ void aicwf_net_if_dhcp_server_stop(net_if_t net_if)
 
 
 /**
- * @brief TCP/IP stack init-done callback
+ * @brief TCP/IP stack initialization done callback
  *
  * @param arg unused
  */
@@ -2200,16 +2228,16 @@ void aicwf_net_if_set_tousedip(uint32_t ip)
 }
 
 /**
- * @brief Get the netmask
- * @return netmask
+ * @brief Get the subnet mask
+ * @return subnet mask
  */
 uint32_t aicwf_net_if_get_netmask(void)
 {
     return netif_dev.netmask;
 }
 /**
- * @brief Set the netmask
- * @param netmask netmask
+ * @brief Set the subnet mask
+ * @param netmask subnet mask
  */
 void aicwf_net_if_set_netmask(uint32_t netmask)
 {
@@ -2217,10 +2245,10 @@ void aicwf_net_if_set_netmask(uint32_t netmask)
 }
 
 /**
- * @brief Get the netif handle for the given index
+ * @brief Get the network interface handle for the given index
  *
  * @param index netif pool index
- * @return netif handle (struct netif*), slot 0 when the index is out of range
+ * @return network interface handle (struct netif*), slot 0 when the index is out of range
  */
 net_if_t aicwf_net_if_get(uint8_t index)
 {
@@ -2230,9 +2258,31 @@ net_if_t aicwf_net_if_get(uint8_t index)
 }
 
 /**
- * @brief Get the WiFi index of the netif
+ * @brief Find the platform netif slot bound to a host VIF index.
+ * @param vif_idx Host virtual-interface index.
+ * @return Matching netif handle, or NULL if the VIF has no allocated slot.
+ */
+net_if_t aicwf_net_if_from_vif_idx(int vif_idx)
+{
+    unsigned int i;
+
+    if (vif_idx < 0)
+        return NULL;
+
+    for (i = 0; i < PLAT_NETIF_POOL_SIZE; i++)
+    {
+        struct netif *nif = &s_netif_pool[i];
+        if (s_netif_pool_used[i] && nif->state &&
+                aic_fhost_vif_index(nif->state) == vif_idx)
+            return (net_if_t)nif;
+    }
+    return NULL;
+}
+
+/**
+ * @brief Get the WiFi index of the network interface
  *
- * @param net_if netif handle
+ * @param net_if network interface handle
  * @return WiFi interface index
  */
 int aicwf_net_if_get_wifi_idx(net_if_t net_if)
@@ -2241,18 +2291,16 @@ int aicwf_net_if_get_wifi_idx(net_if_t net_if)
 }
 
 //-------------------------------------------------------------------
-// System function wrappers (referenced by the host closed-source lib / wpa_supplicant)
+// System function wrappers (referenced by the closed-source host lib / wpa_supplicant)
 //-------------------------------------------------------------------
 /**
- * @brief htons() wrapper — referenced by wpa_supplicant prebuilt code
+ * @brief htons() wrapper - referenced by wpa_supplicant prebuilt code
  *
  * Byte-swap implementation (Cortex-M33 little-endian: host=LE, network=BE).
- * [AIC8800-PORT][SiFli] This file includes lwip/def.h, where `#define htons lwip_htons`
- * macro-expands the function name htons below into lwip_htons, leaving the bare
- * symbol htons referenced by the host prebuilt lib still undefined (link error:
- * undefined reference to htons). Hence #undef first to restore the real name.
- * weak: if the platform provides htons elsewhere, let that one win (SKILL porting
- * guide: htons multiple definition → weak).
+ * [AIC8800-PORT][SiFli] This file includes lwip/def.h, where `#define htons lwip_htons` macro-
+ * expands the htons function name below into lwip_htons, so the bare htons symbol referenced by
+ * the host prebuilt library stays undefined (link: undefined reference to htons); #undef restores it.
+ * weak: if the platform provides htons elsewhere, let it win (porting guide: htons multiple definition -> weak).
  */
 #undef htons
 uint16_t __attribute__((weak)) htons(uint16_t hostshort)
@@ -2261,9 +2309,9 @@ uint16_t __attribute__((weak)) htons(uint16_t hostshort)
 }
 
 /**
- * @brief inet_aton() wrapper — referenced by wpa_supplicant prebuilt code
+ * @brief inet_aton() wrapper - referenced by wpa_supplicant prebuilt code
  *
- * Forwards to the host layer aic_inet_aton() implementation.
+ * Forwards to the host-layer aic_inet_aton() implementation.
  */
 int inet_aton(const char *cp, void *addr)
 {
@@ -2276,10 +2324,10 @@ int inet_aton(const char *cp, void *addr)
 //-------------------------------------------------------------------
 #if LWIP_DHCPS
 /**
- * @brief DHCP Server start stub
+ * @brief DHCP server start stub
  *
- * Placeholder implementation for when the SDK does not provide dhcpd_start.
- * Replace with the real DHCP Server start logic when porting.
+ * Placeholder used when the SDK does not provide dhcpd_start.
+ * Replace it with the real DHCP server start logic when porting.
  */
 void dhcpd_start(const char *name)
 {
@@ -2288,9 +2336,9 @@ void dhcpd_start(const char *name)
 }
 
 /**
- * @brief DHCP Server stop stub
+ * @brief DHCP server stop stub
  *
- * Placeholder implementation for when the SDK does not provide dhcpd_stop.
+ * Placeholder used when the SDK does not provide dhcpd_stop.
  */
 void dhcpd_stop(const char *name)
 {

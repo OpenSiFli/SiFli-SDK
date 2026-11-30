@@ -33,17 +33,14 @@ typedef struct net_buf_tx
     uint32_t data_len;
     uint32_t pkt_type;
     uint32_t net_id;
-    void    *frag_next;  /* [PLATFORM] nocopy TX (NET_IF_UAP_NCPYBUF=1): pbuf chain
-                            pointer, passed through to the SDIO aggregation scatter
-                            copy; always NULL in copy mode */
+    void    *frag_next;  /* [PLATFORM] nocopy TX (NET_IF_UAP_NCPYBUF=1): pbuf chain pointer,
+                            passed through to SDIO aggregate scatter copy; always NULL in copy mode */
 #ifdef CONFIG_SDIO_ADMA
-    /* In ADMA mode the TX buffer is provided by the platform as a
-     * "whole-block allocation + alignment": data_ptr points to the aligned
-     * payload, the block start address (for freeing) is recorded here, and
-     * platform netif_port.c aicwf_net_buf_tx_free() passes it to aicwf_rtos_free().
-     * Same semantics as TCPIP_PACKET_INFO_T.data_oprt in host drv_api/inc/netif_def.h;
-     * without this field the ADMA branch in platform/netif/netif_port.c does not
-     * build (#136 no field). */
+    /* In ADMA mode the platform provides the TX buffer as one "whole-block
+     * allocation + alignment": data_ptr points to the aligned payload, the block
+     * start address (used for free) is recorded here, and netif_port.c's
+     * aicwf_net_buf_tx_free() passes it to aicwf_rtos_free(). Same semantics as
+     * TCPIP_PACKET_INFO_T.data_oprt in drv_api/inc/netif_def.h; without this field the ADMA branch of netif_port.c fails to build (#136 no field). */
     uint8_t *data_oprt;
 #endif
 } net_buf_tx_t;

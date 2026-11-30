@@ -40,9 +40,9 @@ static int aicwf_app_wlan_get_wps_method(void)
 }
 
 /**
- * @brief Register a WPS state notification callback
- * @param NotifyFunc Notification callback function pointer
- * @return 0=success, -1=notification list is full
+ * @brief Register a WPS status notification callback
+ * @param NotifyFunc notification callback pointer
+ * @return 0=success, -1=notification list full
  */
 int app_wlan_wps_notify_reg(WSPNOTIFYFUNC NotifyFunc)
 {
@@ -51,15 +51,14 @@ int app_wlan_wps_notify_reg(WSPNOTIFYFUNC NotifyFunc)
         WpsNotifyList[WpsNotifyCnt++] = NotifyFunc;
         return 0;
     }
-    DBG_APP_INF("Wps notify list is full");
+    DBG_APP_INF("Wps notify list is full\n");
     return -1;
 }
 
 /**
- * @brief WPS internal state notification dispatch
+ * @brief Dispatch WPS internal status notifications
  *
- * Iterates over the registered notification callbacks and calls each of them
- * to report the WPS state change.
+ * Walk the registered notification callback list and call each callback in turn with the WPS status change.
  *
  * @param state WPS notification state code
  * @return 0
@@ -67,7 +66,7 @@ int app_wlan_wps_notify_reg(WSPNOTIFYFUNC NotifyFunc)
 static int aicwf_app_wlan_wps_notify(unsigned char state)
 {
     int i = 0;
-    DBG_APP_INF("Wps notify %d", state);
+    DBG_APP_INF("Wps notify %d\n", state);
     for (i = 0; i < WpsNotifyCnt; i++)
     {
         (WpsNotifyList[i])(state);
@@ -76,8 +75,8 @@ static int aicwf_app_wlan_wps_notify(unsigned char state)
 }
 
 /**
- * @brief Get the WPS registration state
- * @return WPS registration result state code
+ * @brief Get the WPS registration status
+ * @return WPS registration result status code
  */
 int app_wlan_wps_get_reg_status(void)
 {
@@ -86,10 +85,10 @@ int app_wlan_wps_get_reg_status(void)
 }
 
 /**
- * @brief WPS state callback handler
+ * @brief WPS status callback handler
  *
  * Receives low-level WPS events and converts them into platform WPS states.
- * Triggers the corresponding notification callback according to the event type.
+ * Triggers the corresponding notification callbacks according to the event type.
  *
  * @param event WPS event type
  */
@@ -140,7 +139,7 @@ static void aicwf_app_wlan_wps_status_callback(int event)
 void app_wlan_wps_use_pbc(void)
 {
     struct plat_wps_dev *wpsdev = &wps_dev;
-    /* [BUGFIX] (common: APSTA concurrency) SoftAP runs on vif2 (non-zero), so use the actual AP vif idx */
+    /* [BUGFIX] (common: concurrent APSTA) SoftAP is on vif2 (not 0); use the actual AP vif idx */
     int ap_vif = aic_wifi_get_ap_vif_idx();
     if (ap_vif < 0)
         ap_vif = 0;
@@ -177,13 +176,13 @@ void app_wlan_wps_launch(void)
 }
 
 /**
- * @brief Disable the WPS function
+ * @brief Disable WPS
  */
 void app_wlan_wps_disable(void)
 {
     int ret = -1;
     struct plat_wps_dev *wpsdev = &wps_dev;
-    /* [BUGFIX] (common: APSTA concurrency) SoftAP runs on vif2 (non-zero), so use the actual AP vif idx */
+    /* [BUGFIX] (common: concurrent APSTA) SoftAP is on vif2 (not 0); use the actual AP vif idx */
     int ap_vif = aic_wifi_get_ap_vif_idx();
     if (ap_vif < 0)
         ap_vif = 0;
@@ -212,7 +211,7 @@ void app_wlan_wps_disable(void)
 }
 
 /**
- * @brief Enable the WPS function
+ * @brief Enable WPS
  */
 void app_wlan_wps_enable(void)
 {
@@ -235,7 +234,7 @@ void app_wlan_wps_use_cancel(void)
 {
     int ret = -1;
     struct plat_wps_dev *wpsdev = &wps_dev;
-    /* [BUGFIX] (common: APSTA concurrency) SoftAP runs on vif2 (non-zero), so use the actual AP vif idx */
+    /* [BUGFIX] (common: concurrent APSTA) SoftAP is on vif2 (not 0); use the actual AP vif idx */
     int ap_vif = aic_wifi_get_ap_vif_idx();
     if (ap_vif < 0)
         ap_vif = 0;
@@ -266,7 +265,7 @@ void app_wlan_wps_use_pin(char *pin)
 {
     int ret = -1;
     struct plat_wps_dev *wpsdev = &wps_dev;
-    /* [BUGFIX] (common: APSTA concurrency) SoftAP runs on vif2 (non-zero), so use the actual AP vif idx */
+    /* [BUGFIX] (common: concurrent APSTA) SoftAP is on vif2 (not 0); use the actual AP vif idx */
     int ap_vif = aic_wifi_get_ap_vif_idx();
     if (ap_vif < 0)
         ap_vif = 0;
@@ -297,9 +296,9 @@ void app_wlan_wps_use_pin(char *pin)
 /**
  * @brief Validate the WPS PIN checksum
  *
- * Validates the PIN code using the standard WPS PIN checksum algorithm.
+ * Validates the PIN using the standard WPS PIN checksum algorithm.
  *
- * @param PIN 8-digit PIN code (unsigned long format)
+ * @param PIN 8-digit PIN code (unsigned long form)
  * @return 1=checksum valid, 0=checksum invalid
  */
 int app_wlan_validate_checksum(unsigned long int PIN)

@@ -34,6 +34,7 @@
 #define AIC_DIRVER_REBOOT_PD        0x05
 #define AIC_DRIVER_REBOOT_CLOSE     0x02
 #define AIC_DRIVER_REBOOT_RESET     0x03
+#define AIC_DRIVER_REBOOT_FWLOG     0x07 /* FW log redirection switch (DC/DW only, see rwnx_main.c set_stack_start) */
 #define AIC_DRIVER__TEMP_TEST       0x08
 
 #ifndef UAP_CFG_NOT_SEPARATE
@@ -162,6 +163,8 @@ uint8_t GetWifiStatus(void);
 int GetMACAddr(uint8_t *macbuf);
 void wifi_set_mode(AIC_WIFI_MODE mode);
 int  wifi_switch_mode(AIC_WIFI_MODE mode);
+/* [BUGFIX] (reset common backport) Driver operation gate (implementation in wifi_port.c) */
+int wifi_driver_op_allow(const char *caller);
 void wifi_driver_action(unsigned int act);
 
 #endif /* _WIFI_PORT_PRIV_H_ */

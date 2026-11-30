@@ -1,7 +1,11 @@
 /*
- * Copyright (C) 2018-2024 AICSemi Ltd.
+ * SPDX-FileCopyrightText: 2025 SiFli Technologies(Nanjing) Co., Ltd
  *
  * SPDX-License-Identifier: Apache-2.0
+ */
+
+/*
+ * Copyright (C) 2018-2024 AICSemi Ltd.
  *
  * Platform HCI entry for SDIO mailbox (alongside aic_bt_uart / aic_btusb).
  * Does not open SDIO; send is one complete H4 frame.

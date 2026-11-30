@@ -25,15 +25,17 @@
 `customer/peripherals/wifi/aic8800d40-n/SConscript` 中：
 
 ```python
-if GetDepend('CHIP_SELECT_AIC8800D40N'):
-    CPPDEFINES += ['CONFIG_AIC8800D80N', 'CONFIG_AIC8800D80N_U02C']
+if GetDepend('CHIP_SELECT_AIC8800D40N') or GetDepend('CHIP_SELECT_AIC8800D40N_U02C'):
+    CPPDEFINES += ['CONFIG_AIC8800D80N']
+if GetDepend('CHIP_SELECT_AIC8800D40N_U02C'):
+    CPPDEFINES += ['CONFIG_AIC8800D80N_U02C']
 ```
 
-即默认 **两套固件都编进镜像**，D40L-N 和 D40LS-N2C 都能直接跑，
-额外 Flash 开销约 79KB（u02c 的 patch 21,888 + patch_tbl 640 + cinit 18,056 + calib 40,128 字节）。
-
-> 若只针对 D40L-N 量产、需要省 Flash，可去掉 `CONFIG_AIC8800D80N_U02C`
-> （目前没有对应 Kconfig 开关，需改 SConscript）。
+- `CHIP_SELECT_AIC8800D40N`（默认）：只编入 u02 固件，适合 `chip_sub_id == 1`（D40L-N）。
+- `CHIP_SELECT_AIC8800D40N_U02C`：额外编入 u02c 固件，适合 `chip_sub_id != 1`（如 D40LS-N2C），
+  额外 Flash 开销约 79KB（u02c 的 patch 21,888 + patch_tbl 640 + cinit 18,056 + calib 40,128 字节）。
+- 两个开关是同一颗 D80N 芯片的不同固件子分支，板级在 `Kconfig.board` 的
+  `if BOARD_USING_WIFI` 下用 `configdefault` 选一个即可；u02c 板会同时带上基础符号。
 
 ### 1.3 固件选择发生在哪一步（重要：不是 CIS）
 

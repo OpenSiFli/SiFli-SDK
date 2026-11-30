@@ -18,21 +18,21 @@
 #define STA_DHCP_TIMEOUT_MS (10000/STA_DHCP_POLL_INTERVAL_MS)
 
 /**
- * @brief Get the IP address obtained via DHCP in STA mode
+ * @brief Get the DHCP-assigned IP address in STA mode
  * @return 32-bit IP address (network byte order)
  */
 uint32_t app_wlan_sta_get_ip(void)
 {
     uint32_t ip = 0;
     aicwf_net_if_get_ip(NULL, &ip, NULL, NULL);
-    DBG_APP_INF("%s:%d:%d:%d:%d", __func__,
+    DBG_APP_INF("%s:%d:%d:%d:%d\n", __func__,
                 ((uint8_t *)&ip)[3], ((uint8_t *)&ip)[2], ((uint8_t *)&ip)[1], ((uint8_t *)&ip)[0]);
 
     return ip;
 }
 
 /**
- * @brief Authentication mode enum -> AT output string
+ * @brief Authentication mode enum → AT output string
  */
 static const char *app_wlan_auth_mode_str(aic_wifi_auth_mode_e mode)
 {
@@ -56,9 +56,9 @@ static const char *app_wlan_auth_mode_str(aic_wifi_auth_mode_e mode)
 }
 
 /**
- * @brief Display the WiFi scan results
+ * @brief Show the WiFi scan results
  *
- * Gets the scan results, sorts them by RSSI in descending order and outputs them via the AT interface.
+ * Gets the scan results, sorts them by RSSI in descending order and outputs them over the AT interface.
  *
  * @return Number of APs found
  */
@@ -103,7 +103,7 @@ uint8_t app_wlan_sta_show_scan_res(void)
     for (apcnt = 0; apcnt < aplist.ap_count; apcnt++)
     {
         memset(rsp, 0, 128);
-        /* SSID last: SSID may contain spaces, keeping LEN/AUTH before it does not break parsing;
+        /* SSID goes last: it may contain spaces, and putting LEN/AUTH before it keeps parsing intact;
          * SSID_LEN=0 means a hidden AP (the SSID field is a placeholder) */
         sprintf(rsp, "[%d]:rssi=%3d dBm CH=%3d BSSID=%02x:%02x:%02x:%02x:%02x:%02x AUTH=%s SSID_LEN=%d SSID=%s",
                 apcnt + 1, (int8_t)(aplist.ap_info[index[apcnt]].rssi), aic_wifi_phy_channel_to_freq(0, aplist.ap_info[index[apcnt]].channel),
@@ -120,40 +120,20 @@ uint8_t app_wlan_sta_show_scan_res(void)
 }
 
 /**
- * @brief STA connection state callback
+ * @brief STA connection status callback
  *
- * Prints the corresponding log message according to the connection state.
+ * Prints the corresponding log message for the connection status.
  *
- * @param st Current STA state (connected/disconnected/other)
+ * @param st Current STA status (connected/disconnected/other)
  */
 static void aicwf_app_wlan_sta_status_cb(aic_wifi_mac_status_e st)
 {
     if (WIFI_STA_STATUS_DISCONNECTED == st)
     {
-        /* Sync the tracked mode value on an FW-initiated disconnect, matching the reset semantics
-         * of the successful sta stop path (APSTA->AP, STA->UNKNOWN). Otherwise the mode keeps a
-         * zombie STA: on ap stop, "restore the remaining peer" would downgrade APSTA to STA
-         * (link already down), and a later p2p start would be rejected since STA->P2P has no
-         * allowed combination. Idempotent with an explicit sta stop */
-        AIC_WIFI_MODE *mode = &aicwf_wifi_dev.wifi_mode;
-        AIC_WIFI_MODE new_mode = *mode;
-
-        if (*mode == WIFI_MODE_APSTA)
-            new_mode = WIFI_MODE_AP;
-        else if (*mode == WIFI_MODE_STA)
-            new_mode = WIFI_MODE_UNKNOWN;
-
-        if (new_mode != *mode)
-        {
-            DBG_APP_INF("AIC-STA: disconn, mode sync %d -> %d\n",
-                        *mode, new_mode);
-            *mode = new_mode;
-            aic_wifi_mode_set((int)new_mode);
-        }
-        else
-        {
-            DBG_APP_INF("AIC-STA: disconn\n");
-        }
+        /* [PLATFORM] A passive disconnect means only the link is down; keep the STA/APSTA role mode.
+         * WPA/VIF are still alive and are cleaned up by an explicit sta stop or the stop before reconnect,
+         * avoiding a downgraded mode with leftover control-plane resources that makes stop be gated out. */
+        DBG_APP_INF("AIC-STA: disconn\n");
     }
     else if (WIFI_STA_STATUS_CONNECTED == st)
     {
@@ -168,34 +148,75 @@ static void aicwf_app_wlan_sta_status_cb(aic_wifi_mac_status_e st)
 /**
  * @brief Start the WiFi connection in STA mode
  *
- * Initiates a STA connection and starts DHCP to obtain an IP address after connecting.
+ * Starts the STA connection and, once connected, starts DHCP to obtain an IP address.
  * Waits for DHCP completion by polling, with a timeout of about 10 seconds.
  * Returns success if DHCP completes before the timeout, otherwise returns failure.
  *
  * @param ssid       SSID of the AP
- * @param pw         Password of the AP
+ * @param pw         Passphrase of the AP
  * @param timeout_ms Connection timeout (milliseconds)
- * @return >=0 success (DHCP done), <0 failure
+ * @return >=0 on success (DHCP done), <0 on failure
  */
 int app_wlan_sta_start(uint8_t *ssid, uint8_t *pw, int timeout_ms)
 {
     int ret  = 0;
     int dhcp_timeout = STA_DHCP_TIMEOUT_MS;
 
-    SetWifiConfigFlag(1);
-    aic_wifi_sta_status_cb_set(aicwf_app_wlan_sta_status_cb);
+    /* [BUGFIX] (reset common backport) Ready gate: reject inside the reset/close
+     * window so start cannot race with teardown */
+    if (!wifi_driver_op_allow(__func__))
+    {
+        return -1;
+    }
 
-    /* Mode exclusivity: rejected while in another mode; must stop back to UNKNOWN first */
+#ifdef AIC8800_USE_RT_WLAN
+    DBG_APP_ERR("%s: use rt_wlan connect; the legacy DHCP path has no registered lwIP netif\n", __func__);
+    return -1;
+#endif
+
+    SetWifiConfigFlag(1);
+
+    /* A second STA join cannot be performed safely while APSTA is active:
+     * rejecting it preserves both the current STA connection and SoftAP. */
+    if (aicwf_wifi_dev.wifi_mode == WIFI_MODE_APSTA)
+    {
+        DBG_APP_ERR("%s: disconnect STA before reconnecting in APSTA mode\n", __func__);
+        return -1;
+    }
+
+    /* [PLATFORM] Calling start again in STA mode means reconnect: run a full stop first
+     * to clean up the old WPA/VIF, DHCP/netif and shared tasks uniformly, then re-enter STA mode.
+     * The host VIF_UNKNOWN->VIF_STA reset remains only as a low-level fallback. */
+    if (aicwf_wifi_dev.wifi_mode == WIFI_MODE_STA)
+    {
+        DBG_APP_INF("%s: restart STA, stop previous instance first\n", __func__);
+        ret = app_wlan_sta_stop();
+        if (ret)
+        {
+            DBG_APP_ERR("%s: stop previous STA fail, %d\n", __func__, ret);
+            return ret;
+        }
+    }
+
+    /* Mode mutual exclusion: rejected while in another mode; stop back to UNKNOWN first */
     if (wifi_switch_mode(WIFI_MODE_STA) < 0)
     {
         DBG_APP_ERR("%s: need exit current mode first\n", __func__);
         return -1;
     }
 
+    /* stop unregisters the old callback, so it must be re-registered after the reconnect cleanup completes. */
+    /* [PLATFORM] Connection result notification paths (host behavior, the platform need not distinguish):
+     * - PSK/WPA/SAE: after FW port authorization succeeds, both channels are notified (in set_supp_port),
+     *   and the data plane is already usable when the event arrives;
+     * - open/static WEP (WEP-flagged connection) and legacy WPA-NONE: there is no eapol authorization
+     *   flow, the host notifies both channels directly in set_operstate(1), without sending a port authorization
+     *   command (networks of this kind had no authorization command before f16fd45 either, same behavior). */
+    aic_wifi_sta_status_cb_set(aicwf_app_wlan_sta_status_cb);
     ret = aic_wifi_start_sta(ssid, pw, timeout_ms);
     if (ret >= 0)
     {
-        /* switch_mode may already have set APSTA; do not overwrite the combined value */
+        /* switch_mode may have set APSTA; do not overwrite the combined value */
         if (aicwf_wifi_dev.wifi_mode != WIFI_MODE_APSTA)
             aicwf_wifi_dev.wifi_mode = WIFI_MODE_STA;
         aicwf_netif_mode_switch(1);
@@ -207,6 +228,9 @@ int app_wlan_sta_start(uint8_t *ssid, uint8_t *pw, int timeout_ms)
             if (aicwf_net_if_dhcp_done(0))
             {
                 ret = 0;
+                net_if_t sta_net_if = net_if_find_from_wifi_idx(0);
+                if (sta_net_if)
+                    aicwf_net_if_set_default(sta_net_if);
                 app_wlan_sta_get_ip();
                 break;
             }
@@ -230,8 +254,8 @@ int app_wlan_sta_start(uint8_t *ssid, uint8_t *pw, int timeout_ms)
     if (ret < 0)
     {
         aic_wifi_stop_sta();
-        /* start failure rollback: restore the peer role in concurrent scenarios (AP); single mode back to UNKNOWN,
-         * avoiding an inconsistent state where the SoftAP stays alive but the mode remains APSTA */
+        /* start failure rollback: in the concurrent case restore the peer role (AP), single mode back to UNKNOWN,
+         * avoiding an inconsistent state where SoftAP is alive but the mode still says APSTA */
         if (aicwf_wifi_dev.wifi_mode == WIFI_MODE_APSTA)
             aicwf_wifi_dev.wifi_mode = WIFI_MODE_AP;
         else
@@ -249,21 +273,31 @@ int app_wlan_sta_start(uint8_t *ssid, uint8_t *pw, int timeout_ms)
 int app_wlan_sta_stop(void)
 {
     int ret = 0;
+    AIC_WIFI_MODE prev_mode = aicwf_wifi_dev.wifi_mode;
 
-    /* Idempotent: nothing to stop when not in a STA-related mode */
-    if (aicwf_wifi_dev.wifi_mode != WIFI_MODE_STA &&
-            aicwf_wifi_dev.wifi_mode != WIFI_MODE_APSTA)
+    /* [PLATFORM] UNKNOWN may be a start-failure rollback or a leftover state;
+     * still hand it to the host for idempotent cleanup of the STA VIF. Pure AP/P2P modes need no STA stop. */
+    if (prev_mode != WIFI_MODE_STA &&
+            prev_mode != WIFI_MODE_APSTA &&
+            prev_mode != WIFI_MODE_UNKNOWN)
     {
         return 0;
+    }
+
+    /* [BUGFIX] (reset common backport) Reject inside the reset/close window
+     * (avoids hanging on an ack from a stopped driver) */
+    if (!wifi_driver_op_allow(__func__))
+    {
+        return -1;
     }
 
     ret = aic_wifi_stop_sta();
     if (ret == 0)
     {
-        /* stop succeeded, restore the remaining peer mode (STA stopped in APSTA -> AP) */
-        if (aicwf_wifi_dev.wifi_mode == WIFI_MODE_APSTA)
+        /* stop succeeded; restore the remaining peer mode (STA stopped in APSTA -> AP) */
+        if (prev_mode == WIFI_MODE_APSTA)
             aicwf_wifi_dev.wifi_mode = WIFI_MODE_AP;
-        else
+        else if (prev_mode == WIFI_MODE_STA)
             aicwf_wifi_dev.wifi_mode = WIFI_MODE_UNKNOWN;
         aic_wifi_mode_set((int)aicwf_wifi_dev.wifi_mode);
     }
@@ -276,13 +310,19 @@ int app_wlan_sta_stop(void)
 }
 
 /**
- * @brief Start the WiFi scan
+ * @brief Start a WiFi scan
  * @return >=0 on success, -1=WiFi not initialized
  */
 int app_wlan_scan_start(void)
 {
     int ret = -1;
     struct aic_wifi_dev *wifidev = &aicwf_wifi_dev;
+    /* [BUGFIX] (reset common backport) Ready gate: g_wifi_init cannot cover the
+     * teardown window, so use the combined gate */
+    if (!wifi_driver_op_allow(__func__))
+    {
+        return -1;
+    }
     if (wifidev->g_wifi_init)
     {
         ret = aic_wifi_scan();

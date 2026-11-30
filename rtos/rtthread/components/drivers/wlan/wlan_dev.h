@@ -63,6 +63,10 @@ typedef enum
     RT_WLAN_DEV_EVT_AP_ASSOCIATE_FAILED,
     RT_WLAN_DEV_EVT_SCAN_REPORT,
     RT_WLAN_DEV_EVT_SCAN_DONE,
+    /* P2P GO completion is distinct from STA CONNECT/DISCONNECT state. */
+    RT_WLAN_DEV_EVT_P2P_GO_START,
+    RT_WLAN_DEV_EVT_P2P_GO_START_FAIL,
+    RT_WLAN_DEV_EVT_P2P_GO_STOP,
     RT_WLAN_DEV_EVT_MAX,
 } rt_wlan_dev_event_t;
 

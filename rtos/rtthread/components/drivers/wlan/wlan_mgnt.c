@@ -608,6 +608,11 @@ static void rt_wlan_event_dispatch(struct rt_wlan_device *device, rt_wlan_dev_ev
         user_event = RT_WLAN_EVT_SCAN_DONE;
         break;
     }
+    case RT_WLAN_DEV_EVT_P2P_GO_START:
+    case RT_WLAN_DEV_EVT_P2P_GO_START_FAIL:
+    case RT_WLAN_DEV_EVT_P2P_GO_STOP:
+        /* P2P has its own completion wait; do not mutate STA state or notify STA users. */
+        break;
     default :
     {
         RT_WLAN_LOG_D("event: UNKNOWN");
@@ -2044,11 +2049,18 @@ rt_err_t rt_wlan_p2p_go_start(const char *ssid, const char *password)
     }
     MGNT_UNLOCK();
 
-    /* Wait for firmware to confirm P2P GO start via CONNECT or CONNECT_FAIL event */
-    set = 1 << RT_WLAN_DEV_EVT_CONNECT;
+    /* New P2P-specific events avoid changing global STA connection state. Keep the
+     * legacy events in the wait mask for drivers that still use the old contract. */
+    set = 1 << RT_WLAN_DEV_EVT_P2P_GO_START;
+    set |= 1 << RT_WLAN_DEV_EVT_P2P_GO_START_FAIL;
+    set |= 1 << RT_WLAN_DEV_EVT_CONNECT;
     set |= 1 << RT_WLAN_DEV_EVT_CONNECT_FAIL;
     err = rt_wlan_complete_wait(complete, set, RT_WLAN_START_AP_WAIT_MS, &recved);
     rt_wlan_complete_delete(complete);
+
+    if (err == RT_EOK && (recved & ((1 << RT_WLAN_DEV_EVT_P2P_GO_START_FAIL) |
+                                    (1 << RT_WLAN_DEV_EVT_CONNECT_FAIL))))
+        err = -RT_ERROR;
 
     if (err != RT_EOK)
     {
@@ -2102,8 +2114,9 @@ rt_err_t rt_wlan_p2p_go_stop(void)
     }
 
 
-    /* Wait for firmware to confirm P2P GO stop via DISCONNECT event */
-    set = 1 << RT_WLAN_DEV_EVT_DISCONNECT;
+    /* Keep legacy DISCONNECT for existing drivers; AIC uses the P2P-only event. */
+    set = 1 << RT_WLAN_DEV_EVT_P2P_GO_STOP;
+    set |= 1 << RT_WLAN_DEV_EVT_DISCONNECT;
     err = rt_wlan_complete_wait(complete, set, RT_WLAN_START_AP_WAIT_MS, &recved);
     rt_wlan_complete_delete(complete);
 

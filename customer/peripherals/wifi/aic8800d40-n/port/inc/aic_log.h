@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2018-2026 AICSemi Ltd.
+ * SPDX-FileCopyrightText: 2025 SiFli Technologies(Nanjing) Co., Ltd
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -10,7 +10,7 @@
  *
  * Compile-time gates (preprocessor #if — format strings eliminated when disabled):
  *   CONFIG_LOG_LEVEL   = 1..5  minimum severity (default 5=VRB all)
- *   CONFIG_LOG_MODULES  = bitmask of enabled modules (default 0xFFFFFFFF all)
+ *   CONFIG_LOG_MODULES  = bitmask of enabled modules (default 0xFFFFFFFF, RTOSNET bit disabled by default)
  *
  * Runtime gate:
  *   platform_test_module_severity()  per-module+per-severity filter
@@ -60,9 +60,11 @@ extern "C" {
 #define AIC_MOD_WPA     (1 << 12)
 #define AIC_MOD_NIM     (1 << 13)
 #define AIC_MOD_BT      (1 << 14)
+#define AIC_MOD_RTOSNET (1 << 15)   /* RTOS socket adaptation layer, disabled by default */
 
 #ifndef CONFIG_LOG_MODULES
-#define CONFIG_LOG_MODULES  0xFFFFFFFF
+/* RTOSNET disabled by default; all other modules stay fully enabled */
+#define CONFIG_LOG_MODULES  (0xFFFFFFFF & ~AIC_MOD_RTOSNET)
 #endif
 
 /* ================================================================
@@ -85,12 +87,17 @@ enum dbg_mod_tag
     DBG_MOD_IDX_WPA,
     DBG_MOD_IDX_NIM,
     DBG_MOD_IDX_BT,
+    DBG_MOD_IDX_RTOSNET,
     DBG_MOD_IDX_MAX,
 };
 
 #define DBG_MOD_MIN     0x80
 #define DBG_MOD_MAX     (DBG_MOD_MIN + DBG_MOD_IDX_MAX)
 #define DBG_MOD_ALL     0xFFFFFFFF
+/* Runtime default module mask: same baseline as the compile-time default
+ * (all modules except RTOSNET). After enabling RTOSNET with a compile-time
+ * -D, clear that bit here as well to see its output. */
+#define DBG_MOD_DEFAULT (DBG_MOD_ALL & ~AIC_MOD_RTOSNET)
 
 /* ================================================================
  * Severity index enum
@@ -618,6 +625,39 @@ do {                                                                        \
 #define DBG_BT_VRB(fmt, ...)     __DBG_MOD_SEV_TEMPLATE(BT, VRB, fmt, ## __VA_ARGS__)
 #else
 #define DBG_BT_VRB(fmt, ...)
+#endif
+
+/* ---- RTOSNET (RTOS socket adaptation layer: host/driver/layer_common/src/aic_sock.c) ----
+ * Disabled by default (the default CONFIG_LOG_MODULES does not include this bit); to debug socket adaptation issues
+ * enable it explicitly by setting the AIC_MOD_RTOSNET bit via -DCONFIG_LOG_MODULES. */
+#if (CONFIG_LOG_LEVEL >= AIC_SEV_CRT) && (CONFIG_LOG_MODULES & AIC_MOD_RTOSNET)
+#define DBG_RTOSNET_CRT(fmt, ...) __DBG_MOD_SEV_TEMPLATE(RTOSNET, CRT, fmt, ## __VA_ARGS__)
+#else
+#define DBG_RTOSNET_CRT(fmt, ...)
+#endif
+
+#if (CONFIG_LOG_LEVEL >= AIC_SEV_ERR) && (CONFIG_LOG_MODULES & AIC_MOD_RTOSNET)
+#define DBG_RTOSNET_ERR(fmt, ...) __DBG_MOD_SEV_TEMPLATE(RTOSNET, ERR, fmt, ## __VA_ARGS__)
+#else
+#define DBG_RTOSNET_ERR(fmt, ...)
+#endif
+
+#if (CONFIG_LOG_LEVEL >= AIC_SEV_WRN) && (CONFIG_LOG_MODULES & AIC_MOD_RTOSNET)
+#define DBG_RTOSNET_WRN(fmt, ...) __DBG_MOD_SEV_TEMPLATE(RTOSNET, WRN, fmt, ## __VA_ARGS__)
+#else
+#define DBG_RTOSNET_WRN(fmt, ...)
+#endif
+
+#if (CONFIG_LOG_LEVEL >= AIC_SEV_INF) && (CONFIG_LOG_MODULES & AIC_MOD_RTOSNET)
+#define DBG_RTOSNET_INF(fmt, ...) __DBG_MOD_SEV_TEMPLATE(RTOSNET, INF, fmt, ## __VA_ARGS__)
+#else
+#define DBG_RTOSNET_INF(fmt, ...)
+#endif
+
+#if (CONFIG_LOG_LEVEL >= AIC_SEV_VRB) && (CONFIG_LOG_MODULES & AIC_MOD_RTOSNET)
+#define DBG_RTOSNET_VRB(fmt, ...) __DBG_MOD_SEV_TEMPLATE(RTOSNET, VRB, fmt, ## __VA_ARGS__)
+#else
+#define DBG_RTOSNET_VRB(fmt, ...)
 #endif
 
 /* ================================================================

@@ -63,3 +63,17 @@ static int aicwf_wifi_power_on(void)
 #else
     INIT_BOARD_EXPORT(aicwf_wifi_power_on);
 #endif
+
+/**
+ * @brief Platform init entry required by the new host library (g1ee8f3f/20261110)
+ *
+ * Called by aic_wifi_demo_test() (platform/wifi/wifi_port_plt.c) before
+ * wifi_driver_init(). The actual board-level power-on sequence is done earlier
+ * at boot by aicwf_wifi_power_on() (INIT_PREV_EXPORT / INIT_BOARD_EXPORT above);
+ * here we only make sure the power pin / IO expander is initialized.
+ * aicwf_platform_pwr_wifi_pin_init() is idempotent, so a second call is safe.
+ */
+void aic_platform_init(void)
+{
+    aicwf_platform_pwr_wifi_pin_init();
+}

@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2018-2026 AICSemi Ltd.
+ * SPDX-FileCopyrightText: 2025 SiFli Technologies(Nanjing) Co., Ltd
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -36,6 +36,6 @@
     #define dbg_vsprintf  vsprintf
 #endif
 
-/* 注: aicwf_dbg_snprintf 为平台 porting 接口 (plat_port.h 声明, plat_port.c 实现),
- * 驱动侧直接调用该平台函数, 不在此定义同名宏, 避免与 stdio/平台函数声明冲突 */
+/* Note: aicwf_dbg_snprintf is a platform porting interface (declared in plat_port.h, implemented in plat_port.c);
+ * the driver calls that platform function directly, so no same-name macro is defined here to avoid clashing with stdio/platform declarations */
 #endif /* _AIC_COMPILER_H_ */

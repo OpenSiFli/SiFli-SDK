@@ -1,7 +1,11 @@
 /*
- * Copyright (C) 2018-2024 AICSemi Ltd.
+ * SPDX-FileCopyrightText: 2025 SiFli Technologies(Nanjing) Co., Ltd
  *
  * SPDX-License-Identifier: Apache-2.0
+ */
+
+/*
+ * Copyright (C) 2018-2024 AICSemi Ltd.
  *
  * HCI wrapper: H4 send + RX queue. Bus is aic_bt_sdio / uart / usb.
  */
@@ -46,6 +50,8 @@ static rtos_semaphore s_rx_sem;
 static rtos_task_handle s_rx_task;
 static rtos_mutex s_rx_mu;
 static aic_hci_rx_cb_t s_rx_cb;
+/* [BUGFIX] (upstreamed common fix): BLUEDROID vhci whole-frame H4 callback (mutually exclusive with s_rx_cb) */
+static aic_hci_rx_h4_cb_t s_rx_h4_cb;
 static struct hci_pkt s_rxq[HCI_RX_Q_DEPTH];
 static struct hci_pkt s_rx_work;
 static uint32_t s_rxq_head;
@@ -136,7 +142,11 @@ hci_rx_task(void *arg)
             {
                 continue;
             }
-            if (s_rx_cb != NULL)
+            if (s_rx_h4_cb != NULL)
+            {
+                s_rx_h4_cb(s_rx_work.data, s_rx_work.len);
+            }
+            else if (s_rx_cb != NULL)
             {
                 s_rx_cb(s_rx_work.data[0], &s_rx_work.data[1],
                         (uint16_t)(s_rx_work.len - 1u));
@@ -149,6 +159,24 @@ void
 aic_hci_set_rx_cb(aic_hci_rx_cb_t cb)
 {
     s_rx_cb = cb;
+}
+
+int
+aic_hci_send_h4(const uint8_t *h4, uint32_t len)
+{
+    /* [BUGFIX] (upstreamed common fix): h4[0] is the H4 type; pass the whole frame straight to the transport layer */
+    if (h4 == NULL || len < 1u || len > HCI_H4_MAX)
+    {
+        return -1;
+    }
+    return hci_tr_send(h4, len);
+}
+
+void
+aic_hci_set_rx_h4_cb(aic_hci_rx_h4_cb_t cb)
+{
+    /* [BUGFIX] (upstreamed common fix): whole-frame H4 receive dispatch (takes precedence over s_rx_cb in hci_rx_task) */
+    s_rx_h4_cb = cb;
 }
 
 int
@@ -214,12 +242,12 @@ aic_hci_deinit(void)
         return 0;
     }
 
-    /* close the ingress first: FW data arriving later is not queued nor passed up */
+    /* Close the entry first: FW data arriving later is no longer queued or passed to upper layers */
     s_inited = 0;
     s_rx_cb = NULL;
+    s_rx_h4_cb = NULL;
 
-    /* ask the hci_rx task to exit (it blocks on the semaphore, so signal once to
-     * wake it up); it then deletes itself and clears its handle */
+    /* Ask the hci_rx task to exit (it blocks on the semaphore, so signal once more to wake it); it then deletes itself and clears its handle */
     s_rx_stop = 1;
     if (s_rx_sem != NULL)
     {
@@ -231,14 +259,12 @@ aic_hci_deinit(void)
     }
     if (s_rx_task != NULL)
     {
-        /* fallback: if the task did not exit as expected, delete it forcibly so
-         * that it does not stay blocked on the semaphore about to be released */
+        /* Fallback: force-delete the task if it did not exit as expected, so it does not stay blocked on a semaphore about to be freed */
         aicwf_rtos_task_delete(s_rx_task);
         s_rx_task = NULL;
     }
 
-    /* wait one tick so that tr_rx (fhost_rx_task context), which may still be in
-     * the rxq_put critical section, finishes before the objects are released */
+    /* Wait a tick so a tr_rx (fhost_rx_task context) possibly inside the rxq_put critical section finishes before the objects are freed */
     aicwf_rtos_msleep(1);
     if (s_rx_sem != NULL)
     {

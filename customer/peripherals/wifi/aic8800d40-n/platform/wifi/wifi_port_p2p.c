@@ -38,14 +38,14 @@ struct aic_p2p_cfg aic_wifi_p2p_cfg =
 };
 
 /**
- * @brief Start the P2P (WiFi Direct) function
+ * @brief Start P2P (WiFi Direct)
  *
- * Starts the P2P GO (Group Owner) after configuring the P2P device name, SSID and password.
- * Empty parameters keep the existing configuration unchanged.
+ * Configure the P2P device name, SSID and password, then start the P2P GO (Group Owner).
+ * NULL arguments leave the corresponding existing configuration unchanged.
  *
- * @param dev_name P2P device name (optional; NULL keeps the current value)
- * @param ssid     P2P group SSID (optional; NULL keeps the current value)
- * @param passwd   P2P group password (optional; NULL keeps the current value)
+ * @param dev_name P2P device name (optional; NULL keeps the old value)
+ * @param ssid     P2P group SSID (optional; NULL keeps the old value)
+ * @param passwd   P2P group passphrase (optional; NULL keeps the old value)
  * @return >=0 on success, <0 on failure
  */
 int app_wlan_p2p_start(const char *dev_name, const char *ssid, const char *passwd)
@@ -59,9 +59,12 @@ int app_wlan_p2p_start(const char *dev_name, const char *ssid, const char *passw
     }
     if (ssid)
     {
+        size_t ssid_len = strlen(ssid);
+        if (ssid_len > sizeof(aic_wifi_p2p_cfg.aic_p2p_ssid.array))
+            return -1;
         memset(aic_wifi_p2p_cfg.aic_p2p_ssid.array, 0, sizeof(aic_wifi_p2p_cfg.aic_p2p_ssid.array));
-        strncpy((char *)aic_wifi_p2p_cfg.aic_p2p_ssid.array, ssid, sizeof(aic_wifi_p2p_cfg.aic_p2p_ssid.array) - 1);
-        aic_wifi_p2p_cfg.aic_p2p_ssid.length = strlen((char *)aic_wifi_p2p_cfg.aic_p2p_ssid.array);
+        memcpy(aic_wifi_p2p_cfg.aic_p2p_ssid.array, ssid, ssid_len);
+        aic_wifi_p2p_cfg.aic_p2p_ssid.length = (uint8_t)ssid_len;
     }
     if (passwd)
     {
@@ -80,14 +83,14 @@ int app_wlan_p2p_start(const char *dev_name, const char *ssid, const char *passw
 
     if (ret >= 0)
     {
-        /* switch_mode may already have set APP2P; do not overwrite the combined value */
+        /* switch_mode may already have set APP2P; do not overwrite the combined mode */
         if (aicwf_wifi_dev.wifi_mode != WIFI_MODE_APP2P)
             aicwf_wifi_dev.wifi_mode = WIFI_MODE_P2P;
     }
     else
     {
-        /* start failure: first clean up the half-started state (when wlan_start_p2p succeeds but GROUP_ADD
-         * fails, p2p_started=1 and wpa iface/netif/dhcp must be reclaimed via stop), then roll back the mode */
+        /* start failed: first clean up the half-started state (when wlan_start_p2p succeeds but
+         * GROUP_ADD fails, p2p_started=1 and the wpa iface/netif/dhcp must be reclaimed via stop), then roll back the mode */
         aic_wifi_stop_p2p();
         if (aicwf_wifi_dev.wifi_mode == WIFI_MODE_APP2P)
             aicwf_wifi_dev.wifi_mode = WIFI_MODE_AP;
@@ -100,8 +103,8 @@ int app_wlan_p2p_start(const char *dev_name, const char *ssid, const char *passw
 }
 
 /**
- * @brief Stop the P2P function
- * @return Return value of aic_wifi_stop_p2p()
+ * @brief Stop P2P
+ * @return return value of aic_wifi_stop_p2p()
  */
 int app_wlan_p2p_stop(void)
 {
@@ -114,10 +117,17 @@ int app_wlan_p2p_stop(void)
         return 0;
     }
 
+    /* [BUGFIX] (reset common backport) Reject inside the reset/close window
+     * (avoids hanging on an ack from a stopped driver) */
+    if (!wifi_driver_op_allow(__func__))
+    {
+        return -1;
+    }
+
     ret = aic_wifi_stop_p2p();
     if (ret == 0)
     {
-        /* stop succeeded, restore the remaining peer mode (P2P stopped in APP2P -> AP) */
+        /* stop succeeded: restore the remaining peer mode (P2P stopped in APP2P -> AP) */
         if (aicwf_wifi_dev.wifi_mode == WIFI_MODE_APP2P)
             aicwf_wifi_dev.wifi_mode = WIFI_MODE_AP;
         else

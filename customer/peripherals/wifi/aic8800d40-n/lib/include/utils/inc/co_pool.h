@@ -1,11 +1,15 @@
+/*
+ * SPDX-FileCopyrightText: 2025 SiFli Technologies(Nanjing) Co., Ltd
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 /**
  ****************************************************************************************
  *
  * @file co_pool.h
  *
  * Copyright (C) RivieraWaves 2011-2019
- *
- * SPDX-License-Identifier: Apache-2.0
  *
  * @brief File Containing:
  *                         - The declaration of the structures which are involved in the

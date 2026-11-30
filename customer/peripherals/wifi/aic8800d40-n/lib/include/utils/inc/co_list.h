@@ -1,11 +1,15 @@
+/*
+ * SPDX-FileCopyrightText: 2025 SiFli Technologies(Nanjing) Co., Ltd
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 /**
  ****************************************************************************************
  *
  * @file co_list.h
  *
  * Copyright (C) RivieraWaves 2011-2019
- *
- * SPDX-License-Identifier: Apache-2.0
  *
  * @brief Common list structures definitions
  *
@@ -60,12 +64,15 @@ struct co_list
 
 ///co Doubly-linked list node
 
+#ifndef AIC_CO_LIST_NODE_T_DEFINED
+#define AIC_CO_LIST_NODE_T_DEFINED
 typedef struct list_node_t
 {
     struct list_node_t *prev;
     struct list_node_t *next;
     void *data;
 } list_node_t;
+#endif
 
 /*
  * FUNCTION DECLARATIONS

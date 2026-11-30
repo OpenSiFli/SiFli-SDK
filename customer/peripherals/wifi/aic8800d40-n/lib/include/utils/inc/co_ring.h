@@ -1,3 +1,9 @@
+/*
+ * SPDX-FileCopyrightText: 2025 SiFli Technologies(Nanjing) Co., Ltd
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 /**
  ****************************************************************************************
  *
@@ -6,8 +12,6 @@
  * @brief definition of co_ring_array structure and related macros.
  *
  * Copyright (C) RivieraWaves 2011-2019
- *
- * SPDX-License-Identifier: Apache-2.0
  *
  ****************************************************************************************
  */
@@ -35,7 +39,7 @@
 // for NULL
 #include <stddef.h>
 
-// for __INLINE
+// for __STATIC_INLINE
 #include "compiler.h"
 
 // for assertions
@@ -71,7 +75,7 @@ struct co_ring
  * @param[in]   max_count   Number of elements in the ring.
  ****************************************************************************************
  */
-__INLINE void co_ring_init(struct co_ring *ring, uint8_t max_count)
+__STATIC_INLINE void co_ring_init(struct co_ring *ring, uint8_t max_count)
 {
     // sanity check
     AIC_ASSERT_ERR(ring != NULL);
@@ -90,7 +94,7 @@ __INLINE void co_ring_init(struct co_ring *ring, uint8_t max_count)
  * @param[in] ring  Pointer to the ring instance.
  ****************************************************************************************
  */
-__INLINE void co_ring_write(struct co_ring *ring)
+__STATIC_INLINE void co_ring_write(struct co_ring *ring)
 {
     // sanity check
     AIC_ASSERT_ERR(ring != NULL);
@@ -113,7 +117,7 @@ __INLINE void co_ring_write(struct co_ring *ring)
  * @param[in] ring Pointer to the ring instance.
  ****************************************************************************************
  */
-__INLINE void co_ring_read(struct co_ring *ring)
+__STATIC_INLINE void co_ring_read(struct co_ring *ring)
 {
     // sanity check
     AIC_ASSERT_ERR(ring != NULL);
@@ -139,7 +143,7 @@ __INLINE void co_ring_read(struct co_ring *ring)
  * @return true is the ring is empty, false otherwise.
  ****************************************************************************************
  */
-__INLINE bool co_ring_empty(struct co_ring *ring)
+__STATIC_INLINE bool co_ring_empty(struct co_ring *ring)
 {
     // sanity check
     AIC_ASSERT_ERR(ring != NULL);
@@ -155,7 +159,7 @@ __INLINE bool co_ring_empty(struct co_ring *ring)
  * @return true is the ring is full, false otherwise.
  ****************************************************************************************
  */
-__INLINE bool co_ring_full(struct co_ring *ring)
+__STATIC_INLINE bool co_ring_full(struct co_ring *ring)
 {
     // sanity check
     AIC_ASSERT_ERR(ring != NULL);

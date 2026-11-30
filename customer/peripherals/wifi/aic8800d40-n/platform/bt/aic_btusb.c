@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2018-2026 AICSemi Ltd.
+ * SPDX-FileCopyrightText: 2025 SiFli Technologies(Nanjing) Co., Ltd
  *
  * SPDX-License-Identifier: Apache-2.0
  */

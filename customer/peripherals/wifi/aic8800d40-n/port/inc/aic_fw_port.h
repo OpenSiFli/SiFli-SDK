@@ -41,10 +41,10 @@ enum aic_fw
     FW_ADID_8800D80_U02,
     FMACFW_8800D80,
     FMACFW_8800D80_U02,
-    FMACFW_8800D80_H_U02,           /* SDIO standard version */
-    FMACFW_8800D80_H_U02_IPC,       /* SDIO IPC version (CONFIG_FOR_IPCAM) */
-    FMACFW_8800D80_H_U02_USB,       /* USB standard version */
-    FMACFW_8800D80_H_U02_USB_IPC,   /* USB IPC version */
+    FMACFW_8800D80_H_U02,           /* SDIO standard build */
+    FMACFW_8800D80_H_U02_IPC,       /* SDIO IPC build (CONFIG_FOR_IPCAM) */
+    FMACFW_8800D80_H_U02_USB,       /* USB standard build */
+    FMACFW_8800D80_H_U02_USB_IPC,   /* USB IPC build */
     FMACFW_RF_8800D80,
     FMACFW_RF_8800D80_U02,
     FW_PATCH_8800D80,
@@ -52,7 +52,7 @@ enum aic_fw
     FW_PATCH_TABLE_8800D80,
     FW_PATCH_TABLE_8800D80_U02,
     FW_PATCH_8800D80_U02_EXT,
-    FW_PATCH_8800D80_U02_EXT1,      /* ext patch of BT patch table id=1 (new firmware set declares 2 ext patches) */
+    FW_PATCH_8800D80_U02_EXT1,      /* ext patch with id=1 in the BT patch table (new firmware sets declare 2 exts) */
     FMACFW_CALIB_8800DC_U02,
     FMACFW_CALIB_8800DC_H_U02,
     FMACFW_PATCH_8800DC_H_U02,
@@ -66,7 +66,7 @@ enum aic_fw
     FW_PATCH_8800D80N_U02_EXT,
     FW_PATCH_8800D80N_U02C_EXT,
     LMACFW_RF_8800D80N,
-    LMACFW_RF_8800D80N_I,           /* 8819i (chip_id upper 2 bits = 0xC0) RF test firmware */
+    LMACFW_RF_8800D80N_I,           /* 8819i (top 2 bits of chip_id = 0xC0) RF test firmware */
     /* D80N RFTEST BT firmware (Linux fw_patch_8800d80n_rf_u02*.bin, CPMODE_TEST only) */
     FW_PATCH_8800D80N_RF_U02,
     FW_PATCH_8800D80N_RF_U02_EXT,
@@ -83,7 +83,7 @@ enum aic_fw
     FMACFW_PATCH_TBL_8800D80N_U02C,
     FMACFW_CINIT_8800D80N_U02C,
     FMACFW_CALIB_8800D80N_U02C,
-    /* AIC8800D80X2 (U05 baseline, 2T2R) — WiFi + BT firmware */
+    /* AIC8800D80X2 (U05 baseline, 2T2R) - WiFi + BT firmware */
     FMACFW_8800D80X2,
     LMACFW_RF_8800D80X2,
     FW_ADID_8800D80X2_U05,
@@ -95,6 +95,13 @@ enum aic_fw
     FW_ADID_8800DC_U02H,
     FW_PATCH_8800DC_U02H,
     FW_PATCH_TABLE_8800DC_U02H,
+    /* DL-N U03: independent patch/CINIT/calibration set. */
+    FMACFW_PATCH_8800DLN_U03,
+    FMACFW_PATCH_TBL_8800DLN_U03,
+    FMACFW_CINIT_8800DLN_U03,
+    FMACFW_CALIB_8800DLN_U03,
+    LMACFW_RF_8800DLN,
+    LMACFW_RF_8800DLN_RFCALIB,
 };
 
 /* Firmware data — platform must provide implementations */

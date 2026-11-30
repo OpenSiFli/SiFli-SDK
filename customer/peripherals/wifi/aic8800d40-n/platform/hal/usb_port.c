@@ -7,19 +7,19 @@
  *
  * USB platform port stub implementation (Plan B).
  *
- * Compared with the Linux reference driver (aicwf_usb.c), USB does not need the following SDIO concepts:
+ * Unlike the Linux reference driver (aicwf_usb.c), USB has no SDIO concepts:
  *   - CMD52/CMD53 register access (USB uses bulk URBs)
  *   - claim_host/release_host (USB has no SDIO host concept)
  *   - readsb/writesb (USB uses URB bulk in/out)
- *   - release_ep2 (SDIO function 2 release, no such concept in USB)
+ *   - release_ep2 (frees SDIO function 2; not applicable to USB)
  *   - host_enable_isr/set_irq_handler/interrupt_init/isr (USB uses URB completion)
  *
- * This file implements the platform interfaces declared in usb_port.h (CO -> Port downstream).
- * Port -> CO upstream callbacks (aicwf_usb_rx_complete / aicwf_usb_tx_complete)
- * are implemented in usb_co.c and invoked by the Port layer on URB completion.
+ * This file implements the platform API declared in usb_port.h (CO → Port down).
+ * The Port → CO uplink callbacks (aicwf_usb_rx_complete / aicwf_usb_tx_complete)
+ * are implemented in usb_co.c and called from the Port URB complete path.
  *
- * Each interface is accompanied by a Linux reference implementation (wrapped in #if 0) for comparison during real implementation.
- * Reference Linux source: aicwf_usb.c (under android_driver/USB/driver_fw/.../aic8800_fdrv/)
+ * Each API carries a Linux reference implementation (wrapped in #if 0) for comparison.
+ * Reference Linux source: aicwf_usb.c (android_driver/USB/driver_fw/.../aic8800_fdrv/)
  */
 
 // ==========================================================================
@@ -30,7 +30,7 @@
 #include <hcd.h>
 #include "sys_api.h"
 // ==========================================================================
-// [PLATFORM] AIC project internal headers below, normally no need to modify
+// [PLATFORM] AIC project internal headers below, normally not modified
 // ==========================================================================
 #include "usb_port.h"
 #include "usb_def.h"
@@ -40,12 +40,12 @@
 #include <string.h>
 #include "aic_log.h"
 
-/* Boundary: the platform layer must never include host internal headers (layer_common/inc, etc.).
- * Port -> CO upstream interfaces (aicwf_usb_rx_complete / aicwf_usb_tx_complete, etc.)
- * are implemented by host usb_co.c; the symbols live in the driver library; declarations go in usb_port.h (public porting interface).
- * TODO: [AIC8800-PORT] complete the following in usb_co.c during USB bring-up:
- *       rx_buf_get/put, tx_queue, tx_flowctrl, rx_submit_all_urb_ symbols,
- *       and declare them publicly in usb_port.h. */
+/* Include boundary: the platform layer must never include host internals
+ * (layer_common/inc etc.). The Port → CO uplink API (aicwf_usb_rx_complete /
+ * aicwf_usb_tx_complete etc.) is implemented in host usb_co.c and lives in the
+ * driver library; declarations stay in usb_port.h (public port API).
+ * TODO: [AIC8800-PORT] during USB bring-up add the missing symbols
+ *       (rx_buf_get/put, tx_queue, tx_flowctrl, rx_submit_all_urb_, etc.). */
 
 #ifdef CONFIG_USB_SUPPORT
 
@@ -67,7 +67,7 @@
 #define AIC_PRODUCT_ID_DW           0xc18d
 #define AIC_PRODUCT_ID_DC_USB       0x88dc
 
-/* TX URB watermarks (flow control) — tight embedded memory, start with a smaller pool for bring-up */
+/* TX URB watermarks (flow control) - embedded RAM is tight, start with a small pool */
 #define AICWF_USB_TX_LOW_WATER      8
 #define AICWF_USB_TX_HIGH_WATER     48
 #define AICWF_USB_TX_URBS           64
@@ -76,7 +76,7 @@
 /* Number of RX URBs */
 #define AICWF_USB_RX_URBS           16
 
-/* AIC8800 USB endpoint default addresses (resolved dynamically at probe; these are the defaults) */
+/* AIC8800 USB endpoint default addresses (resolved at probe; used as defaults) */
 #define AIC_USB_BULK_IN_EP_ADDR     0x81
 #define AIC_USB_BULK_OUT_EP_ADDR    0x01
 
@@ -87,9 +87,9 @@ int  msgcfm_poll_en = 1;
 uint8_t usb_unexcept_test = 0;
 struct aic_usb_dev g_aic_usb_dev = {0,};
 
-/* Runtime chipmatch globals + getter — the same symbol set as sdio_port.c;
- * only one *_port.c is built per bus type, so no duplicate definitions (declarations in sys_api.h).
- * Filled at probe time with the aicwf_usb_pid_to_chipid() result;
+/* Runtime chipmatch globals + getter - same symbol set as sdio_port.c;
+ * each bus build compiles only one *_port.c, so no duplicate definitions
+ * (declarations in sys_api.h). Filled at probe from aicwf_usb_pid_to_chipid();
  * AICWF_CHIPID_UNMATCHED means no match; aicwf_get_chipid() in wifi_if.c
  * prefers the runtime match result. */
 uint16_t g_runtime_chipid = AICWF_CHIPID_UNMATCHED;
@@ -102,20 +102,20 @@ uint16_t aicwf_get_runtime_chipid(void)
 }
 
 /* RT-Thread USB device management */
-/* RTOS primitives all go through the rtos_port abstraction (rtos_semaphore/aicwf_rtos_*);
- * RT-Thread only hosts the USB host stack (usb.h/hcd.h); rt_ primitives are no longer used directly */
+/* RTOS primitives go through the rtos_port abstraction (rtos_semaphore/
+ * aicwf_rtos_*); RT-Thread only provides the USB host stack (usb.h/hcd.h) */
 static struct usb_device    *s_udev = NULL;
 static struct usb_interface *s_intf = NULL;
 static unsigned int         s_bulk_in_pipe = 0;
 static unsigned int         s_bulk_out_pipe = 0;
-/* 8d81 WLAN if has 4 bulk endpoints: the second pair is MSG (command/CFM), matching Linux MSG_EP */
+/* 8d81 WLAN if has 4 bulk EPs: the second pair is MSG (cmd/CFM), as Linux MSG_EP */
 static unsigned int         s_msg_in_pipe = 0;
 static unsigned int         s_msg_out_pipe = 0;
 static rtos_semaphore       s_msg_sema;
 static int                  s_msg_busy = 0;
 static int                  s_msg_finished = 0;
 
-/* TX/RX buffers and URB pool */
+/* TX/RX buffers and URB pools */
 static struct urb           *s_tx_urbs[AICWF_USB_TX_URBS];
 static uint8_t              *s_tx_bufs[AICWF_USB_TX_URBS];
 static uint8_t              s_tx_urb_busy[AICWF_USB_TX_URBS];
@@ -132,7 +132,7 @@ static volatile int         s_expect_reconnect = 0;
 static rtos_semaphore       s_reconnect_sem;
 static int                  s_reconnect_sem_inited = 0;
 
-/* Prototype for the CO layer init function (called from probe) */
+/* Prototype for the CO init function (called from probe) */
 extern int aicwf_usb_dev_init(struct aic_usb_dev *usbdev);
 
 extern unsigned char aicwifi_usb_rxdata_mode;
@@ -147,23 +147,23 @@ extern unsigned char aicwifi_usb_rxdata_mode;
 #define usb_endpoint_xfer_bulk(ep_desc) (((ep_desc)->bmAttributes & USB_ENDPOINT_XFERTYPE_MASK) == USB_ENDPOINT_XFER_BULK)
 
 /* ================================================================ */
-/*  CO -> Port downstream interface implementation                  */
+/*  CO → Port downlink implementation                               */
 /* ================================================================ */
 
 /* ================================================================ */
-/*  USB function initialization                                    */
-/*  Corresponding Linux:                                           */
-/*    aicwf_usb_probe (call order)                                 */
-/*      -> aicwf_parse_usb       (endpoint parsing)                */
-/*      -> aicwf_usb_init        (URB pool + sync primitives)      */
+/*  USB function initialization                                      */
+/*  Linux equivalent:                                                */
+/*    aicwf_usb_probe (call order)                                   */
+/*      → aicwf_parse_usb       (endpoint parsing)                   */
+/*      → aicwf_usb_init        (URB pool + sync primitives)         */
 /* ================================================================ */
 
 #if 0
 /* ==================== Linux reference implementation ==================== */
 
-/* (1) endpoint parsing — walk the interface descriptor to find bulk in/out endpoints
- *     set up bulk_in_pipe / bulk_out_pipe (optional msg_in_pipe / msg_out_pipe)
- *     no register is configured; endpoint numbers are discovered from the descriptor */
+/* (1) endpoint parsing - walk the interface descriptor to find bulk in/out EPs
+ *     and set up bulk_in_pipe / bulk_out_pipe (optional msg_in_pipe/out_pipe)
+ *     No registers touched; endpoint numbers come from the descriptor */
 static int aicwf_parse_usb(struct aic_usb_dev *usb_dev, struct usb_interface *interface)
 {
     struct usb_interface_descriptor *interface_desc;
@@ -245,7 +245,7 @@ exit:
     return ret;
 }
 
-/* (2) RX URB allocation — AICWF_USB_RX_URBS=20 bulk IN URBs, added to rx_free_list */
+/* (2) RX URB allocation - AICWF_USB_RX_URBS=20 bulk IN URBs, queued on rx_free_list */
 static int aicwf_usb_alloc_rx_urb(struct aic_usb_dev *usb_dev)
 {
     int i;
@@ -266,8 +266,8 @@ err:
     return -ENOMEM;
 }
 
-/* (3) TX URB allocation — AICWF_USB_TX_URBS=200 bulk OUT URBs, added to tx_free_list
- *     an extra aggregation skb is allocated in CONFIG_USB_TX_AGGR mode */
+/* (3) TX URB allocation - AICWF_USB_TX_URBS=200 bulk OUT URBs, queued on tx_free_list
+ *     In CONFIG_USB_TX_AGGR mode an aggregation skb is allocated as well */
 static int aicwf_usb_alloc_tx_urb(struct aic_usb_dev *usb_dev)
 {
     int i;
@@ -297,8 +297,8 @@ err:
  *     - init_usb_anchor (rx_submitted)
  *     - spin_lock_init (tx_free_lock/tx_post_lock/rx_free_lock/tx_flow_lock)
  *     - INIT_LIST_HEAD (rx_free_list/tx_free_list/tx_post_list)
- *     - allocate the RX/TX URB pools + msg_out_urb
- *     - no register is configured */
+ *     - Allocate the RX/TX URB pools + msg_out_urb
+ *     - No registers are configured */
 static int aicwf_usb_init(struct aic_usb_dev *usb_dev)
 {
     int ret = 0;
@@ -341,7 +341,7 @@ error:
     aicwf_usb_deinit(usb_dev);
     return ret;
 }
-#endif /* 0 — end of Linux reference implementation */
+#endif /* 0 - end of Linux reference implementation */
 
 static uint16_t aicwf_usb_pid_to_chipid(uint16_t vid, uint16_t pid)
 {
@@ -354,9 +354,9 @@ static uint16_t aicwf_usb_pid_to_chipid(uint16_t vid, uint16_t pid)
         USB_DEVICEID = pid;
         return PRODUCT_ID_AIC8800D80;
     case AIC_PRODUCT_ID_D80X2:
-    case AIC_PRODUCT_ID_D40X2: /* D40X2 (0x8D92) shares the driver with D80X2 (matching Linux) */
-        /* Match Linux aicloadfw_chipmatch: X2 series PIDs must pair with VID 0x368B;
-         * a VID mismatch is reported as unmatched (no fallback to D80, avoiding a wrong D80 firmware load) */
+    case AIC_PRODUCT_ID_D40X2: /* D40X2 (0x8D92) shares the D80X2 driver (as Linux) */
+        /* Match Linux aicloadfw_chipmatch: X2-series PIDs require VID 0x368B;
+         * a VID mismatch means no match (no D80 fallback, avoiding wrong FW) */
         if (vid == AIC_VENDOR_ID_AIC_V2)
         {
             USB_DEVICEID = pid;
@@ -377,14 +377,14 @@ static uint16_t aicwf_usb_pid_to_chipid(uint16_t vid, uint16_t pid)
     }
 }
 
-/* TX URB completion callback (HCD giveback runs in ISR) */
+/* TX URB completion callback (HCD giveback runs in ISR context) */
 static void aicwf_usb_tx_complete_cb(struct urb *urb)
 {
     uint8_t ep = (uint8_t)(long)urb->context;
     int status = urb->status;
     int i;
 
-    /* Mark the URB as idle */
+    /* Mark the URB idle */
     for (i = 0; i < AICWF_USB_TX_URBS; i++)
     {
         if (s_tx_urbs[i] == urb)
@@ -406,8 +406,8 @@ static void aicwf_usb_tx_complete_cb(struct urb *urb)
     aicwf_usb_tx_complete(ep, status);
 }
 
-/* RX URB completion callback (HCD giveback runs in ISR)
- * Keep protocol processing short: hand the data to the CO layer to copy and queue and wake the RX task, then resubmit the URB immediately. */
+/* RX URB completion callback (HCD giveback runs in ISR context)
+ * Keep it short: hand off to CO for copy/enqueue and RX task wakeup, resubmit at once. */
 static void aicwf_usb_rx_complete_cb(struct urb *urb)
 {
     uint8_t *buf = (uint8_t *)urb->transfer_buffer;
@@ -428,7 +428,7 @@ static void aicwf_usb_rx_complete_cb(struct urb *urb)
 
     if (status == 0 && len > 0)
     {
-        /* Match the SDIO bus-level trace point (DRV_TRG_SDIO@sdio_port.c): bracket the RX data hand-off to the CO layer */
+        /* Same bus-level debug hook as SDIO (DRV_TRG_SDIO@sdio_port.c): wrap CO handoff */
         aicwf_plat_gpio_trigger(DRV_TRG_USB, 1);
         aicwf_usb_rx_complete(buf, len);
         aicwf_plat_gpio_trigger(DRV_TRG_USB, 0);
@@ -441,10 +441,10 @@ static void aicwf_usb_rx_complete_cb(struct urb *urb)
     }
 
     /*
-     * Only stop resubmitting on a real disconnect or error.
-     * Note: while s_expect_reconnect is armed the device still exchanges data on
-     * bootrom (FW block-write CFM); RX URBs must keep being submitted, otherwise
-     * the RX pool drains after ~AICWF_USB_RX_URBS successful receives and commands time out.
+     * Stop resubmitting only on a real disconnect/error.
+     * Note: while s_expect_reconnect is armed the device still transfers on
+     * bootrom (FW block-write CFM), so RX URBs must keep being submitted;
+     * otherwise the RX pool drains after ~AICWF_USB_RX_URBS packets -> cmd timeout.
      */
     if (status != 0 || s_udev == NULL)
     {
@@ -463,10 +463,10 @@ static void aicwf_usb_rx_complete_cb(struct urb *urb)
 }
 
 /*
- * 8d81 (WiFi+BT) enumerates as 3 interfaces: WLAN is Vendor 0xff/0xff/0xff,
- * the others are BT. Only accept WLAN, otherwise WiFi commands go to the BT port
- * (causing bt acl rx len err on the chip side and no CFM for MM_SET_STACK_START).
- * Matches the interface class filtering in Linux aicwf_parse_usb().
+ * 8d81 (WiFi+BT) enumerates as 3 interfaces: WLAN is vendor 0xff/0xff/0xff,
+ * the rest are BT. Only claim WLAN, or WiFi commands go to the BT port
+ * (chip logs "bt acl rx len err", host MM_SET_STACK_START gets no CFM).
+ * Matches the interface class filter in Linux aicwf_parse_usb().
  */
 static int aicwf_usb_is_wlan_intf(struct usb_interface *intf)
 {
@@ -556,9 +556,9 @@ static int aicwf_parse_usb_endpoints(struct usb_interface *intf)
 /**
  * aicwf_usb_func_init - USB function initialization (RT-Thread implementation)
  *
- * Called only by aicwf_usb_host_init() (wifi_init_cmd path).
- * probe only claims the device; this allocates the URB pool and prepares TX/RX.
- * If the driver was not matched during enumeration, claim by VID/PID once here.
+ * Called only from aicwf_usb_host_init() (wifi_init_cmd path).
+ * probe only claims the device; here we allocate the URB pools and prepare I/O.
+ * If enumeration did not bind the driver, claim once more by VID/PID here.
  */
 int aicwf_usb_func_init(uint16_t chipid, struct aic_usb_dev *usbdev)
 {
@@ -591,7 +591,7 @@ int aicwf_usb_func_init(uint16_t chipid, struct aic_usb_dev *usbdev)
                     __func__, dev, hub, dev ? dev->config : NULL);
         if (dev && dev->config && dev->config[0].interface[0])
         {
-            /* Only claim the device; do not call usb_device_add (it recurses into probe) */
+            /* Claim only; do not call usb_device_add (it recurses into probe) */
             aicwf_usb_set_device(dev, dev->config[0].interface[0]);
             usb_set_intfdata(dev->config[0].interface[0], &g_aic_usb_dev);
         }
@@ -605,7 +605,7 @@ int aicwf_usb_func_init(uint16_t chipid, struct aic_usb_dev *usbdev)
     DBG_USB_INF("%s: chipid=0x%04x vid=%04x pid=%04x\n", __func__, chipid,
                 s_udev->descriptor.idVendor, s_udev->descriptor.idProduct);
 
-    /* Initialize sync primitives (rtos_port abstraction; counting semaphore: max=pool depth, init=63 since URB0 is reserved for MSG) */
+    /* Create sync primitives (rtos_port; counting sem: max=pool, init=63 leaves URB0 for MSG) */
     aicwf_rtos_semaphore_create(&s_msg_sema, "aic_msg", 1, 0);
     aicwf_rtos_semaphore_create(&s_tx_free_sema, "aic_txfree",
                                 AICWF_USB_TX_URBS, AICWF_USB_TX_URBS - 1);
@@ -679,7 +679,7 @@ err_free:
 
 /**
  * aicwf_usb_set_device - called by USB probe to set the USB device handle
- * This function must be called from the platform USB driver probe callback
+ * Must be called from the platform USB driver probe callback
  */
 int aicwf_usb_set_device(struct usb_device *udev, struct usb_interface *intf)
 {
@@ -699,18 +699,18 @@ int aicwf_usb_set_device(struct usb_device *udev, struct usb_interface *intf)
     return 0;
 }
 
-#if 0  /* Original stub implementation — superseded by the full implementation below */
+#if 0  /* Original stub - replaced by the full implementation below */
 int aicwf_usb_drv_register(void)
 {
     DBG_USB_INF("%s: AIC8800 USB WiFi driver ready\n", __func__);
     return 0;
 }
-#endif /* 0 — RT-Thread USB driver registration, see INIT_APP_EXPORT at the end of the file */
+#endif /* 0 - RT-Thread USB driver registration at end of file */
 
 #if 0
 /* ==================== Linux reference implementation ==================== */
-/* TX URB submission — usb_fill_bulk_urb + usb_submit_urb
- * used by the msg path (aicwf_usb_bus_txmsg) and the data path (aicwf_usb_bus_txdata) */
+/* TX URB submission - usb_fill_bulk_urb + usb_submit_urb
+ * Used by the msg path (aicwf_usb_bus_txmsg) and data path (aicwf_usb_bus_txdata) */
 static int aicwf_usb_bus_txmsg(struct device *dev, u8 *msg, uint len)
 {
     struct aicwf_bus *bus_if = dev_get_drvdata(dev);
@@ -780,7 +780,7 @@ static int aicwf_usb_bus_txdata(struct device *dev, struct sk_buff *skb)
     usb_dev->tx_free_count--;
     spin_unlock_bh(&usb_dev->tx_free_lock);
 
-    /* Prepend the 4-byte usb_header */
+    /* Prepend the 4B usb_header */
     hdr = (u16 *)skb_push(skb, 4);
     hdr[0] = cpu_to_le16(skb->len);
     hdr[1] = cpu_to_le16(USB_TYPE_DATA);
@@ -802,7 +802,7 @@ static int aicwf_usb_bus_txdata(struct device *dev, struct sk_buff *skb)
     }
     return ret;
 }
-#endif /* 0 — end of Linux reference implementation */
+#endif /* 0 - end of Linux reference implementation */
 
 /**
  * aicwf_usb_submit_tx_urb - submit a TX bulk OUT URB (RT-Thread implementation)
@@ -896,8 +896,8 @@ int aicwf_usb_submit_tx_urb(uint8_t ep, uint8_t *buf, uint32_t len)
 }
 
 /**
- * aicwf_usb_submit_tx_data - single DATA packet: prepend the 4-byte USB header while copying
- * matches Linux aicwf_usb_bus_txdata / skb_push(4)
+ * aicwf_usb_submit_tx_data - single DATA packet: add the 4B USB header on copy
+ * Mirrors Linux aicwf_usb_bus_txdata / skb_push(4)
  */
 int aicwf_usb_submit_tx_data(uint8_t *payload, uint32_t payload_len)
 {
@@ -953,13 +953,13 @@ int aicwf_usb_submit_tx_data(uint8_t *payload, uint32_t payload_len)
 }
 
 /**
- * aicwf_usb_wait_tx_msg_complete - wait synchronously for TX msg completion (RT-Thread implementation)
+ * aicwf_usb_wait_tx_msg_complete - wait for TX msg completion (RT-Thread impl)
  */
 int aicwf_usb_wait_tx_msg_complete(uint32_t timeout_ms)
 {
     int ret;
 
-    /* timeout is in ms, converted to ticks by the rtos_port abstraction; returns 0 on success */
+    /* timeout is in ms, converted to ticks by rtos_port; 0 = success */
     ret = aicwf_rtos_semaphore_wait(s_msg_sema, (int)timeout_ms);
     s_msg_busy = 0;
 
@@ -980,9 +980,9 @@ uint32_t aicwf_usb_tx_free_count(void)
 
 #if 0
 /* ==================== Linux reference implementation ==================== */
-/* RX URB submission — usb_fill_bulk_urb(bulk_in_pipe) + usb_submit_urb
- * bulk IN URBs stay resident; the complete callback aicwf_usb_rx_complete handles received data
- * this is the core mechanism that replaces the SDIO interrupt in USB */
+/* RX URB submission - usb_fill_bulk_urb(bulk_in_pipe) + usb_submit_urb
+ * bulk IN URBs are persistent; the complete callback aicwf_usb_rx_complete
+ * handles received data - the core USB mechanism replacing SDIO interrupts */
 static int aicwf_usb_submit_rx_urb(struct aic_usb_dev *usb_dev,
                                    struct aicwf_usb_buf *usb_buf)
 {
@@ -1046,7 +1046,7 @@ static void aicwf_usb_rx_submit_all_urb(struct aic_usb_dev *usb_dev)
     }
     usb_dev->rx_prepare_ready = true;
 }
-#endif /* 0 — end of Linux reference implementation */
+#endif /* 0 - end of Linux reference implementation */
 
 /**
  * aicwf_usb_rx_submit_all - submit all RX bulk IN URBs (RT-Thread implementation)
@@ -1063,8 +1063,8 @@ int aicwf_usb_rx_submit_all(void)
     }
 
     /*
-     * With MSG IN: the upper half of the RX URBs uses msg_in (for CFM), the lower half uses data bulk_in.
-     * On 8d80 bootrom with only 2 EPs, msg_in=0 and everything goes through bulk_in.
+     * With MSG IN: the upper half of the RX URBs uses msg_in (for CFM), the
+     * rest use bulk_in. On 8d80 bootrom with only 2 EPs msg_in=0, all bulk_in.
      */
     if (s_msg_in_pipe)
         msg_rx_n = AICWF_USB_RX_URBS / 2;
@@ -1102,19 +1102,19 @@ int aicwf_usb_rx_submit_all(void)
 
 #if 0
 /* ==================== Linux reference implementation ==================== */
-/* URB cancel logic — from aicwf_usb_cancel_all_urbs_ (aicwf_usb.c:1920)
- * used to cancel all pending URBs on disconnect/bus_stop.
+/* URB cancellation - from aicwf_usb_cancel_all_urbs_ (aicwf_usb.c:1920)
+ * Cancels all pending URBs on disconnect/bus_stop.
  *
- * Note: RTOSes usually lack the Linux anchor mechanism (usb_kill_anchored_urbs);
- * when porting, maintain your own submitted URB list and walk it on disconnect,
- * calling the platform's usb_kill_urb equivalent API (cancel and wait for completion).
+ * Note: RTOS ports usually lack the Linux anchor (usb_kill_anchored_urbs), so
+ * keep your own list of submitted URBs and walk it on disconnect, calling the
+ * platform equivalent of usb_kill_urb (cancel and wait for the completion cb).
  *
- * TX URB cancel: walk tx_post_list (submitted but not yet completed URBs)
- *   - call usb_kill_urb for each one (wait synchronously for complete to return)
- *   - in CONFIG_USB_NO_TRANS_DMA_MAP mode, also free the DMA buffer
+ * TX URB cancel: walk tx_post_list (submitted but not completed)
+ *   - call usb_kill_urb for each (wait for complete synchronously)
+ *   - CONFIG_USB_NO_TRANS_DMA_MAP also frees the DMA buffer
  * RX URB cancel: usb_kill_anchored_urbs(&rx_submitted)
- *   - cancel all bulk IN URBs anchored to rx_submitted
- * msg_out_urb cancel: usb_kill_urb(msg_out_urb) (separate msg URB)
+ *   - cancels every bulk IN URB anchored on rx_submitted
+ * msg_out_urb cancel: usb_kill_urb(msg_out_urb) (dedicated msg URB)
  */
 static void aicwf_usb_cancel_all_urbs_(struct aic_usb_dev *usb_dev)
 {
@@ -1157,9 +1157,9 @@ static void aicwf_usb_cancel_all_urbs_(struct aic_usb_dev *usb_dev)
 #endif
 }
 
-/* URB pool release — from aicwf_usb_deinit (aicwf_usb.c:1993)
- * called after cancel_all_urbs to free the URB pool memory.
- * Note: deinit only frees the URB pool, it does not kill (kill is done by cancel_all_urbs).
+/* URB pool release - from aicwf_usb_deinit (aicwf_usb.c:1993)
+ * Called after cancel_all_urbs to free the URB pool memory.
+ * Note: deinit only frees pools, it does not kill (cancel_all_urbs does).
  */
 static void aicwf_usb_free_urb(struct list_head *q, spinlock_t *qlock)
 {
@@ -1196,10 +1196,10 @@ static void aicwf_usb_deinit(struct aic_usb_dev *usbdev)
     usb_free_urb(usbdev->msg_out_urb);
 }
 
-/* Full disconnect flow — from aicwf_usb_disconnect (aicwf_usb.c:2559)
- * call order: bus_deinit -> usb_deinit (free URB pool) -> release the dev structure
- * Note: aicwf_deinit_sem works together with RX complete so that disconnect waits for
- *       all pending URB completions to return, avoiding NULL pointer dereferences.
+/* Full disconnect flow - from aicwf_usb_disconnect (aicwf_usb.c:2559)
+ * Order: bus_deinit → usb_deinit (free URB pools) → release the dev struct
+ * Note: aicwf_deinit_sem cooperates with RX complete to make disconnect wait
+ *       for all pending URB completions, avoiding use-after-free.
  */
 static void aicwf_usb_disconnect(struct usb_interface *intf)
 {
@@ -1225,7 +1225,7 @@ static void aicwf_usb_disconnect(struct usb_interface *intf)
     up(&aicwf_deinit_sem);
     atomic_set(&aicwf_deinit_atomic, 1);
 }
-#endif /* 0 — end of Linux URB kill/deinit reference implementation */
+#endif /* 0 - end of Linux URB kill/deinit reference implementation */
 
 /**
  * aicwf_usb_kill_all_tx_urb - cancel all TX URBs (RT-Thread implementation)
@@ -1267,7 +1267,7 @@ void aicwf_usb_kill_all_rx_urb(void)
 }
 
 /**
- * aicwf_usb_deinit - release the URB pool and resources
+ * aicwf_usb_deinit - release the URB pools and resources
  */
 void aicwf_usb_deinit(void)
 {
@@ -1325,23 +1325,23 @@ void aicwf_usb_deinit(void)
 }
 
 /* ================================================================ */
-/*  Port -> CO upstream callbacks — Linux reference implementation     */
-/*  Implemented in usb_co.c, called on Port layer URB completion    */
+/*  Port → CO uplink callbacks - Linux reference implementation      */
+/*  Real implementation in usb_co.c, called on URB complete          */
 /* ================================================================ */
 
 #if 0
 /* ==================== Linux reference implementation ==================== */
-/* TX URB completion callback — from aicwf_usb_tx_complete (aicwf_usb.c:214)
- * called when a Port layer bulk OUT URB completes, to notify the CO layer.
+/* TX URB completion callback - from aicwf_usb_tx_complete (aicwf_usb.c:214)
+ * Called when a Port bulk OUT URB completes, to notify CO.
  *
  * Core logic:
- *   1. free the skb associated with usb_buf (non-AGGR) or the aligned buf
- *   2. recycle usb_buf into tx_free_list via aicwf_usb_tx_queue (tx_free_count++)
- *   3. flow-control wakeup: if tx_free_count > HIGH_WATER and tbusy is set, clear tbusy and
- *      call aicwf_usb_tx_flowctrl(rwnx_hw, false) to wake the TX queue
+ *   1. Free the skb associated with usb_buf (non-AGGR) or the aligned buffer
+ *   2. Recycle usb_buf to tx_free_list via aicwf_usb_tx_queue (tx_free_count++)
+ *   3. Flow-control wakeup: if tx_free_count > HIGH_WATER and tbusy, clear tbusy
+ *      and call aicwf_usb_tx_flowctrl(rwnx_hw, false) to wake the TX queue
  *
- * RTOS port: call aicwf_usb_tx_complete(ep, status) from the platform URB completion callback
- *            the CO layer handles msg wait wakeup and flow-control state
+ * RTOS port: call aicwf_usb_tx_complete(ep, status) from the URB complete cb
+ *            CO handles msg-wait wakeup and flow-control state
  */
 static void aicwf_usb_tx_complete(struct urb *urb)
 {
@@ -1393,21 +1393,21 @@ static void aicwf_usb_tx_complete(struct urb *urb)
     spin_unlock_irqrestore(&usb_dev->tx_flow_lock, flags);
 }
 
-/* RX URB completion callback — from aicwf_usb_rx_complete (aicwf_usb.c:351, non-PREALLOC version)
- * called when a Port layer bulk IN URB completes, to report received data to the CO layer.
+/* RX URB completion callback - from aicwf_usb_rx_complete (aicwf_usb.c:351, non-PREALLOC)
+ * Called when a Port bulk IN URB completes; reports the data to CO.
  *
- * Core logic (non-PREALLOC, non-REASSEMBLE simplified path):
- *   1. error check: urb->status != 0 or actual_length == 0 -> free skb + resubmit URB
- *   2. length check: actual_length > transfer_buffer_length -> free + resubmit
- *   3. queue data: skb_put(skb, actual_length) -> aicwf_rxframe_enqueue(rxq, skb)
- *   4. wake RX task: atomic_inc(rx_cnt); if rx_cnt==1 (queue went from empty to non-empty) ->
- *      complete(&busrx_trgg) wakes usb_busrx_thread (which calls aicwf_process_rxframes)
- *   5. URB recycle: aicwf_usb_rx_buf_put (return to rx_free_list) + resubmit URB
+ * Core logic (non-PREALLOC, simplified non-REASSEMBLE path):
+ *   1. Error check: urb->status != 0 or actual_length == 0 -> free skb + resubmit
+ *   2. Length check: actual_length > transfer_buffer_length -> free + resubmit
+ *   3. Enqueue: skb_put(skb, actual_length) -> aicwf_rxframe_enqueue(rxq, skb)
+ *   4. Wake RX task: atomic_inc(rx_cnt); if rx_cnt==1 (queue went non-empty) ->
+ *      complete(&busrx_trgg) wakes usb_busrx_thread (calls aicwf_process_rxframes)
+ *   5. URB recycle: aicwf_usb_rx_buf_put (back to rx_free_list) + resubmit
  *
- * Key: RX URBs are **always** resubmitted in complete (continuous receive model).
- *       An RTOS port must submit another receive at the end of the callback so the RX pipeline never stalls.
+ * Key: RX URBs are **always** resubmitted in complete (persistent receive model).
+ *       RTOS ports must submit again at the end of the callback to keep the pipeline.
  *
- * CONFIG_USB_RX_REASSEMBLE: large-packet cross-URB reassembly (omitted in this reference block, see the original file)
+ * CONFIG_USB_RX_REASSEMBLE: large-packet cross-URB reassembly (omitted here)
  */
 static void aicwf_usb_rx_complete(struct urb *urb)
 {
@@ -1440,11 +1440,11 @@ static void aicwf_usb_rx_complete(struct urb *urb)
         aicwf_usb_rx_buf_put(usb_dev, usb_buf);
         if (urb->status < 0)
         {
-            return;  /* error: do not resubmit, wait for disconnect synchronization */
+            return;  /* Error: do not resubmit, wait for disconnect sync */
         }
         else
         {
-            aicwf_usb_rx_submit_all_urb_(usb_dev);  /* resubmit */
+            aicwf_usb_rx_submit_all_urb_(usb_dev);  /* Resubmit */
             return;
         }
     }
@@ -1465,14 +1465,14 @@ static void aicwf_usb_rx_complete(struct urb *urb)
         spin_unlock_irqrestore(&rx_priv->rxqlock, flags);
         atomic_inc(&rx_priv->rx_cnt);
 
-        /* rx_cnt==1: queue went from empty to non-empty, wake the RX processing thread */
+        /* rx_cnt==1: queue went from empty to non-empty, wake the RX thread */
         if (atomic_read(&rx_priv->rx_cnt) == 1)
         {
             complete(&rx_priv->usbdev->bus_if->busrx_trgg);
         }
 
         aicwf_usb_rx_buf_put(usb_dev, usb_buf);
-        aicwf_usb_rx_submit_all_urb_(usb_dev);  /* continuous receive: resubmit URB */
+        aicwf_usb_rx_submit_all_urb_(usb_dev);  /* Persistent RX: resubmit URB */
     }
     else
     {
@@ -1480,27 +1480,18 @@ static void aicwf_usb_rx_complete(struct urb *urb)
         aicwf_usb_rx_buf_put(usb_dev, usb_buf);
     }
 }
-#endif /* 0 — end of Port -> CO callback Linux reference implementation */
-
-/* ---- OOB (normally unused on USB, kept for special platforms) ---- */
-
-#ifdef CONFIG_OOB
-void aicwf_usb_oob_enable(void)
-{
-    DBG_USB_INF("%s: stub (no-op)\n", __func__);
-}
-#endif /* CONFIG_OOB */
+#endif /* 0 - end of Port → CO callback Linux reference implementation */
 
 /* ================================================================ */
-/*  USB Host Driver registration (RT-Thread USB core)              */
+/*  USB Host Driver registration (RT-Thread USB core)               */
 /* ================================================================ */
 
 /**
- * aicwf_usb_probe - USB device insertion probe callback
+ * aicwf_usb_probe - USB device attach probe callback
  *
  * Only claims the device and parses endpoints; no URB allocation here.
- * The URB pool and bus start are handled by wifi_init_cmd -> aicwf_usb_host_init.
- * On re-enumeration after the FW soft-disconnect, the reconnect recovery path is taken.
+ * The URB pool and bus start are done by wifi_init_cmd → aicwf_usb_host_init.
+ * After FW start, a soft-disconnect re-enumeration takes the reconnect path.
  */
 static int aicwf_usb_probe(struct usb_interface *intf,
                            const struct usb_device_id *id)
@@ -1515,8 +1506,8 @@ static int aicwf_usb_probe(struct usb_interface *intf,
                 __func__, intf->usb_dev->descriptor.idVendor, pid,
                 s_expect_reconnect);
 
-    /* Skip non-WLAN interfaces such as BT. Return 0: this driver does not claim it and enumeration continues;
-     * do not clear s_expect_reconnect, leave it for the real WLAN if to finish reconnection. */
+    /* Skip non-WLAN interfaces such as BT. Return 0: we do not claim, enumeration
+     * continues; leave s_expect_reconnect for the real WLAN if to finish reconnect. */
     if (!aicwf_usb_is_wlan_intf(intf))
     {
         struct usb_interface_descriptor *d = &intf->altsetting[0].desc;
@@ -1525,7 +1516,7 @@ static int aicwf_usb_probe(struct usb_interface *intf,
                     d->bInterfaceClass, d->bInterfaceSubClass,
                     d->bInterfaceProtocol);
 #ifdef AIC_FEATURE_BT
-        /* The RT-Thread USB core matches only the first driver; the BT if must be handed over here */
+        /* RT-Thread USB core matches only the first driver; hand BT if over here */
         {
             extern int aic_btusb_try_bind(struct usb_interface * i);
             if (d->bInterfaceClass == USB_CLASS_WIRELESS_CONTROLLER)
@@ -1535,7 +1526,7 @@ static int aicwf_usb_probe(struct usb_interface *intf,
         return 0;
     }
 
-    /* Re-enumeration after the FW soft-disconnect: restore pipes and notify the waiting thread */
+    /* Re-enumeration after FW soft-disconnect: restore pipes and wake waiters */
     if (s_expect_reconnect)
     {
         ret = aicwf_usb_set_device(intf->usb_dev, intf);
@@ -1589,10 +1580,10 @@ static int aicwf_usb_probe(struct usb_interface *intf,
 }
 
 /**
- * aicwf_usb_disconnect - USB device removal disconnect callback
+ * aicwf_usb_disconnect - USB device detach disconnect callback
  *
- * Soft-disconnect after FW start_app: only clear the device handle and stop URBs, keep the URB pool for re-enumeration.
- * Real removal: full deinit.
+ * soft-disconnect after FW start_app: clear the device handle and stop URBs
+ * only, keeping the URB pool for re-enumeration. Real detach: full deinit.
  */
 static void aicwf_usb_disconnect(struct usb_interface *intf)
 {
@@ -1612,13 +1603,13 @@ static void aicwf_usb_disconnect(struct usb_interface *intf)
 
     if (!s_expect_reconnect)
     {
-        /* Real removal: free the URB pool */
+        /* Real detach: release the URB pool */
         aicwf_usb_deinit();
     }
 }
 
 /**
- * aicwf_usb_expect_reconnect - called before start_app to prepare for the soft-disconnect
+ * aicwf_usb_expect_reconnect - call before start_app to arm for soft-disconnect
  */
 void aicwf_usb_expect_reconnect(void)
 {
@@ -1627,7 +1618,7 @@ void aicwf_usb_expect_reconnect(void)
         aicwf_rtos_semaphore_create(&s_reconnect_sem, "aic_reconn", 1, 0);
         s_reconnect_sem_inited = 1;
     }
-    /* Drain any leftover signal (timeout=0 means non-blocking trytake semantics) */
+    /* Drain stale signals (timeout=0 means a non-blocking trytake) */
     while (aicwf_rtos_semaphore_wait(s_reconnect_sem, 0) == AIC_RTOS_SUCCESS)
     {
         /* drain */
@@ -1637,7 +1628,7 @@ void aicwf_usb_expect_reconnect(void)
 }
 
 /**
- * aicwf_usb_wait_reconnect - wait for re-enumeration after the soft-disconnect
+ * aicwf_usb_wait_reconnect - wait for re-enumeration after soft-disconnect
  * @timeout_ms: timeout in milliseconds
  * Return: 0 on success, negative on timeout/failure
  */
@@ -1656,7 +1647,7 @@ int aicwf_usb_wait_reconnect(uint32_t timeout_ms)
         return -ENODEV;
     }
 
-    /* Already claimed by probe reconnect */
+    /* Already reclaimed by probe */
     if (s_udev != NULL && !s_expect_reconnect)
     {
         DBG_USB_INF("%s: already reclaimed\n", __func__);
@@ -1676,12 +1667,12 @@ int aicwf_usb_wait_reconnect(uint32_t timeout_ms)
         {
             DBG_USB_INF("%s: reconnected ok (elapsed=%u)\n",
                         __func__, elapsed);
-            /* Wait for the chip's open done / host_ready (a few hundred ms) before sending LMAC commands */
+            /* Wait for open done / host_ready (a few hundred ms) before LMAC cmds */
             aicwf_rtos_msleep(500);
             return 0;
         }
 
-        /* Actively poll the root hub; do not scan ports too often to avoid disturbing enumeration */
+        /* Kick the root hub; do not scan ports too often, it disturbs enumeration */
         if (hcd)
         {
             usb_hcd_poll_rh_status(hcd);
@@ -1699,7 +1690,7 @@ int aicwf_usb_wait_reconnect(uint32_t timeout_ms)
             return 0;
         }
 
-        /* Every ~1s: dump port status + bypass lookup for 8d81/8d83 */
+        /* Every ~1 s: log port status + bypass-search for 8d81/8d83 */
         if (hub && s_udev == NULL && ((elapsed / slice_ms) % 5 == 4))
         {
             uint16_t pst = 0, pch = 0;
@@ -1714,7 +1705,7 @@ int aicwf_usb_wait_reconnect(uint32_t timeout_ms)
             {
                 DBG_USB_INF("%s: port1 status=0x%04x change=0x%04x @%ums\n",
                             __func__, pst, pch, elapsed);
-                /* Restore VBUS immediately if it was lost unexpectedly (bit8=PORT_POWER) */
+                /* Restore VBUS at once if it dropped (bit8 = PORT_POWER) */
                 if (!(pst & 0x0100))
                 {
                     DBG_USB_INF("%s: PORT_POWER clear, force power-on\n",
@@ -1731,7 +1722,7 @@ int aicwf_usb_wait_reconnect(uint32_t timeout_ms)
                 {
                     struct usb_interface *wif = NULL;
                     unsigned ifn;
-                    /* Find WLAN on a multi-interface device; do not assume interface[0] (usually BT) */
+                    /* Find WLAN on multi-interface devices; interface[0] is often BT */
                     for (ifn = 0; ifn < USB_MAXINTERFACES; ifn++)
                     {
                         struct usb_interface *cand =
@@ -1762,8 +1753,8 @@ int aicwf_usb_wait_reconnect(uint32_t timeout_ms)
         }
 
         /*
-         * Still no device after ~5s: power-cycle VBUS once (the HCD must allow Set POWER while disconnected).
-         * A power-cycle that comes too early may interrupt module bootstrap; verify the PORT_POWER bit after power-on.
+         * No device after ~5 s: power-cycle VBUS once (HCD must allow Set POWER
+         * while disconnected); too early a cycle can break boot - check PORT_POWER.
          */
         if (hub && !power_cycled && elapsed >= 5000 && s_udev == NULL)
         {
@@ -1813,7 +1804,7 @@ int aicwf_usb_wait_reconnect(uint32_t timeout_ms)
     return -ETIMEDOUT;
 }
 
-/* USB device ID table — bootrom 8d80 + operational 8d81/8d83 */
+/* USB device ID table - bootrom 8d80 + runtime 8d81/8d83 */
 static const struct usb_device_id aicwf_usb_ids[] =
 {
     { USB_DEVICE(AIC_VENDOR_ID, AIC_PRODUCT_ID_D80) },
@@ -1874,6 +1865,6 @@ void aicwf_usb_drv_unregister(void)
     usb_deregister(&aicwf_usb_driver);
 }
 
-/* Auto init — board-level board_startup.c calls aicwf_usb_drv_register() before usb_init() */
+/* Auto init - board_startup.c calls aicwf_usb_drv_register() before usb_init() */
 
 #endif /* CONFIG_USB_SUPPORT */

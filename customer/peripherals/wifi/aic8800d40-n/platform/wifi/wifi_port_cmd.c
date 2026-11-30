@@ -11,6 +11,12 @@
 #include "wifi_port_priv.h"
 #include "wifi_api.h"
 #include "bt_api.h"
+#include "aic_bt_host.h" /* Unified BT host entry (reverse sync 2026-10-21) */
+/* [BUGFIX] (common backport): scan APIs are provided by BLUEDROID only, so other BT host configs cannot mis-reference them */
+#ifdef AIC_BT_HOST_BLUEDROID
+    #include "aic_bt_gap.h"     /* blescan: BLE scan entry */
+    #include "aic_bt_classic.h" /* btscan: BT classic inquiry entry */
+#endif
 #ifdef AIC_HCI_OVER_UART
     #include "aic_bt_uart.h"
 #endif
@@ -27,20 +33,20 @@
 #include <stdlib.h>
 
 /*
- * Number of leading placeholder tokens before the command (declares the cmd start position).
+ * Number of leading placeholder tokens (command start offset).
  *
- * Some platform Shell/AT frameworks prepend a placeholder token to the real command
- * (e.g. "wifi iperf ..."); in that case the placeholder must be skipped, so set it to 1;
- * if the platform command itself is the first token of the line (e.g. "iperf ..."), set it to 0.
+ * Some platforms' Shell/AT frameworks prepend a placeholder token before the
+ * real command (e.g. "wifi iperf ..."), so skip it by setting this to 1; if the
+ * platform command is the first token of the line (e.g. "iperf ..."), set 0.
  *
- * Defaults to 1; the actual value depends on the porting platform (see docs/aic8800-porting/SKILL.md).
+ * Defaults to 1; the actual value depends on the ported platform (see aidoc/skill/aic8800-porting/SKILL.md).
  */
 #ifndef AICWF_CMD_SKIP_PREFIX
     #define AICWF_CMD_SKIP_PREFIX  1
 #endif
 
 /**
- * @brief CLI command response callback, returns the result through the AT interface
+ * @brief CLI command response callback; returns the result through the AT interface
  * @param rsp Command response string
  */
 static void aicwf_app_wlan_cli_cmd_cb(char *rsp)
@@ -49,12 +55,12 @@ static void aicwf_app_wlan_cli_cmd_cb(char *rsp)
 }
 
 /**
- * @brief Parse the AT command argument string
+ * @brief Parse an AT command argument string
  *
- * Parses a space/tab separated command string into an argv array,
- * modifying the string in place (separating each argument with '\0').
+ * Parses a space/tab-separated command string into an argv array,
+ * modifying the string in place ('\0' terminates each argument).
  *
- * @param cmd  Input command string (will be modified)
+ * @param cmd  Input command string (modified in place)
  * @param argv Output array of argument pointers
  * @return Number of arguments (argc)
  */
@@ -89,28 +95,28 @@ static int aicwf_app_wlan_cmd_parse_argv(char *cmd, char *argv[])
 /**
  * @brief WiFi AT command dispatcher
  *
- * Parses the AT command string and dispatches it to the sub-command handlers.
- * Supported commands include:
+ * Parses the AT command string and dispatches it to the per-subcommand handlers.
+ * Supported commands:
  * - aicrftest: RF test
  * - switch: mode switch
  * - stainfo/stanum/stalist: STA information query
- * - uapst: state query
+ * - uapst: status query
  * - mac: MAC address read/write
- * - mem: memory information/resource management
- * - info: version and chip information
+ * - mem: memory info / resource management
+ * - info: version and chip info
  * - wps: WPS operations
- * - ps/pp: power save/power control
+ * - ps/pp: power save / power control
  * - temp: temperature read
- * - dpd: DPD (digital pre-distortion)
- * - shut: shutdown/restart control
+ * - dpd: DPD (digital predistortion)
+ * - shut: shutdown / restart control
  * - fw: firmware version
- * - filter: MAC filter
- * - sta: STA connect/scan
+ * - filter: MAC filtering
+ * - sta: STA connect / scan
  * - rssi: RSSI read
- * - ap: AP start/stop
+ * - ap: AP start / stop
  * - agg: aggregation configuration
  * - cca: CCA threshold setting
- * - 5g: 5GHz configuration
+ * - 5g: 5 GHz configuration
  * - fixrate: fixed rate
  * - btstart: Bluetooth start
  * - p2pstart: P2P start
@@ -120,6 +126,39 @@ static int aicwf_app_wlan_cmd_parse_argv(char *cmd, char *argv[])
  * @param athandle  AT interface handle
  * @param chan_num  Channel number
  */
+
+/* [PLATFORM] Demo regulatory domain tables (sample data; trim/extend for the target
+ * sales region; the effective logic lives in host aic_wifi_regdom_set()).
+ * flags values match the host internal definitions (the platform side does not
+ * include host internal headers):
+ *   bit0 = CHAN_NO_IR  (no transmit)   = 0x01
+ *   bit2 = CHAN_RADAR  (DFS radar)     = 0x04
+ * Rule {first_chan, chan_cnt, power, flags}: band is derived from first_chan (<=14 is 2.4G) */
+static const aic_wifi_regdom_t demo_regdoms[] =
+{
+    {
+        "00", 5, { {  1, 14, 20, 0x00}, { 36,  4, 20, 0x00}, { 52,  4, 20, 0x05},
+            {100, 12, 20, 0x05}, {149,  5, 20, 0x00}
+        }
+    },
+    {
+        "CA", 5, { {  1, 11, 30, 0x00}, { 36,  4, 17, 0x00}, { 52,  4, 23, 0x05},
+            {100, 12, 24, 0x05}, {149,  5, 30, 0x00}
+        }
+    },
+    {
+        "CN", 4, { {  1, 13, 20, 0x00}, { 36,  4, 23, 0x00}, { 52,  4, 23, 0x05},
+            {149,  5, 30, 0x00}
+        }
+    },
+    {
+        "US", 5, { {  1, 11, 30, 0x00}, { 36,  4, 17, 0x00}, { 52,  4, 23, 0x05},
+            {100, 11, 24, 0x05}, {149,  5, 30, 0x00}
+        }
+    },
+};
+#define DEMO_REGDOM_CNT  (sizeof(demo_regdoms) / sizeof(demo_regdoms[0]))
+
 void aic_wifi_cmd(char *atcmd, unsigned int athandle, unsigned char chan_num)
 {
     int argc, ret = 0, i;
@@ -144,7 +183,7 @@ void aic_wifi_cmd(char *atcmd, unsigned int athandle, unsigned char chan_num)
         DBG_APP_ERR("cmd error\n");
         goto end;
     }
-    /* Skip the leading placeholder token(s) so argv[0] points to the real command name */
+    /* Skip the leading placeholder token so argv[0] points to the real command name */
     for (i = 0; i < argc - AICWF_CMD_SKIP_PREFIX; i++)
     {
         argv[i] = argv[i + AICWF_CMD_SKIP_PREFIX];
@@ -414,6 +453,10 @@ void aic_wifi_cmd(char *atcmd, unsigned int athandle, unsigned char chan_num)
     {
         uint32_t op;
         op = strtoul(argv[1], NULL, 10);
+        /* 222/666/999 are SDIO bus fault simulation values that write the SDIO-only
+         * variable sdio_unexcept_test; non-SDIO builds have no such symbol and fall
+         * to the default branch and ignore them */
+#ifdef CONFIG_SDIO_SUPPORT
         if (op == 222)
         {
             sdio_unexcept_test = 1;
@@ -427,11 +470,16 @@ void aic_wifi_cmd(char *atcmd, unsigned int athandle, unsigned char chan_num)
             sdio_unexcept_test = 0;
         }
         else
+#endif
         {
             wifi_driver_action(op);
         }
 
+#ifdef CONFIG_SDIO_SUPPORT
         sprintf(rsp, "+OK: %d %d\n", op, sdio_unexcept_test);
+#else
+        sprintf(rsp, "+OK: %d\n", op);
+#endif
         aicwf_ATRESP(athandle, 1, 0, rsp);
     }
     else if (os_strcmp(argv[0], "fw") == 0)
@@ -516,7 +564,7 @@ void aic_wifi_cmd(char *atcmd, unsigned int athandle, unsigned char chan_num)
             wifi_ap_cfg.enable_acs = strtoul(argv[5], NULL, 10);
             wifi_ap_cfg.channel =  strtoul(argv[6], NULL, 10);
             wifi_ap_cfg.sercurity_type = strtoul(argv[7], NULL, 10);
-            /* On success app_wlan_bss_config sets wifi_mode=AP internally; on failure the mode state is left untouched */
+            /* On success app_wlan_bss_config sets wifi_mode=AP internally; failure leaves the mode state untouched */
             app_wlan_bss_config(1);
         }
         else if (os_strcmp(argv[1], "stop") == 0)
@@ -542,7 +590,7 @@ void aic_wifi_cmd(char *atcmd, unsigned int athandle, unsigned char chan_num)
     }
     else if (os_strcmp(argv[0], "bare_bypass") == 0)
     {
-        /* [backport EC] Runtime switch for the pure TCP ACK reorder bypass (rwnx_utils.c) */
+        /* [backport EC] runtime switch for the pure TCP ACK reorder bypass (rwnx_utils.c) */
         extern uint8_t aicwifi_bare_bypass;
         int value = strtoul(argv[1], NULL, 10);
         if (value <= 1)
@@ -566,13 +614,101 @@ void aic_wifi_cmd(char *atcmd, unsigned int athandle, unsigned char chan_num)
         reqt.auto_cca_en = 0;
         reqt.hwconfig_id = 0;
         reqt.cca20p_rise_th = r;
-        reqt.cca20s_fall_th = r;
+        reqt.cca20s_rise_th = r;
         reqt.cca20p_fall_th = f;
         reqt.cca20s_fall_th = f;
 
         aic_wifi_set_cca_threshold_param(&reqt);
 
         sprintf(rsp, "+OK r:%d f:%d\n", r, f);
+        aicwf_ATRESP(athandle, 1, 0, rsp);
+    }
+    else if (os_strcmp(argv[0], "edca") == 0)
+    {
+        /* EDCA TXOP configuration (vendor CHANNEL_ACCESS_REQ, TXOP bitfield only).
+         * Params: <txop_bk> <txop_be> <txop_vi> <txop_vo> (decimal, unit 32us)
+         *   - 0 = leave that AC unchanged (FW skips the AC when edca word=0)
+         *   - Writes TXOP only (bit[27:12]); the low 12 bits (CW/AIFS) stay 0:
+         *     by the FW global/VIF merge rule, CW/AIFS keep the VIF default values
+         *   - retry/rts/long_nav/cfe/ccademod_th all 0 = no change */
+        extern int aic_wifi_set_channel_access_param(struct aic_mm_set_channel_access_req * req);
+        struct aic_mm_set_channel_access_req reqt;
+        int txop[4];
+        int i;
+
+        if (argc < 5)
+        {
+            sprintf(rsp, "+ERR edca: need 4 args\n");
+            aicwf_ATRESP(athandle, 1, 0, rsp);
+            goto end;
+        }
+
+        memset(&reqt, 0, sizeof(reqt));
+        reqt.hwconfig_id = 0;
+        for (i = 0; i < 4; i++)
+        {
+            char *endptr;
+            long parsed = strtol(argv[1 + i], &endptr, 10);
+            if (endptr == argv[1 + i] || *endptr != '\0' || parsed < 0 || parsed > 0xFFFF)
+            {
+                sprintf(rsp, "+ERR edca: invalid txop\n");
+                aicwf_ATRESP(athandle, 1, 0, rsp);
+                goto end;
+            }
+            txop[i] = (int)parsed;
+            reqt.edca[i] = (uint32_t)txop[i] << 12;
+        }
+
+        if (aic_wifi_set_channel_access_param(&reqt) != 0)
+        {
+            sprintf(rsp, "+ERR edca: firmware rejected parameters\n");
+            aicwf_ATRESP(athandle, 1, 0, rsp);
+            goto end;
+        }
+
+        sprintf(rsp, "+OK edca txop:%d %d %d %d\n", txop[0], txop[1], txop[2], txop[3]);
+        aicwf_ATRESP(athandle, 1, 0, rsp);
+    }
+    else if (os_strcmp(argv[0], "regdom") == 0)
+    {
+        /* [PLATFORM] Regulatory domain configuration demo: without arguments list
+         * the built-in table, with a 2-char argument push the matching domain (the
+         * table is sample data maintained per sales region; the effective logic is
+         * in the host layer) */
+        unsigned int i;
+
+        if (argc < 2)
+        {
+            for (i = 0; i < DEMO_REGDOM_CNT; i++)
+            {
+                sprintf(rsp, "regdom support:%s\n", demo_regdoms[i].cc);
+                aicwf_ATRESP(athandle, 1, 0, rsp);
+            }
+            goto end;
+        }
+
+        if (os_strlen(argv[1]) != 2)
+        {
+            sprintf(rsp, "+ERR regdom: cc len must be 2\n");
+            aicwf_ATRESP(athandle, 1, 0, rsp);
+            goto end;
+        }
+
+        for (i = 0; i < DEMO_REGDOM_CNT; i++)
+        {
+            if ((argv[1][0] == demo_regdoms[i].cc[0]) &&
+                    (argv[1][1] == demo_regdoms[i].cc[1]))
+            {
+                if (aic_wifi_regdom_set(&demo_regdoms[i]) == 0)
+                    sprintf(rsp, "+OK regdom cc:%s\n", argv[1]);
+                else
+                    sprintf(rsp, "+ERR regdom: set fail\n");
+                aicwf_ATRESP(athandle, 1, 0, rsp);
+                goto end;
+            }
+        }
+
+        sprintf(rsp, "+ERR regdom: cc not found\n");
         aicwf_ATRESP(athandle, 1, 0, rsp);
     }
     else if (os_strcmp(argv[0], "5g") == 0)
@@ -641,29 +777,42 @@ void aic_wifi_cmd(char *atcmd, unsigned int athandle, unsigned char chan_num)
     else if (os_strcmp(argv[0], "btstart") == 0)
     {
 #ifdef AIC_HCI_OVER_UART
-        /* UART HCI backend entry (aic_hci.c maps hci_tr_* at compile time): open UART + start
-         * the H4 reassembly task, idempotent; on the NimBLE path aic_hci_init also reaches here via hci_tr_start */
+        /* UART HCI backend entry (aic_hci.c maps hci_tr_* at compile time): opens
+         * the UART and starts the H4 reassembly task, idempotent; aic_hci_init also lands here via hci_tr_start */
         (void)aic_bt_uart_hci_start();
 #endif
-#if defined(AIC_FEATURE_NIMBLE)
-        /* On the SDIO/UART mailbox path the BLE stack is started automatically by wifi_port_plt during WiFi bring-up;
-         * this also covers a manual restart after btstop (nimble_stack_start is idempotent) */
-        extern int nimble_stack_start(void);
-        (void)nimble_stack_start();
-#endif
+        /* On the SDIO/UART mailbox path, wifi_port_plt brings up the BT stack along with WiFi;
+         * this also covers a manual restart after btstop (unified entry, reverse sync 2026-10-21) */
+        (void)aic_bt_host_start();
         aicwf_ATRESP(athandle, 1, 0, "+OK");
     }
     else if (os_strcmp(argv[0], "btstop") == 0)
     {
-#if defined(AIC_FEATURE_NIMBLE)
-        /* Stop BLE: stop advertising -> exit host task -> stop HCI RX, and reset the idempotent flag so it can restart.
-         * BLE only, no impact on WiFi (the shared fhost_rx_task is protected on the wlan_if.c side). */
-        extern int nimble_stack_stop(void);
-        aicwf_ATRESP(athandle, 1, 0, (nimble_stack_stop() == 0) ? "+OK" : "+ERR");
-#else
-        aicwf_ATRESP(athandle, 1, 0, "+ERR");
-#endif
+        /* Stops the BT host: NIMBLE stops advertising -> exits host task -> stops HCI RX; BLUEDROID clears enable.
+         * Touches BT only, WiFi is unaffected (the shared fhost_rx_task is protected on the wlan_if.c side). */
+        aicwf_ATRESP(athandle, 1, 0, (aic_bt_host_stop() == 0) ? "+OK" : "+ERR");
     }
+#ifdef AIC_BT_HOST_BLUEDROID
+    else if (os_strcmp(argv[0], "blescan") == 0)
+    {
+        /* Scan nearby BLE advertisers: blescan [seconds, default 10]; results are printed asynchronously via DBG_BT_INF */
+        unsigned int dur = (argc > 1) ? (unsigned int)strtoul(argv[1], NULL, 10) : 10;
+        aicwf_ATRESP(athandle, 1, 0, (aic_bt_gap_scan_start(dur) == 0) ? "+OK" : "+ERR");
+    }
+    else if (os_strcmp(argv[0], "blescanstop") == 0)
+    {
+        aicwf_ATRESP(athandle, 1, 0, (aic_bt_gap_scan_stop() == 0) ? "+OK" : "+ERR");
+    }
+    else if (os_strcmp(argv[0], "btscan") == 0)
+    {
+        /* BT classic inquiry (~12.8s); results are printed asynchronously via DBG_BT_INF, requires btstart first */
+        aicwf_ATRESP(athandle, 1, 0, (aic_bt_classic_scan_start() == 0) ? "+OK" : "+ERR");
+    }
+    else if (os_strcmp(argv[0], "btscanstop") == 0)
+    {
+        aicwf_ATRESP(athandle, 1, 0, (aic_bt_classic_scan_stop() == 0) ? "+OK" : "+ERR");
+    }
+#endif
 #endif
 #ifdef CONFIG_P2P_SUPPORT
     else if (os_strcmp(argv[0], "p2pstart") == 0)

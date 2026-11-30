@@ -74,11 +74,13 @@
 #define SDIO_VENDOR_ID_AIC8800DC            0xc8a1
 #define SDIO_VENDOR_ID_AIC8800D80           0xc8a1
 #define SDIO_VENDOR_ID_AIC8800D80N          0xc8a1
+#define SDIO_VENDOR_ID_AIC8800DLN           0xc8a1
 #define SDIO_VENDOR_ID_AIC8800D80X2         0xc8a1
 
 #define SDIO_DEVICE_ID_AIC8801              0x0145
 #define SDIO_DEVICE_ID_AIC8800DC            0xc08d
 #define SDIO_DEVICE_ID_AIC8800D80           0x0082
+#define SDIO_DEVICE_ID_AIC8800DLN           0x7081
 #define SDIO_DEVICE_ID_AIC8800D80N          0x9081
 #define SDIO_DEVICE_ID_AIC8800D80LN         0x9082
 #define SDIO_DEVICE_ID_AIC8800D80WN         0x9083
@@ -134,11 +136,27 @@ struct aic_sdio_dev
     uint16_t chipid;
     struct aic_sdio_reg sdio_reg;
 
-    /* sdio buffer config (set by platform before aicwf_sdio_host_init;
-     * 0 means "use default", apply_default is called in tx_init/buf_init).
-     * rx buffer size is fixed at compile time (SDIO_RX_BUF_SIZE) */
+    /* ---- One-time SDIO buffer configuration (assigned by the platform after
+     * the memset in aicwf_sdio_drv_register(); 0 = use driver defaults, filled in
+     * by apply_defaults in buf_init/tx_init). Changes after host_init have no effect -
+     * the buffers have already been allocated once in buf_init/tx_init. The rx block size is fixed at SDIO_RX_BUF_SIZE. */
     uint32_t rx_buf_count;
     uint32_t max_aggr_txpkt_cnt;
+
+    /* ---- SDIO data buffers (optionally provided statically by the platform; assign in the one-time config window) ----
+     * Only buffers carrying TX/RX data may be provided statically (node lists and other management
+     * structures are still allocated internally): non-NULL and large enough => used directly, memory
+     * attributes (SRAM/PSRAM/nocache) are entirely up to the platform with no driver assumptions and are not freed on deinit;
+     * NULL or insufficient capacity => internal driver malloc/free (baseline default behaviour).
+     * Capacity requirements (computed from the effective rx_buf_count / max_aggr_txpkt_cnt):
+     *   rx_buf_pool_mem : rx_buf_count * SDIO_RX_BUF_SIZE + SYS_CACHE_LINE_SIZE
+     *                     (the extra line is for internal cache line alignment)
+     *   tx_aggr_buf_mem : (1500+44+4) * max_aggr_txpkt_cnt + AGGR_TXPKT_ALIGN_SIZE
+     *                     (only effective when CONFIG_SDIO_ADMA is not set) */
+    uint8_t *rx_buf_pool_mem;
+    uint32_t rx_buf_pool_size;
+    uint8_t *tx_aggr_buf_mem;
+    uint32_t tx_aggr_buf_size;
 
     /* sdio buffer */
     uint8_t *aggr_buf;
@@ -159,13 +177,6 @@ struct aic_sdio_dev
     uint32_t fc_th;
     uint32_t stamp;
     int tx_aggr_counter;
-
-#ifdef CONFIG_OOB
-    uint32_t oob_enable;
-    uint32_t sdio_gpio_num;
-    rtos_semaphore sdio_oobirq_sema;
-    rtos_task_handle sdio_oobirq_hdl;
-#endif
 
 #ifdef CONFIG_SDIO_BUS_PWRCTRL
     uint32_t rx_cnt;
@@ -191,14 +202,14 @@ struct aic_sdio_dev
 
 struct sdio_buf_node_s
 {
-    struct co_list_hdr hdr;
+    struct aic_co_list_hdr hdr;
     uint8_t *buf_raw;  // static alloced
     uint8_t *buf;      // 64B aligned, rx in-use
     uint16_t buf_len;
     uint16_t pad_len;
 #ifdef CONFIG_RX_NOCOPY
-    /* [PLATFORM] RX 零拷贝: 聚合 node 含多个子帧，数据帧经 custom pbuf 持有
-     * 额外引用，ref 归零才回池。alloc 置 1(基础引用)，每建一个 custom pbuf +1
+    /* [PLATFORM] RX zero-copy: an aggregate node holds several sub-frames; data frames are
+     * referenced by custom pbufs and return to the pool only when ref drops to zero. Set alloc to 1 (base reference), +1 per custom pbuf
      */
     uint8_t ref;
 #endif /* CONFIG_RX_NOCOPY */
@@ -206,7 +217,7 @@ struct sdio_buf_node_s
 
 struct sdio_buf_list_s
 {
-    struct co_list list;
+    struct aic_co_list list;
     rtos_mutex mutex;
     rtos_semaphore sdio_rx_node_sema;
     uint16_t free_node_cnt;

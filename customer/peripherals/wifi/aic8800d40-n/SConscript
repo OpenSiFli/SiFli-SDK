@@ -4,34 +4,37 @@ from building import *
 cwd = GetCurrentDir()
 
 # ============================================================================
-# platform 适配层源文件 (SDIO / rtthread / AIC_FEATURE_PLT=1)
-#   共 14 个文件:
-#   排除: hal/usb_port.c(USB) / bt/*(BT) /
-#         crypto/aic_mbedtls_port_example.c(仅 MBEDTLS=0) / rtos/rtos_freertos.c
+# Platform adaptation-layer sources (SDIO / rtthread / AIC_FEATURE_PLT=1)
+#   14 files in total:
+#   Excluded: hal/usb_port.c (USB) / bt/* (BT) /
+#             crypto/aic_mbedtls_port_example.c (MBEDTLS=0 only) / rtos/rtos_freertos.c
 # ============================================================================
 src = [
     cwd + '/platform/platform_init.c',
-    cwd + '/platform/hal/sdio_port.c',            # SDIO 分支
-    cwd + '/platform/hal/plat_port.c',            # platform_config 手动追加, 勿漏
+    cwd + '/platform/hal/sdio_port.c',            # SDIO backend
+    cwd + '/platform/hal/plat_port.c',            # appended manually in platform_config, do not omit
     cwd + '/platform/netif/netif_port.c',
     cwd + '/platform/rtos/rtos_rtt.c',
     cwd + '/platform/wifi/wifi_port_sta.c',
     cwd + '/platform/wifi/wifi_port_ap.c',
     cwd + '/platform/wifi/wifi_port.c',
     cwd + '/platform/wifi/wifi_port_wps.c',
+    cwd + '/platform/wifi/wifi_port_p2p.c',        # P2P (AIC_FEATURE_P2P=1)
     cwd + '/platform/wifi/wifi_port_cmd.c',
     cwd + '/platform/fmac/aic_fw_port.c',
     cwd + '/platform/fmac/aic_chip_desc_port.c',
     cwd + '/platform/fmac/userconfig.c',
     cwd + '/platform/wifi/wifi_port_plt.c',       # AIC_FEATURE_PLT=1
+    cwd + '/platform/bt/aic_bt_host.c',           # BT host single entry (stubbed when AIC_FEATURE_BT is off)
 ]
 
 # ============================================================================
-# 头文件搜索路径
-#   A) port/inc            移植接口头 (host+platform 共用)
-#   B) lib/include/*        host 预编译库公开头
-#   C) platform/*           platform 内部私有头 (对应 Makefile INC_PLATFORM L167-175)
-#   注: lwIP / rtthread / drivers 头由 SDK 各组件 DefineGroup 全局注入, 无需在此重复。
+# Header search paths
+#   A) port/inc            porting interface headers (shared by host + platform)
+#   B) lib/include/*       public headers of the prebuilt host library
+#   C) platform/*          platform-private headers (matches Makefile INC_PLATFORM L167-175)
+#   Note: lwIP / rtthread / drivers headers are injected globally by the SDK DefineGroup
+#         calls of each component, so they are not repeated here.
 # ============================================================================
 CPPPATH = [
     cwd + '/port/inc',
@@ -46,35 +49,65 @@ CPPPATH = [
     cwd + '/platform/rtos',
     cwd + '/platform/wifi',
     cwd + '/platform/uapapi/inc',
-    # RT-Thread Wi-Fi 管理框架头文件 (AIC8800_USE_RT_WLAN 时需要)
+    # BT host single-entry header aic_bt_host.h (included unconditionally by
+    # wifi_port/cmd/plt.c, introduced by the new library g1ee8f3f/20261110;
+    # BT .c files are still not built, header path only)
+    cwd + '/platform/bt',
+    # RT-Thread Wi-Fi management framework headers (needed when AIC8800_USE_RT_WLAN)
     cwd + '/../../../../rtos/rtthread/components/drivers/wlan',
 ]
 
 # ============================================================================
-# 编译宏
+# Build macros
 #
-# A 类: 必须与 host 预编译库 (lib/libaic8800_driver.a) 的 ABI 或平台环境一致,
-#       写死不可开放为 Kconfig 选项, 否则结构体布局/总线行为会与库不一致。
-# B 类: 由 Kconfig (aic8800d40-n/Kconfig) 选项映射而来, 默认值与旧版一致。
+# Class A: must match the ABI or platform environment of the prebuilt host
+#          library (lib/libaic8800_driver.a). Hard-coded, not exposed as Kconfig
+#          options, otherwise struct layout / bus behavior diverges from the library.
+# Class B: mapped from Kconfig (aic8800d40-n/Kconfig) options, defaults as before.
 # ============================================================================
 CPPDEFINES = [
-    # ---- A 类: ABI / 平台环境常量 ----
-    # CONFIG_RX_NOCOPY 改变 sdio_def.h 中 aic_wifi_rxdata_t 的成员布局,
-    # host 库按"开启"编译; 关闭会导致平台与库的结构体不一致 (内存踩踏)。
+    # ---- Class A: ABI / platform environment constants ----
+    # CONFIG_RX_NOCOPY changes the member layout of aic_wifi_rxdata_t in sdio_def.h.
+    # The host library is built with it enabled; disabling it makes the platform and
+    # the library disagree on the struct layout (memory corruption).
     'CONFIG_RX_NOCOPY',
-    # BT HCI 走 SDIO (当前未编入 BT 代码); 其余为平台环境常量。
+    # BT HCI runs over SDIO (BT code is not built yet); the rest are platform constants.
     'AIC_HCI_OVER_SDIO',
     'SYS_SOCK_DEFINE',
     'PLATFORM_NO_FILE',
     'RT_THREAD',
+    # ---- P2P support (must match the host library g1ee8f3f/20261110, build both together) ----
+    'AIC_FEATURE_P2P',
+    'CONFIG_P2P_SUPPORT',
 ]
 
-# ---- B 类: Kconfig 选项映射 ----
-# 芯片型号: CHIP_SELECT_AIC8800D40N 打开时注入 host 库要求的 D80N/U02C 命名。
-if GetDepend('CHIP_SELECT_AIC8800D40N'):
-    CPPDEFINES += ['CONFIG_AIC8800D80N', 'CONFIG_AIC8800D80N_U02C']
+# ---- Class B: Kconfig option mapping ----
+# Chip model: same D80N chip, u02 / u02c firmware sub-branch. The host library
+# picks the set at runtime by chip_sub_id, so the board only chooses what is
+# compiled into the image.
+chip_variants = [name for name in (
+    'CHIP_SELECT_AIC8800D40N_U02_ONLY',
+    'CHIP_SELECT_AIC8800D40N_U02C',
+    'CHIP_SELECT_AIC8800D40L_N',
+) if GetDepend(name)]
+if len(chip_variants) > 1:
+    raise RuntimeError('Conflicting AIC8800 chip selections: ' + ', '.join(chip_variants))
 
-# 固件加载方式: innermode(2) 默认; flashmode(1)/filemode(0) 需 ptab/文件系统支持。
+if (GetDepend('CHIP_SELECT_AIC8800D40N') or
+        GetDepend('CHIP_SELECT_AIC8800D40N_U02_ONLY') or
+        GetDepend('CHIP_SELECT_AIC8800D40N_U02C')):
+    CPPDEFINES += ['CONFIG_AIC8800D80N']
+# Keep the legacy D40N selection compatible: older configurations included both
+# firmware sub-branches. Projects that need a smaller U02-only image can explicitly
+# enable CHIP_SELECT_AIC8800D40N_U02_ONLY.
+if GetDepend('CHIP_SELECT_AIC8800D40N_U02C') or GetDepend('CHIP_SELECT_AIC8800D40N'):
+    CPPDEFINES += ['CONFIG_AIC8800D80N_U02C']
+
+# Legacy D40L-N uses the D80 5 GHz firmware set.
+if GetDepend('CHIP_SELECT_AIC8800D40L_N'):
+    CPPDEFINES += ['CONFIG_AIC8800D80', 'CONFIG_AIC8800D80_H']
+
+# Firmware load method: innermode(2) by default; flashmode(1)/filemode(0) need ptab/filesystem support.
 if GetDepend('AIC8800_FW_LOAD_FLASH'):
     fw_load_mode = 1
 elif GetDepend('AIC8800_FW_LOAD_FILE'):
@@ -83,30 +116,31 @@ else:
     fw_load_mode = 2
 CPPDEFINES += ['CONFIG_LOAD_FW=' + str(fw_load_mode)]
 
-# RX 模式: 中断内同步收包 (默认) / 专用 task 收包
+# RX mode: synchronous receive inside the ISR (default) / dedicated RX task
 if GetDepend('AIC8800_RX_MODE_IRQ_IN_ISR'):
-    # 先清掉芯片侧中断源再返回, 避免 DAT1 电平中断在源未清时被反复触发(中断风暴)
+    # Clear the chip-side interrupt source first, otherwise the level-triggered DAT1
+    # interrupt keeps firing while the source is still asserted (interrupt storm).
     CPPDEFINES += ['CONFIG_RXTASK_INSDIO_DEFAULT=1']
 else:
     CPPDEFINES += ['CONFIG_RXTASK_INSDIO_DEFAULT=0']
 
-# SDIO 中断恢复 / RX 轮询 (fallback, 需专用 RX task 模式)
+# SDIO interrupt recovery / RX polling (fallback, requires dedicated RX task mode)
 CPPDEFINES += ['CONFIG_IRQ_SUS_DEFAULT=' + ('1' if GetDepend('AIC8800_IRQ_SUS') else '0')]
 CPPDEFINES += ['CONFIG_RX_POLLING_DEFAULT=' + ('1' if GetDepend('AIC8800_RX_POLLING') else '0')]
 
 # ============================================================================
-# 板级上电引脚 —— Kconfig AIC8800_RTOS_WIRELESS_PWR_GPIO (aic8800d40-n/Kconfig)
-# 注入为 AIC_WIRELESS_PWR_GPIO, 供 platform/hal/plat_port.c 使用; 未配置则不定义。
+# Board power-enable pin -- Kconfig AIC8800_RTOS_WIRELESS_PWR_GPIO (aic8800d40-n/Kconfig)
+# Injected as AIC_WIRELESS_PWR_GPIO for platform/hal/plat_port.c; undefined when not configured.
 # ============================================================================
 pwr_gpio = GetConfigValue('AIC8800_RTOS_WIRELESS_PWR_GPIO')
 if pwr_gpio != '':
     CPPDEFINES += ['AIC_WIRELESS_PWR_GPIO=' + str(pwr_gpio)]
 
 # ============================================================================
-# 电源脚挂在 I2C IO 拓展芯片 (如 AW9523) 上时的分支
-#   AIC8800_RTOS_WIRELESS_PWR_VIA_IOEXP=y 时注入 AIC_WIRELESS_PWR_VIA_IOEXP,
-#   由 plat_port.c 改调 aw9523_init()/aw9523_set_pin(),
-#   platform_init.c 相应把上电钩子下移到 INIT_PREV_EXPORT (等 I2C 总线就绪)。
+# Branch for a power pin wired to an I2C IO expander (e.g. AW9523)
+#   AIC8800_RTOS_WIRELESS_PWR_VIA_IOEXP=y injects AIC_WIRELESS_PWR_VIA_IOEXP,
+#   plat_port.c then calls aw9523_init()/aw9523_set_pin(), and platform_init.c
+#   moves the power-on hook down to INIT_PREV_EXPORT (waits for the I2C bus).
 # ============================================================================
 if GetDepend('AIC8800_RTOS_WIRELESS_PWR_VIA_IOEXP'):
     CPPDEFINES.append('AIC_WIRELESS_PWR_VIA_IOEXP')
@@ -118,8 +152,9 @@ if GetDepend('AIC8800_RTOS_WIRELESS_PWR_VIA_IOEXP'):
         CPPDEFINES += ['AIC_WIRELESS_PWR_IOEXP_PIN_KEY=' + str(ioexp_pin_key)]
 
 # ============================================================================
-# 条件纳入: RT-Thread Wi-Fi 管理框架对接层 (CONFIG_AIC8800_USE_RT_WLAN=y)
-#   wlan_dev.h 等框架头由 components/drivers/wlan/SConscript DefineGroup 全局注入 CPPPATH
+# Conditionally include: RT-Thread Wi-Fi management framework glue (CONFIG_AIC8800_USE_RT_WLAN=y)
+#   Framework headers such as wlan_dev.h are injected into CPPPATH globally by
+#   components/drivers/wlan/SConscript DefineGroup
 # ============================================================================
 if GetDepend('AIC8800_USE_RT_WLAN'):
     src.append(cwd + '/platform/wlan/aic8800_wlan_dev.c')
@@ -130,6 +165,6 @@ group = DefineGroup('aic8800_rtos', src,
     CPPPATH     = CPPPATH,
     CPPDEFINES  = CPPDEFINES,
     LIBPATH     = [cwd + '/lib'],
-    LIBS        = ['aic8800_driver', 'aic_mbedtls'])   # 两库分开, 避免 utils.c 同名冲突
+    LIBS        = ['aic8800_driver', 'aic_mbedtls'])   # separate libs to avoid duplicate utils.c symbols
 
 Return('group')

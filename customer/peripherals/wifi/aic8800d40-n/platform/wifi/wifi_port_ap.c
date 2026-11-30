@@ -82,18 +82,18 @@ struct aic_ap_cfg wifi_ap_cfg_5g =
 #endif
 
 /**
- * @brief Apply WLAN MAC address filter rules to the AP configuration
+ * @brief Apply WLAN MAC filter rules to the AP configuration
  *
- * Clears the existing filter list and re-applies the MAC address filter
- * according to the filter mode in uap_cfg (blacklist/whitelist/disabled).
+ * Based on the filter mode in uap_cfg (blacklist/whitelist/disabled),
+ * clears the existing filter list and re-applies MAC address filtering.
  *
- * @param uap_cfg AP configuration pointer; if NULL, only clear the filter list
+ * @param uap_cfg AP configuration pointer; clears the filter list only when NULL
  */
 static void aicwf_app_wlan_mac_filter(uap_config_param *uap_cfg)
 {
     unsigned char i;
-    /* [BUGFIX] (common: APSTA concurrency) SoftAP runs on vif2 (non-zero), so use the actual AP vif idx;
-     * otherwise the DENY_ACL/ACCEPT_ACL command goes to the STA's wpa_s (ap_iface=NULL) and causes a Data Abort */
+    /* [BUGFIX] (common: concurrent APSTA) SoftAP lives on vif2 (non-zero), so use the real AP vif idx;
+     * otherwise DENY_ACL/ACCEPT_ACL goes to the STA wpa_s (ap_iface=NULL) and triggers a Data Abort */
     int ap_vif = aic_wifi_get_ap_vif_idx();
     if (ap_vif < 0)
         ap_vif = 0;
@@ -150,7 +150,7 @@ unsigned char app_wlan_status(void)
 
 #if UAP_CFG_NOT_SEPARATE
 /**
- * @brief Start/stop the AP BSS configuration (non-separate mode, single AP configuration)
+ * @brief Start/stop the AP BSS configuration (non-separate mode, single AP config)
  * @param start_stop 1=start AP, 0=stop AP
  * @return >=0 on success, <0 on failure
  */
@@ -159,7 +159,9 @@ t_s32 app_wlan_bss_config(t_u32 start_stop)
     int ret = 0;
     struct aic_wifi_dev *wifidev = &aicwf_wifi_dev;
 
-    if (!GetWiFiInitStat())
+    /* [BUGFIX] (reset common backport) Ready gate: GetWiFiInitStat cannot cover
+     * the teardown window, so use the chip_online + init_status gate */
+    if (!wifi_driver_op_allow(__func__))
     {
         DBG_APP_INF("%s: Wifi is not start\n", __func__);
         return -1;
@@ -176,7 +178,7 @@ t_s32 app_wlan_bss_config(t_u32 start_stop)
 
         if (start_stop)
         {
-            /* Mode exclusivity: rejected while in another mode; must stop back to UNKNOWN first */
+            /* Mode mutual exclusion: rejected while in another mode; stop back to UNKNOWN first */
             if (wifi_switch_mode(WIFI_MODE_AP) < 0)
             {
                 DBG_APP_ERR("%s: need exit current mode first\n", __func__);
@@ -187,7 +189,7 @@ t_s32 app_wlan_bss_config(t_u32 start_stop)
             {
                 aicwf_app_wlan_mac_filter(NULL);
                 wifi_bss_st = 1;
-                /* switch_mode may already have set APSTA/APP2P; do not overwrite the combined value */
+                /* switch_mode may have set APSTA/APP2P; do not overwrite the combined value */
                 if (wifidev->wifi_mode != WIFI_MODE_APSTA &&
                         wifidev->wifi_mode != WIFI_MODE_APP2P)
                     wifidev->wifi_mode = WIFI_MODE_AP;
@@ -195,7 +197,7 @@ t_s32 app_wlan_bss_config(t_u32 start_stop)
             else
             {
                 wifi_bss_st = 0;
-                /* start failure rollback: restore the remaining role (STA/P2P concurrency); single mode back to UNKNOWN */
+                /* start failure rollback: restore the remaining role (STA/P2P concurrency), single mode back to UNKNOWN */
                 if (wifidev->wifi_mode == WIFI_MODE_APSTA)
                     wifidev->wifi_mode = WIFI_MODE_STA;
                 else if (wifidev->wifi_mode == WIFI_MODE_APP2P)
@@ -207,7 +209,7 @@ t_s32 app_wlan_bss_config(t_u32 start_stop)
         }
         else
         {
-            /* Idempotent: nothing to stop when not in an AP-related mode */
+            /* Idempotent: no stop needed when not in an AP-related mode */
             if (wifidev->wifi_mode != WIFI_MODE_AP &&
                     wifidev->wifi_mode != WIFI_MODE_APSTA &&
                     wifidev->wifi_mode != WIFI_MODE_APP2P)
@@ -219,7 +221,7 @@ t_s32 app_wlan_bss_config(t_u32 start_stop)
                 ret = aic_wifi_stop_ap();
                 if (ret == 0)
                 {
-                    /* stop succeeded, restore the remaining peer mode (concurrent exit of one side) */
+                    /* stop succeeded; restore the remaining peer mode (leaving one side of the concurrency) */
                     if (wifidev->wifi_mode == WIFI_MODE_APSTA)
                         wifidev->wifi_mode = WIFI_MODE_STA;
                     else if (wifidev->wifi_mode == WIFI_MODE_APP2P)
@@ -237,12 +239,12 @@ t_s32 app_wlan_bss_config(t_u32 start_stop)
         }
     }
 
-    DBG_APP_INF("%s: set=%d, mode=%d, ret=%d", __func__, start_stop, wifidev->wifi_mode, ret);
+    DBG_APP_INF("%s: set=%d, mode=%d, ret=%d\n", __func__, start_stop, wifidev->wifi_mode, ret);
     return ret;
 }
 #else
 /**
- * @brief Start/stop the AP BSS configuration (separate mode, supports 2.4G/5G dual band)
+ * @brief Start/stop the AP BSS configuration (separate mode, 2.4G/5G dual band)
  *
  * Selects the 2.4G or 5G AP configuration according to wifi_ap_mode to start or stop the AP.
  *
@@ -256,7 +258,9 @@ t_s32 app_wlan_bss_config(t_u32 start_stop)
     struct aic_ap_cfg *ap_cfg = NULL;
     struct aic_wifi_dev *wifidev = &aicwf_wifi_dev;
 
-    if (!GetWiFiInitStat())
+    /* [BUGFIX] (reset common backport) Ready gate: GetWiFiInitStat cannot cover
+     * the teardown window, so use the chip_online + init_status gate */
+    if (!wifi_driver_op_allow(__func__))
     {
         DBG_APP_INF("%s: Wifi is not start\n", __func__);
         return -1;
@@ -285,7 +289,7 @@ t_s32 app_wlan_bss_config(t_u32 start_stop)
 
         if (start_stop)
         {
-            /* Mode exclusivity: rejected while in another mode; must stop back to UNKNOWN first */
+            /* Mode mutual exclusion: rejected while in another mode; stop back to UNKNOWN first */
             if (wifi_switch_mode(WIFI_MODE_AP) < 0)
             {
                 DBG_APP_ERR("%s: need exit current mode first\n", __func__);
@@ -296,7 +300,7 @@ t_s32 app_wlan_bss_config(t_u32 start_stop)
             {
                 aicwf_app_wlan_mac_filter(uap_cfg);
                 wifi_bss_st = 1;
-                /* switch_mode may already have set APSTA/APP2P; do not overwrite the combined value */
+                /* switch_mode may have set APSTA/APP2P; do not overwrite the combined value */
                 if (wifidev->wifi_mode != WIFI_MODE_APSTA &&
                         wifidev->wifi_mode != WIFI_MODE_APP2P)
                     wifidev->wifi_mode = WIFI_MODE_AP;
@@ -304,7 +308,7 @@ t_s32 app_wlan_bss_config(t_u32 start_stop)
             else
             {
                 wifi_bss_st = 0;
-                /* start failure rollback: restore the remaining role (STA/P2P concurrency); single mode back to UNKNOWN */
+                /* start failure rollback: restore the remaining role (STA/P2P concurrency), single mode back to UNKNOWN */
                 if (wifidev->wifi_mode == WIFI_MODE_APSTA)
                     wifidev->wifi_mode = WIFI_MODE_STA;
                 else if (wifidev->wifi_mode == WIFI_MODE_APP2P)
@@ -316,7 +320,7 @@ t_s32 app_wlan_bss_config(t_u32 start_stop)
         }
         else
         {
-            /* Idempotent: nothing to stop when not in an AP-related mode */
+            /* Idempotent: no stop needed when not in an AP-related mode */
             if (wifidev->wifi_mode != WIFI_MODE_AP &&
                     wifidev->wifi_mode != WIFI_MODE_APSTA &&
                     wifidev->wifi_mode != WIFI_MODE_APP2P)
@@ -328,7 +332,7 @@ t_s32 app_wlan_bss_config(t_u32 start_stop)
                 ret = aic_wifi_stop_ap();
                 if (ret == 0)
                 {
-                    /* stop succeeded, restore the remaining peer mode (concurrent exit of one side) */
+                    /* stop succeeded; restore the remaining peer mode (leaving one side of the concurrency) */
                     if (wifidev->wifi_mode == WIFI_MODE_APSTA)
                         wifidev->wifi_mode = WIFI_MODE_STA;
                     else if (wifidev->wifi_mode == WIFI_MODE_APP2P)
@@ -345,26 +349,26 @@ t_s32 app_wlan_bss_config(t_u32 start_stop)
             wifi_bss_st = 0;
         }
     }
-    DBG_APP_INF("%s: set=%d, mode=%d, ret=%d", __func__, start_stop, wifidev->wifi_mode, ret);
+    DBG_APP_INF("%s: set=%d, mode=%d, ret=%d\n", __func__, start_stop, wifidev->wifi_mode, ret);
     return ret;
 }
 #endif
 
 /**
- * @brief Get the list of associated STAs
+ * @brief Get the associated STA list
  * @param list Output pointer to the STA list structure
  * @return UAP_SUCCESS on success, -1=BSS not started
  */
 t_s32 app_wlan_sta_list(sta_list *list)
 {
-    DBG_APP_INF("%s st %d ", __func__, wifi_bss_st);
+    DBG_APP_INF("%s st %d\n", __func__, wifi_bss_st);
 
     if (wifi_bss_st != 1)
         return -1;
 
     uint8_t index, cnt = aic_ap_get_associated_sta_cnt();
     void *sta_list = aic_ap_get_associated_sta_list();
-    struct co_list_hdr *list_hdr = co_list_pick(sta_list);
+    struct aic_co_list_hdr *list_hdr = aic_co_list_pick(sta_list);
     index = 0;
 
     list->sta_count = cnt;
@@ -372,7 +376,7 @@ t_s32 app_wlan_sta_list(sta_list *list)
     while (list_hdr != NULL)
     {
         struct aic_sta_info *sta = (struct aic_sta_info *)list_hdr;
-        list_hdr = co_list_next(list_hdr);
+        list_hdr = aic_co_list_next(list_hdr);
         list->info[index].rssi = aic_ap_get_associated_sta_rssi((uint8_t *)sta->mac_addr.array);
         list->info[index].power_mfg_status = 0;
         memcpy(list->info[index].mac_address, sta->mac_addr.array, 6);
@@ -385,8 +389,8 @@ t_s32 app_wlan_sta_list(sta_list *list)
 }
 
 /**
- * @brief De-authenticate the specified STA
- * @param mac MAC address of the STA to de-authenticate
+ * @brief Deauthenticate the specified STA
+ * @param mac MAC address of the STA to deauthenticate
  * @return UAP_SUCCESS on success, UAP_FAILURE_INVALID_PARAM=invalid parameter
  */
 int32_t app_wlan_sta_deauth(uap_802_11_mac_addr *mac)
@@ -402,7 +406,7 @@ int32_t app_wlan_sta_deauth(uap_802_11_mac_addr *mac)
 /**
  * @brief AP internal packet forwarding control (get/set)
  *
- * Controls the AP internal unicast and broadcast packet forwarding isolation policy.
+ * Controls the isolation policy for unicast and broadcast forwarding inside the AP.
  *
  * @param param Packet forwarding control parameters (action=UAP_ACTION_GET to get, UAP_ACTION_SET to set)
  * @return UAP_SUCCESS
@@ -441,7 +445,7 @@ static int32_t aicwf_app_wlan_pkt_fwd_ctl(uap_pkt_fwd_ctl *param)
  * @brief Configure the WLAN scan channels
  *
  * Sets the scan channel list according to the current WiFi mode (AP/STA).
- * In STA mode, full 2.4GHz channel scanning (1-13) is configured automatically.
+ * In STA mode, a full 2.4 GHz channel scan (1-13) is configured automatically.
  *
  * @param param Scan channel configuration parameters
  * @return UAP_SUCCESS on success, UAP_FAILURE=WiFi not started
@@ -452,7 +456,9 @@ t_s32 app_wlan_scan_channels_config(uap_config_scan_chan *param)
     struct aic_wifi_dev *wifidev = &aicwf_wifi_dev;
     uap_config_scan_chan *scan_chan = NULL;
 
-    if (!GetWiFiInitStat())
+    /* [BUGFIX] (reset common backport) Ready gate: GetWiFiInitStat cannot cover
+     * the teardown window, so use the chip_online + init_status gate */
+    if (!wifi_driver_op_allow(__func__))
     {
         DBG_APP_INF("%s: Wifi is not start\n", __func__);
         return UAP_FAILURE;
@@ -512,7 +518,7 @@ int32_t app_wlan_sta_conn_notify_reg(void (*notify_cb)(uint8_t, uint8_t *))
 }
 
 /**
- * @brief Get the current working channel
+ * @brief Get the current operating channel
  * @return Current channel number (currently always returns 0)
  */
 int32_t app_wlan_get_current_channel(void)
@@ -522,9 +528,9 @@ int32_t app_wlan_get_current_channel(void)
 }
 
 /**
- * @brief Get the available channel range for the country code
- * @param first Output first available channel number
- * @param last  Output last available channel number
+ * @brief Get the usable channel range for the country code
+ * @param first Output first usable channel number
+ * @param last  Output last usable channel number
  */
 void app_wlan_get_channel_by_country(int *first, int *last)
 {
@@ -540,7 +546,7 @@ void app_wlan_get_channel_by_country(int *first, int *last)
         goto cfound;
     }
 
-    DBG_APP_INF("app_wlan_get_channel_by_country: country code is %s", ccode);
+    DBG_APP_INF("app_wlan_get_channel_by_country: country code is %s\n", ccode);
 
     if ((ccode[0] == 'J') && (ccode[1] == 'P'))
     {
@@ -575,12 +581,12 @@ cfound:
         *last = 11;
     }
 
-    DBG_APP_INF("app_wlan_get_channel_by_country: first channel is %d, last channel is %d", *first, *last);
+    DBG_APP_INF("app_wlan_get_channel_by_country: first channel is %d, last channel is %d\n", *first, *last);
     return;
 }
 
 /**
- * @brief Control AP intra-BSS unicast isolation
+ * @brief Control intra-BSS unicast isolation in the AP
  * @param enable 1=enable isolation, 0=disable isolation
  */
 void app_wlan_intra_bss_unicast_deny(int enable)
@@ -604,26 +610,26 @@ void app_wlan_intra_bss_unicast_deny(int enable)
 }
 
 /**
- * @brief Set MAC address filter rules only
+ * @brief Set the MAC address filter rules only
  *
- * Updates the MAC filter list alone without modifying other AP parameters.
+ * Updates the MAC filter list alone without touching other AP parameters.
  *
  * @param filter  MAC filter configuration
- * @param uap_cfg AP configuration (optional); if non-NULL, the filter rules are also applied to it
+ * @param uap_cfg AP configuration (optional); when non-NULL the filter rules are synced to it
  * @return 0=success, -1=BSS not started, cannot set
  */
 int app_wlan_params_set_filter_only(void *filter, uap_config_param *uap_cfg)
 {
     unsigned char i;
     uap_mac_filter *uap_filter = (uap_mac_filter *)filter;
-    /* [BUGFIX] (common: APSTA concurrency) SoftAP runs on vif2 (non-zero), so use the actual AP vif idx */
+    /* [BUGFIX] (common: concurrent APSTA) SoftAP lives on vif2 (non-zero), so use the real AP vif idx */
     int ap_vif = aic_wifi_get_ap_vif_idx();
     if (ap_vif < 0)
         ap_vif = 0;
 
     if (wifi_bss_st != 1)
     {
-        DBG_APP_INF("app_wlan_params_set_filter_only:can'sset[st:%d]", wifi_bss_st);
+        DBG_APP_INF("app_wlan_params_set_filter_only:can'sset[st:%d]\n", wifi_bss_st);
         return -1;
     }
 
@@ -662,13 +668,13 @@ int app_wlan_params_set_filter_only(void *filter, uap_config_param *uap_cfg)
 /**
  * @brief Configure the WiFi MAC address
  *
- * Updates the chip MAC address only when the given MAC address is not all zeros.
+ * Updates the chip MAC address only when the supplied MAC address is not all zeros.
  *
  * @param mac 6-byte MAC address
  */
 void app_wlan_configure_wifimac(uint8_t *mac)
 {
-    DBG_APP_INF("%s  %x:%x:%x:%x:%x:%x", __func__, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    DBG_APP_INF("%s  %x:%x:%x:%x:%x:%x\n", __func__, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
 
     if (!(mac[0] == 0 && mac[1] == 0 && mac[2] == 0 &&
             mac[3] == 0 && mac[4] == 0 && mac[5] == 0))
@@ -685,6 +691,6 @@ int app_wlan_get_sta_num(void)
         return -1;
 
     uint8_t num = aic_ap_get_associated_sta_cnt();
-    DBG_APP_INF("%s %d", __func__, num);
+    DBG_APP_INF("%s %d\n", __func__, num);
     return num;
 }

@@ -81,6 +81,7 @@ typedef enum
     EAPOL_P2P_FIN_EVENT,
     PRO_DISC_REQ_EVENT,
     STA_DISCONNECT_EVENT,
+    WPA_STATE_EVENT,
     UNKNOWN_EVENT
 } AIC_WIFI_EVENT;
 
@@ -224,11 +225,11 @@ typedef struct _aic_wifi_event_data
         struct _aic_wifi_leave_data  leave_data;
         struct _aic_wifi_auth_deauth_data  auth_deauth_data;
     } data;
-    /* P2P 字段无条件保留 (原 #ifdef CONFIG_P2P_SUPPORT 守卫已移除):
-     * aic_wifi_event_data 经 aic_wifi_event_callback 由 host 库跨边界传给 platform,
-     * 若布局随 P2P 开关变化, host/platform 两侧 P2P 配置不一致时会静默 ABI 错位
-     * (符号名相同, 链接期查不出)。固定布局后 P2P 开/关 sizeof 恒一致;
-     * 关闭时这两字段不被读写 (恒 0), 仅多占 8 字节。 */
+    /* P2P fields are kept unconditionally (the former #ifdef CONFIG_P2P_SUPPORT guard is gone):
+     * aic_wifi_event_data crosses the host-library boundary to the platform via aic_wifi_event_callback;
+     * if the layout changed with the P2P switch, mismatched P2P settings on host/platform would silently
+     * misalign the ABI (same symbol name, undetectable at link time). With a fixed layout sizeof is identical
+     * whether P2P is on or off; when off these two fields are never accessed (always 0) and only cost 8 extra bytes. */
     unsigned int p2p_enabled;
     unsigned int p2p_dev_port_num;
 } aic_wifi_event_data;

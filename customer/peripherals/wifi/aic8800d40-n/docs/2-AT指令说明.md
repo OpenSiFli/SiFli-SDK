@@ -129,10 +129,18 @@ iwpriv是前缀可以根据平台自行修改适配。
     | iwpriv shut 2 | 卸载驱动                                                   |
     | iwpriv shut 4 | 配置自适应模式+wifi芯片掉电+卸载驱动+wifi芯片上电+加载驱动 |
     | iwpriv shut 3 | wifi芯片掉电+卸载驱动+wifi芯片上电+加载驱动                |
+    | iwpriv shut 7 | FW log 重定向切换 (仅 DC/DW, 见下方说明)                   |
 
     > 调试保留值: `shut 222` / `shut 666` / `shut 999` 分别置 SDIO 异常注入标志
     > `sdio_unexcept_test=1/2/0` (1: 总线异常模拟 / 2: 异常恢复模拟 / 0: 关闭)，
     > 仅用于 SDIO 总线异常恢复路径测试，量产勿用。
+
+    > `shut 7` (仅 DC/DW 系列): DC/DW (8818 代) 固件 CFG_PRINT 0x13 日志透传的
+    > 唯一使能开关是 set_stack_start.fwtrace_redir (该代固件不识别 D80 系列的
+    > vendor 使能命令)。`shut 7` = 置一次性开关 + 掉电重载驱动，重载后的
+    > set_stack_start 携带 fwtrace_redir=1，FW 日志经 0x13 通道回传，恒开到
+    > 下次重载。注意固件侧静默丢弃条件：ISR 上下文日志不回传、单条超 124
+    > 字节截断、free list 不足 5 条丢弃、WiFi 未激活 (lp_level) 不回传。
 
 14. **iwpriv ap [argv1] [argv2]**
 
@@ -372,3 +380,29 @@ iwpriv是前缀可以根据平台自行修改适配。
     | aic_wifi_fw_log_set_sev_filter(sev)        | 级别阈值 0=NONE 1=CRT 2=ERR 3=WRN 4=INF 5=VRB |
 
     FW 日志经总线 Host-Type 0x13 (CFG_PRINT) 通道回传，host 侧以 `[FW] <log>` 格式打印。
+
+34. **iwpriv regdom [cc]**
+
+    国家码监管域配置 (demo 命令, 信道展开与下发逻辑在 host 层 `aic_wifi_regdom_set()`)
+
+    | 参数 | 描述 |
+    | ---- | ---- |
+    | (无参)  | 列出内置 (demo) 支持的国家码 |
+    | cc      | 2 字符国家码 (如 00 / CA / CN / US) |
+
+    - 内置表为 **demo 示例数据**, 平台按目标销售区域自行维护
+      (wifi_port_cmd.c 的 `demo_regdoms[]`);
+    - host 层不内置国家码列表, 平台可经 `aic_wifi_regdom_set()` 下发自定义监管域
+      (国家码 + 信道规则表: 起始信道/信道数/功率/flags);
+    - flags: bit0=禁发射(NO_IR), bit2=DFS 雷达信道(RADAR);
+      2.4G/5G 按起始信道判定 (<=14 为 2.4G), 5G 步进 4;
+    - 不支持 5G 的芯片自动跳过 5G 规则。
+
+    ```
+    iwpriv regdom            ; 列出支持的码表
+    regdom support:00
+    regdom support:CN
+    ...
+    iwpriv regdom CN         ; 下发 CN 监管域
+    +OK regdom cc:CN
+    ```

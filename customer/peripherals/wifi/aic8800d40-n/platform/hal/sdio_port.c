@@ -10,25 +10,25 @@
 // Driver Header Files
 //-------------------------------------------------------------------
 // ==========================================================================
-// [AIC8800-PORT][SiFli] SDIO/MMC subsystem → RT-Thread SDIO framework of the SiFli SDK
-//   Baseline targets TI mmcsd_core; the SiFli SDK uses RT-Thread SDIO (drivers/sdio.h).
+// [AIC8800-PORT][SiFli] SDIO/MMC subsystem -> SiFli SDK RT-Thread SDIO framework
+//   Baseline targets TI mmcsd_core; SiFli SDK uses RT-Thread SDIO (drivers/sdio.h).
 // ==========================================================================
 #include <rtthread.h>
-#include <drivers/sdio.h>        /* rt_sdio_function/rt_sdio_driver + sdio_io_readb/writeb/sdio_register_driver/sdio_enable_func/sdio_attach_irq */
+#include "mem_section.h"         /* L2_NON_RET_BSS_SECT: SDIO buffer pool in PSRAM */
+#include <drivers/sdio.h>        /* rt_sdio_function/rt_sdio_driver + sdio_io_xxx / sdio_register_driver / sdio_enable_func / sdio_attach_irq */
 #include <drivers/mmcsd_core.h>  /* MMC/SD core */
 #include <drivers/mmcsd_card.h>  /* rt_mmcsd_card + SDIO_MAX_FUNCTIONS */
-#include "sdio_api.h"            /* driver host API (lib/include/drv_api/inc, already in CPPPATH) */
-#include "sys_api.h"             /* driver host API */
+#include "sdio_api.h"            /* Driver host-API (lib/include/drv_api/inc, already in CPPPATH) */
+#include "sys_api.h"             /* Driver host-API */
 
 // ==========================================================================
-// [AIC8800-PORT][SiFli] Type compatibility layer: baseline TI-mmcsd names → RT-Thread SDIO names
+// [AIC8800-PORT][SiFli] Type shim: TI-mmcsd names -> RT-Thread SDIO names
 //   Struct members (func: num/card/manufacturer/product/func_code/max_blk_size/
 //   cur_blk_size; card: host/cis/cccr/sdio_function[]/sdio_function_num;
 //   driver: name/probe/remove/id) and function names (sdio_register_driver/sdio_enable_func/
 //   sdio_io_readb/writeb/sdio_attach_irq/sdio_io_rw_extended_block) are identical,
-//   only the top-level type names differ, so macro bridging avoids renaming every site (47 sites)
-//   and the regression risk that would bring.
-//   SDIOM_MAX_FUNCS is defined as 3 in aic_sdio_types.h (driver-internal array bound); no mapping needed.
+//   only the top-level type names differ, so macro bridging avoids renaming 47 sites
+//   and the regressions that would bring. SDIOM_MAX_FUNCS is 3 in aic_sdio_types.h (driver internal bound); no mapping needed.
 // ==========================================================================
 #define sdio_func       rt_sdio_function
 #define mmcsd_card      rt_mmcsd_card
@@ -36,71 +36,80 @@
 #define sdio_device_id  rt_sdio_device_id
 #define sdio_irq_h_t    rt_sdio_irq_handler_t   /* replaces the line~433 fallback typedef */
 
-/* [AIC8800-PORT][SiFli] The aic_sdio_* pass-through wrappers (static inline) are defined later in
- * this file in the "Driver functions define" section, but aicwf_sdio_drv_register / __aicwf_sdio_enable_function
- * are called earlier; GCC14 reports an error for "implicit declaration + static definition following a
- * non-static declaration", hence these forward declarations. */
+/* [AIC8800-PORT][SiFli] aic_sdio_* pass-through wrappers (static inline) are defined in
+ * the "Driver functions define" section below, but aicwf_sdio_drv_register /
+ * __aicwf_sdio_enable_function call them above; GCC14 errors on implicit decl followed by a static def. */
 static inline int aic_sdio_register_driver(struct sdio_driver_t *drv);
 static inline int aic_sdio_enable_func(struct sdio_func *func);
 // ==========================================================================
-// [PLATFORM] AIC project internal headers below; normally no changes are needed
+// [PLATFORM] The headers below are internal to the AIC project and normally need no changes
 // ==========================================================================
 #include "sdio_port.h"
 #include "plat_port.h"
 #include "rtos_port.h"
 #include <errno.h>
 #include "aic_log.h"
-#include "co_math.h"
+#include "aic_co_math.h"
 /* hal_co.h depends on host internal headers; only the required functions are declared */
 extern void aicwf_hal_func_release_set(int value);
 extern uint8_t aicwf_hal_func_release_get(void);
 extern void aicwf_hal_flag_tx_set(bool value);
 #ifdef CONFIG_OOB
+    #include "aic_chip_desc.h" /* aic_chip_desc_chipid_get / AIC_CHIP_ID_xxx (OOB table selection) */
+    /* ==========================================================================
+    * OOB (Out-Of-Band) interrupt — fully owned by the platform layer; the host layer
+    * has no OOB concept (mirrors the Linux aic8800_bsp layering: FW patch table and
+    * task/semaphore all live in the platform). State is defined here (used by the
+    * aic_sdio_rx_recheck / aicwf_sdio_irq_hdl gates); table/download/task code is in the OOB section at the end.
+    * ========================================================================== */
+    static uint8_t sdio_oob_enabled;
+    /* Whether the OOB FW patch was applied successfully (stage A result flag, stage B criterion) */
+    static uint8_t sdio_oob_fw_configured;
+    /* OOB holds no separate semaphore/task: the GPIO interrupt reuses the in-band
+    * RX consumer (signals sdio_dev.sdio_rx_sema when config_rxtask_insdio=0), so two
+    * consumers never compete for the same SDIO FIFO. */
 #endif /* CONFIG_OOB */
 
 /* ==========================================================================
- * [PLATFORM] SDIO bus abstraction layer — platform porting notes
+ * [PLATFORM] SDIO Bus Abstraction Layer — Platform Porting Notes
  *
  * This file is the SDIO bus bridge between the AIC8800 driver and the target RTOS/SDK.
- * When porting to a new platform, only the platform-specific functions and data structures
- * marked [PLATFORM] at the top of this file need changes; do not modify the host driver
- * logic layered on top of these wrappers (host/driver/layer_common/src/sdio_co.c).
+ * When porting, change only the platform-specific functions and data structures
+ * marked [PLATFORM] at the top and leave the host logic above them untouched (host/driver/layer_common/src/sdio_co.c).
  *
- * ---- Standard SDIO card scan / enumeration (done by the platform MMC/SDIO core; this file consumes the result) ----
- * The standard sequence the host uses to identify an SDIO card is as follows
- * (completed by the platform MMC/SDIO subsystem before probe):
- *   CMD0  GO_IDLE_STATE       reset the card to idle
- *   CMD8  SEND_IF_COND        query voltage/interface conditions, distinguish SD from SDIO
- *   CMD5  IO_SEND_OP_COND     SDIO-specific: query IO capability (voltage/number of functions/ready),
+ * ---- Standard SDIO card scan / enumeration flow (done by the platform MMC/SDIO core; this file consumes the result) ----
+ * The standard sequence for a host to identify an SDIO card is as follows (performed before the platform MMC/SDIO probe):
+ *   CMD0  GO_IDLE_STATE       Reset the card to idle
+ *   CMD8  SEND_IF_COND        Query voltage/interface conditions, distinguish SD from SDIO
+ *   CMD5  IO_SEND_OP_COND     SDIO-specific: query IO capability (voltage/function count/ready),
  *                             equivalent to ACMD41 for SD cards
- *   CMD3  SEND_RELATIVE_ADDR  obtain RCA (relative card address)
- *   CMD7  SELECT_CARD         select the card by RCA; afterwards CMD52/CMD53 to function 0 are usable
+ *   CMD3  SEND_RELATIVE_ADDR  Get the RCA (relative card address)
+ *   CMD7  SELECT_CARD         Select the card by RCA; CMD52/CMD53 on function 0 work afterwards
  *
  * ---- Function mapping after card scan ----
- * An SDIO card has Functions 0..7, where:
+ * An SDIO card has Function 0..7, where:
  *   Function 0 is the mandatory common control function, carrying CCCR + FBR + CIS:
- *     CCCR (Card Common Control Registers): common control area, including I/O capability/interrupt enable (IEN/IENM)
+ *     CCCR (Card Common Control Registers): common control area, with I/O capability/interrupt enable (IEN/IENM)
  *     FBR  (Function Basic Registers): per-function interface code/block size/capability
  *     CIS  (Card Information Structure): vendor/product ID (VID/PID)
- *   Functions 1..7 are optional I/O functions (AIC8800 usually uses Function 1 for WiFi; DC/DW also has Function 2)
+ *   Function 1..7 are optional I/O functions (AIC8800 usually has WiFi on Function 1; DC/DW have another Function 2)
  * In __aicwf_aic_drv_init() this file maps the platform function list to
- * sdio_function_local[] by func->num; the host then accesses it via FUNC_0/FUNC_1/FUNC_2 indices.
+ * sdio_function_local[] by func->num, and the host later accesses them via FUNC_0/FUNC_1/FUNC_2.
  *
  * ---- CMD52 / CMD53 ----
- *   CMD52 (IO_RW_DIRECT): single-byte register read/write, used to access CCCR/FBR, enable I/O, set interrupts.
- *     Wrapped in this file as aicwf_sdio_readb_cmd52* / aicwf_sdio_writeb_cmd52*.
- *   CMD53 (IO_RW_EXTENDED): block/byte bulk read/write, used for firmware download and data transfer.
- *     Wrapped in this file as aicwf_sdio_readsb / aicwf_sdio_writesb / aicwf_sdio_writesb_msg.
+ *   CMD52 (IO_RW_DIRECT): single-byte register access, used to read CCCR/FBR, enable I/O and set up interrupts.
+ *     Wrapped here as aicwf_sdio_readb_cmd52* / aicwf_sdio_writeb_cmd52*.
+ *   CMD53 (IO_RW_EXTENDED): block/byte burst access, used for firmware download and data transfer.
+ *     Wrapped here as aicwf_sdio_readsb / aicwf_sdio_writesb / aicwf_sdio_writesb_msg.
  *
  * ---- Interrupt configuration ----
- *   SDIO IRQ is controlled jointly by IENM (Int Enable Master) in CCCR and each function's
- *   IEN (Int Enable). During probe this file always declares host support for SDIO IRQ
- *   (MMCSD_SUP_SDIO_IRQ); at runtime enabling/disabling is done via aicwf_sdio_isr(en),
- *   decoupled from whether RX is polled (aicwifi_sdio_rxdata_mode).
+ *   SDIO IRQ is controlled jointly by IENM (Int Enable Master) in CCCR and IEN (Int Enable) of each function.
+ *   During probe this file always declares host support for SDIO IRQ (MMCSD_SUP_SDIO_IRQ); at runtime it
+ *   is enabled/disabled via aicwf_sdio_isr(en), decoupled from whether RX is polled
+ *   (aicwifi_sdio_rxdata_mode).
  *
- * ---- Platform-specific functions (must be adapted when porting) ----
- *   The following functions depend directly on the platform MMC/SDIO subsystem API and are the
- *   focus of porting:
+ * ---- Platform-specific functions (need adaptation when porting) ----
+ *   The following functions depend directly on the platform MMC/SDIO subsystem API and are the porting focus:
  *     __aicwf_aic_drv_init / __aicwf_aic_dev_remove (probe/remove callbacks)
  *     aicwf_sdio_drv_register (driver registration)
  *     aicwf_sdio_claim_host / aicwf_sdio_release_host (host mutex)
@@ -111,30 +120,32 @@ extern void aicwf_hal_flag_tx_set(bool value);
  *     aicwf_sdio_claim_irq / aicwf_sdio_release_irq (IRQ registration)
  *     aicwf_sdio_readsb / aicwf_sdio_writesb / aicwf_sdio_writesb_msg (CMD53 bulk transfer)
  *     __aicwf_sdio_get_func0 / __aicwf_sdio_f0_readb / aicwf_sdio_f0_writeb (Function 0 access)
- *   The remaining func_init / interrupt_init / set_block_size etc. are driver logic built on the
- *   wrappers above and normally need no changes.
+ *   The rest — func_init / interrupt_init / set_block_size etc. — is driver logic on the wrappers above and generally needs no change.
  * ========================================================================== */
 
-/* Runtime chipmatch global variables + getter — outside CONFIG_SDIO_SUPPORT, so
- * non-SDIO modes (e.g. USB) can still link this symbol (AICWF_CHIPID_UNMATCHED means
- * no match).
- * aicwf_get_chipid() in wifi_if.c uses this interface to prefer the runtime match result. */
+/* Runtime chipmatch globals + getter — placed outside CONFIG_SDIO_SUPPORT so that
+ * non-SDIO builds (e.g. USB) still link this symbol (AICWF_CHIPID_UNMATCHED = no match).
+ * aicwf_get_chipid() in wifi_if.c prefers the runtime match through this interface. */
 uint16_t g_runtime_chipid = AICWF_CHIPID_UNMATCHED;
 uint16_t g_runtime_vid = 0;
 uint16_t g_runtime_pid = 0;
 
-/* [PLATFORM][RAM] SDIO buffer pool budget (interface in sdio_api.h)
- *   RX:      2048B per packet, library default 64 => 128KB; set to 40 => 80KB
- *            (aligned with the aic8800d40 driver default; 24MHz 4-bit SDIO has ample throughput margin)
- *   TX aggregation: 1548B per packet, library default 28 => 42KB; set to 16 => 24KB
- * The two pools together drop from 170KB to 105KB, relieving exhaustion of the 251KB system
- * heap on the 57-lcd board (observed as [rtos]malloc fail -> start sta fail -7 during
- * wpa ADD_NETWORK).
- * Must be applied before aicwf_sdio_host_init(); aic_wifi_open() in the library first does
- * memset(sdio_dev, 0, 152), and this getter is the only platform callback between that
- * memset and host_init, so it is applied here. */
+/* [PLATFORM][RAM] SDIO RX/TX buffer pool: placed in PSRAM, not on the SRAM system heap
+ *   RX:         40 x 2048B = 80KB (+64B for cache line alignment)
+ *   TX aggr:    16 x 1548B = 24KB (+64B)
+ * The driver lets the platform provide RX/TX buffers statically (sdio_def.h:
+ * rx_buf_pool_mem / tx_aggr_buf_mem); memory attributes are platform-defined and
+ * the driver does not free them on deinit. In PSRAM this frees about 105KB of SRAM,
+ * avoiding heap-exhaustion failures when starting threads such as fhost wlanrx.
+ * Section mapping: .l2_non_ret_bss_* -> .RW_PSRAM_NON_RET (> PSRAM, requires BSP_USING_PSRAM).
+ * Must be assigned before aicwf_sdio_host_init(); this chipmatch getter is the only platform callback before host init, later changes are ignored. */
 #define AIC_SDIO_RX_BUF_CNT     40
 #define AIC_SDIO_TX_AGGR_CNT    16
+#define AIC_SDIO_RX_POOL_SIZE   (AIC_SDIO_RX_BUF_CNT * 2048 + 64)
+#define AIC_SDIO_TX_POOL_SIZE   ((1500 + 44 + 4) * AIC_SDIO_TX_AGGR_CNT + 64)
+
+L2_NON_RET_BSS_SECT(aic_sdio_pool, ALIGN(32) static uint8_t aic_sdio_rx_pool[AIC_SDIO_RX_POOL_SIZE]);
+L2_NON_RET_BSS_SECT(aic_sdio_pool, ALIGN(32) static uint8_t aic_sdio_tx_pool[AIC_SDIO_TX_POOL_SIZE]);
 
 uint16_t aicwf_get_runtime_chipid(void)
 {
@@ -143,6 +154,10 @@ uint16_t aicwf_get_runtime_chipid(void)
 
     aic_sdio_rx_buf_config(&sdio_dev, AIC_SDIO_RX_BUF_CNT);
     aic_sdio_tx_aggr_config(&sdio_dev, AIC_SDIO_TX_AGGR_CNT);
+    sdio_dev.rx_buf_pool_mem  = aic_sdio_rx_pool;
+    sdio_dev.rx_buf_pool_size = sizeof(aic_sdio_rx_pool);
+    sdio_dev.tx_aggr_buf_mem  = aic_sdio_tx_pool;
+    sdio_dev.tx_aggr_buf_size = sizeof(aic_sdio_tx_pool);
 #endif
     return g_runtime_chipid;
 }
@@ -158,27 +173,21 @@ int msgcfm_poll_en = 1;
 uint8_t sdio_unexcept_test = 0;
 struct aic_sdio_dev sdio_dev = {0,};
 
-/* ==========================================================================
- * SDIO(DAT1) interrupt storm avoidance — keep only the single switch "do not unmask SDIO IRQ"
- *
- * Reason: SDHCI's SDHCI_INT_CARD_INT is a level interrupt (remains asserted while the card pulls DAT1 low),
- *       while the library's aicwf_sdio_rx_task unconditionally calls sdio_host_enable_isr(TRUE) at the end of
- *       every round, forming an infinite loop: "interrupt -> wake RX task -> read intstatus=0 -> unmask interrupt -> interrupt again immediately".
- *       That interrupt has a higher NVIC priority than the UART, so UART RX is never serviced => the shell gets no input,
- *       which shows up as the whole system hanging (prints "msh />" once, then no echo on Enter).
- *
- * Workaround: when g_sdio_irq_mask_forced = 1, every "enable SDIO interrupt" path in this file
- *       keeps the interrupt masked; packet reception falls back to the library's 10ms polling
- *       (aicwifi_sdio_rxdata_mode must also be set to 1, see example/aic8800_d80/src/main.c).
- * ========================================================================== */
-uint32_t g_sdio_irq_mask_forced = 0;            /* 1 = do not unmask the SDIO interrupt */
 /* Runtime-configurable SDIO behavior flags (see sdio_port.h) */
 uint8_t config_rxtask_insdio = CONFIG_RXTASK_INSDIO_DEFAULT;
 uint8_t config_irq_sus = CONFIG_IRQ_SUS_DEFAULT;
 //sdio rxdata mode
 unsigned char aicwifi_sdio_rxdata_mode = CONFIG_RX_POLLING_DEFAULT;
+static bool aicwifi_sdio_irq_registered;
+
+// sdio rx recheck (software fallback for lost interrupts): 1 = probe the RX
+// pending count after each CMD53 transfer, signal sdio_rx_sema if non-zero (see aic_sdio_rx_recheck)
+#ifndef CONFIG_SDIO_RX_RECHECK_DEFAULT
+    #define CONFIG_SDIO_RX_RECHECK_DEFAULT 0
+#endif
+unsigned char aicwifi_sdio_rx_recheck = CONFIG_SDIO_RX_RECHECK_DEFAULT;
 // [PLATFORM] sdio_func / SDIOM_MAX_FUNCS are defined by the platform SDIO headers
-// TODO: [AIC8800-PORT] confirm that platform struct sdio_func member names match
+// TODO: [AIC8800-PORT] verify the platform struct sdio_func member names match
 struct sdio_func *sdio_function_local[SDIOM_MAX_FUNCS];
 
 /* Platform ADMA Variables Import */
@@ -192,20 +201,22 @@ static void (*host_sdio_irq_cb)(void);
 #define DRV_NAME "AIC8800D"
 #define DEVICE_FUNC_CODE    0x07
 
-/* SDIO device ID — a single entry, and VID-level matching only (no changes to the SoC sdio.c).
- * The RT-Thread SDIO framework treats rt_sdio_driver.id as a "single ID" (sdio_match_driver()
- * only passes id itself to sdio_match_card(), it does not iterate an array), so extra entries
- * have no effect.
- * The SoC sdio_match_card() compares only the function-level product: this card's function 1
- * CIS does not contain CISTPL_MANFID (measured f1prod=0), so filling product with 0 here matches;
- * SDIO_ANY_PROD_ID must not be used — the SoC implementation requires `id->product != SDIO_ANY_PROD_ID`,
- * so ANY (0xffff) would never match.
- * The exact model is still determined at runtime by aicwf_sdio_chipmatch() from card->cis.product. */
+/* SDIO device ID table — selects the chip family ID based on AIC_CHIP_MODEL
+ *
+ * Note: sdio_register_driver() in this RT-Thread platform (sdio.c:1360-1386) matches
+ * only driver->id[0] once and never walks the whole table; sdio_match_card() (sdio.c:1319)
+ * compares id->product with sdio_function[n]->product (MANFID from the function CIS),
+ * but AIC8800's MANFID lives in the common CIS, not the function CIS, so that field is 0.
+ * The binding product must therefore be 0; the real chip model is resolved at runtime
+ * by aicwf_sdio_chipmatch() during probe using card->cis.manufacturer/product, not by this table to tell D40N from D80N. */
 static struct sdio_device_id aic_sdio_ids[] =
 {
 #if defined(CONFIG_AIC8800D80) || defined(CONFIG_AIC8800D80N)
-    /* D80 series: D80 / D80N / D80LN / D80WN / D40N / D40LN / D40WN / D80X2 */
+    /* D80 family: D80 / D80N / D80LN / D80WN / D40N / D40LN / D40WN / D80X2 */
     {DEVICE_FUNC_CODE, SDIO_VENDOR_ID_AIC8800D80, 0},
+#elif defined(CONFIG_AIC8800DLN)
+    /* DL-N (VID 0xc8a1 / PID 0x7081); the binding product stays 0, see the note above */
+    {DEVICE_FUNC_CODE, SDIO_VENDOR_ID_AIC8800DLN, 0},
 #elif defined(CONFIG_AIC8800DC) || defined(CONFIG_AIC8800DW)
     {DEVICE_FUNC_CODE, SDIO_VENDOR_ID_AIC8800DC,  0},
 #elif defined(CONFIG_AIC8800D)
@@ -214,7 +225,7 @@ static struct sdio_device_id aic_sdio_ids[] =
 };
 
 // [PLATFORM] sdio_driver_t is defined by the platform SDIO subsystem
-// TODO: [AIC8800-PORT] confirm that platform struct sdio_driver_t members (.probe/.remove/.name/.id) have matching names
+// TODO: [AIC8800-PORT] verify the platform struct sdio_driver_t members (.probe/.remove/.name/.id)
 struct sdio_drv_priv
 {
     struct sdio_driver_t wifi_drv;
@@ -225,11 +236,17 @@ struct sdio_drv_priv
 static rt_int32_t __aicwf_aic_drv_init(struct mmcsd_card *card);
 static rt_int32_t __aicwf_aic_dev_remove(struct mmcsd_card *card);
 
-/* Runtime chipmatch forward declaration — defined at the end of the file, so it must be visible
- * before __aicwf_aic_drv_init. Unlike the source project (ESP-IDF), which reads VID/PID via the FBR,
- * the current platform (TI mmcsd_core) already parses the CIS during probe and fills in
- * card->cis.manufacturer/product, so they can be used directly. */
+/* Runtime chipmatch forward declaration — defined at the end of the file, must be
+ * visible before __aicwf_aic_drv_init. Unlike the source project (ESP-IDF) which reads VID/PID
+ * via the FBR, this platform (TI mmcsd_core) already parses the CIS at probe and fills card->cis.manufacturer/product. */
 static int aicwf_sdio_chipmatch(uint16_t vid, uint16_t pid);
+
+/* Forward declaration of the SDIO RX lost-interrupt fallback probe — defined later
+ * (Platform SDIO I/O Wrappers section), but the three CMD53 entry points aicwf_sdio_readsb /
+ * writesb / writesb_msg call it earlier, so declare it first. Without it the earlier calls
+ * create implicit non-static prototypes that conflict with the later static definition;
+ * GCC14 treats this as an error (clang too), only old arm-none-eabi gcc warnings let it pass. */
+static void aic_sdio_rx_recheck(void);
 
 static struct sdio_drv_priv sdio_drvpriv =
 {
@@ -242,35 +259,52 @@ static struct sdio_drv_priv sdio_drvpriv =
 /**
  * @brief SDIO driver probe callback: initialize when an SDIO card is inserted
  *
- * Records information for each SDIO function and decides, according to configuration,
- * whether to enable SDIO interrupt mode.
+ * Records each SDIO function's information and decides from the configuration whether to enable SDIO interrupt mode.
  *
  * @param card MMC/SDIO card structure
  * @return 0=success
  */
-
+// [PLATFORM] mmcsd_card and its members (cccr/cis/sdio_function/host/flags) come from platform MMC
+// TODO: [AIC8800-PORT] replace with the platform MMC/SDIO hotplug callback and adapt struct member names
+//   - card->cccr.sdio_version  -> platform SDIO version
+//   - card->cis.manufacturer   -> platform CIS vendor ID
+//   - card->sdio_function[i]   -> platform SDIO function array
+//   - card->host->flags |= MMCSD_SUP_SDIO_IRQ -> platform SDIO interrupt enable flag
 static rt_int32_t __aicwf_aic_drv_init(struct mmcsd_card *card)
 {
     uint8_t i, num, func_idx;
 
     DBG_SDIO_VRB("====>__aicwf_aic_drv_init():sdio_version:%d,manufacturer:0x%04x,product:0x%04x\r\n", card->cccr.sdio_version, card->cis.manufacturer, card->cis.product);
 
-    // initialize the local function list to NULL
+    /* SDIO behavior switch snapshot at probe (runtime values can be overridden by the
+     * platform/CLI later; this prints the values in effect when probe runs):
+     *   config_rxtask_insdio     = 1: RX runs in the SDIO interrupt context; 0: dedicated RX task
+     *   config_irq_sus           = 1: re-enable the SDIO IRQ after each RX round
+     *   aicwifi_sdio_rxdata_mode = 1: RX polling mode; 0: interrupt driven */
+    DBG_SDIO_INF("sdio cfg: rxtask_insdio=%d, irq_sus=%d, rxdata_mode=%d\r\n",
+                 config_rxtask_insdio, config_irq_sus, aicwifi_sdio_rxdata_mode);
+
+    // Initialize the local function list to NULL
     for (i = 0; i < SDIOM_MAX_FUNCS; i++)
         sdio_function_local[i] = NULL;
 
-    /* RT-Thread: func0 is at sdio_function[0], I/O functions at [1..sdio_function_num];
-     * sdio_function_num is the number of I/O functions (excluding func0), and the array index
-     * is the function number, so valid indices are 0..sdio_function_num — collect func0 and all I/O functions. */
+    /* RT-Thread sdio_function[] layout: [0] is func0 and the real I/O functions are
+     * [1..sdio_function_num]; sdio_function_num excludes func0 (consistent with
+     * sdio_match_card's while (num <= card->sdio_function_num)). Valid indices are the
+     * closed interval 0..num; i < num would drop the last I/O function, leaving
+     * sdio_function_local[FUNC_1] NULL and asserting (func != RT_NULL) in later IRQ attach/detach. */
     num = card->sdio_function_num;
     if (num > SDIOM_MAX_FUNCS - 1)
         num = SDIOM_MAX_FUNCS - 1;
-    // map by func->num: unmatched slots stay NULL
+
     for (i = 0; i <= num; i++)
     {
         struct sdio_func *f = card->sdio_function[i];
         if (f == NULL)
+        {
+            DBG_SDIO_WRN("__aicwf_aic_drv_init(): function slot %d is NULL, skip\n", i);
             continue;
+        }
         func_idx = f->num;
         if (func_idx >= SDIOM_MAX_FUNCS)
         {
@@ -282,20 +316,20 @@ static rt_int32_t __aicwf_aic_drv_init(struct mmcsd_card *card)
         DBG_SDIO_INF("__aicwf_aic_drv_init():func:%d,maxblksize:%d,curblksize:%d\r\n", f->num, f->max_blk_size, f->cur_blk_size);
     }
 
-    /* SDIO IRQ is a standard capability; always declare support to the platform MMC/SDIO core;
-     * runtime enabling/disabling is controlled by aicwf_sdio_isr(), decoupled from "whether to poll". */
+    /* SDIO IRQ is a standard capability; always declare support to the platform
+     * MMC/SDIO core. Runtime enable/disable is done by aicwf_sdio_isr(), decoupled from polling. */
     card->host->flags |= MMCSD_SUP_SDIO_IRQ;
 
-    /* Runtime chipmatch — the platform already parsed the CIS during probe; use card->cis.manufacturer/product directly.
-     * The source project (ESP-IDF) uses aicwf_sdio_read_fbr_vid_pid() to read the raw CIS; the current platform (TI mmcsd_core)
-     * has already parsed it, so no need to re-read the FBR. The match result is stored in g_runtime_chipid for wifi_if.c to prefer. */
+    /* Runtime chipmatch — the platform already parsed the CIS at probe, so take card->cis.manufacturer/product
+     * directly. The source project (ESP-IDF) read the raw CIS via aicwf_sdio_read_fbr_vid_pid(); this
+     * platform (TI mmcsd_core) already parsed it, so no FBR re-read is needed; the result goes to g_runtime_chipid for wifi_if.c. */
     {
         uint16_t vid = (uint16_t)card->cis.manufacturer;
         uint16_t pid = (uint16_t)card->cis.product;
         int chipid = aicwf_sdio_chipmatch(vid, pid);
         g_runtime_vid = vid;
         g_runtime_pid = pid;
-        /* chipmatch returns -1 on failure; AIC8801's valid match value is 0, so 0 cannot mean "no match" */
+        /* chipmatch returns -1 on failure; AIC8801 legitimately matches 0, so 0 cannot mean unmatched */
         g_runtime_chipid = (chipid < 0) ? AICWF_CHIPID_UNMATCHED : (uint16_t)chipid;
         DBG_SDIO_INF("[chipmatch] VID=0x%04X, PID=0x%04X -> chipid=%d\n", vid, pid, g_runtime_chipid);
     }
@@ -321,6 +355,31 @@ static rt_int32_t __aicwf_aic_dev_remove(struct mmcsd_card *card)
 int aicwf_sdio_drv_register(void)
 {
     int err;
+
+    /* [PLATFORM] One-shot SDIO configuration window — must complete before driver registration / host init.
+     * Clear sdio_dev first so the buffer parameters fall back to the driver defaults
+     * (rx_buf_count = SDIO_RX_BUF_COUNT_DEFAULT,
+     *  max_aggr_txpkt_cnt = MAX_AGGR_TXPKT_CNT).
+     *
+     * This is the only place sdio_dev is cleared: aic_wifi_open() on the host side no
+     * longer memsets (which would wipe the platform configuration written here); on
+     * reopen (without re-registering), each deinit nulls the semaphore/buffer pointers,
+     * host init reassigns chipid/sdio_reg etc., and the probe callback clears
+     * sdio_function_local[]. So the platform configuration only needs writing once here.
+     *
+     * To customize, assign directly after this block (or call aic_sdio_rx_buf_config /
+     * aic_sdio_tx_aggr_config, which are equivalent); static data buffers are also hooked
+     * up here (management structures such as nodes need no configuration, the driver allocates them).
+     * These parameters take effect only once in aicwf_sdio_buf_init / aicwf_sdio_tx_init; changes after host init are ignored. */
+    aicwf_rtos_memset(&sdio_dev, 0, sizeof(sdio_dev));
+    /* Platform customization example (baseline keeps defaults, no configuration needed):
+     *   sdio_dev.rx_buf_count       = 48;
+     *   sdio_dev.max_aggr_txpkt_cnt = 32;
+     * Static buffer example (capacity formula in the struct aic_sdio_dev field comments):
+     *   static uint8_t rx_pool[48 * 2048 + 64] __attribute__((aligned(64)));
+     *   sdio_dev.rx_buf_pool_mem  = rx_pool;
+     *   sdio_dev.rx_buf_pool_size = sizeof(rx_pool); */
+
     err = aic_sdio_register_driver(&sdio_drvpriv.wifi_drv);
 
     DBG_SDIO_INF("====>aicwf_sdio_drv_register():ret:%d\n", err);
@@ -356,14 +415,14 @@ static int __aicwf_sdio_enable_function(uint8_t index)
  * @brief Enable/disable the MMC SDIO interrupt
  * @param enable 1=enable, 0=disable
  */
-// [PLATFORM] func->card->host->ops->enable_sdio_irq is a deep access into the platform MMC layer
-// TODO: [AIC8800-PORT] replace with the platform-provided SDIO interrupt enable/disable API
+// [PLATFORM] func->card->host->ops->enable_sdio_irq is a deep platform MMC layer access
+// TODO: [AIC8800-PORT] replace with the platform's SDIO interrupt enable/disable API
 static void aicwf_mmc_enable_isr(int32_t enable)
 {
     struct sdio_func *func = NULL;
     uint8_t i;
 
-    // find the first valid function to access card->host
+    // Find the first valid function to access card->host
     for (i = 0; i < SDIOM_MAX_FUNCS; i++)
     {
         if (sdio_function_local[i] != NULL)
@@ -373,7 +432,7 @@ static void aicwf_mmc_enable_isr(int32_t enable)
         }
     }
 
-    if (!func)
+    if (!func || (enable && aicwifi_sdio_rxdata_mode))
         return;
 
     func->card->host->ops->enable_sdio_irq(func->card->host, enable);
@@ -431,12 +490,10 @@ static void aicwf_mmc_enable_isr(int32_t enable)
 /* ==========================================================================
  * Platform SDIO I/O Wrappers — implemented by the platform
  *
- * The aic_-prefixed functions below wrap the platform-specific low-level SDIO operations.
- * When porting to a new RTOS/SDK platform, replace the function bodies with the corresponding
- * platform SDIO API calls.
+ * The aic_-prefixed functions below wrap platform-specific low-level SDIO operations.
+ * When porting to a new RTOS/SDK platform, replace the bodies with calls to the corresponding platform SDIO APIs.
  *
- * The current implementation passes straight through to the platform SDK's sdio_* APIs and
- * serves only as a reference example.
+ * The current implementation passes straight through to the platform SDK sdio_* APIs and only serves as a reference example.
  * ========================================================================== */
 
 static inline int aic_sdio_io_rw_extended_block(struct sdio_func *func,
@@ -450,8 +507,8 @@ static inline uint8_t aic_sdio_io_readb(struct sdio_func *func,
                                         unsigned int addr, int *err_ret)
 {
     // TODO: [AIC8800-PORT] replace with the platform SDIO CMD52 byte read API
-    /* [AIC8800-PORT][SiFli] The SDK's sdio_io_readb err parameter is rt_int32_t* (=long*),
-     * while err_ret is int*; both are the same width on ARM32 (4B), so an explicit cast removes the GCC14 incompatible pointer error */
+    /* [AIC8800-PORT][SiFli] SDK sdio_io_readb takes err as rt_int32_t* (=long*), while
+     * err_ret is int*; both are 4B wide on ARM32, so cast explicitly to silence the GCC14 incompatible-pointer error */
     return sdio_io_readb(func, addr, (rt_int32_t *)err_ret);
 }
 
@@ -490,9 +547,9 @@ static inline int aic_sdio_detach_irq(struct sdio_func *func)
 /* AIC driver sdio base functions */
 // [PLATFORM] the sdio_irq_h_t type is defined by the platform SDIO subsystem
 // TODO: [AIC8800-PORT] if the platform headers already provide this typedef, this line can be removed
-// Currently provided as a fallback definition; depends on platform struct sdio_function
-/* [AIC8800-PORT][SiFli] fallback typedef disabled: sdio_irq_h_t is already provided by the compatibility macro
- * = rt_sdio_irq_handler_t at the top (from the SDK's mmcsd_card.h); re-typedef'ing it would conflict with the SDK */
+// currently kept as a fallback definition, depending on the platform struct sdio_function
+/* [AIC8800-PORT][SiFli] fallback typedef disabled: sdio_irq_h_t already comes from the
+ * top-level compatibility macro = rt_sdio_irq_handler_t (from SDK mmcsd_card.h); re-typedefing would conflict */
 // typedef void (sdio_irq_h_t)(struct sdio_function *);
 /**
  * @brief Lock the SDIO host (bus mutex)
@@ -553,11 +610,11 @@ int aicwf_sdio_readsb(uint32_t func_num, void *dst, unsigned int addr, int count
     SDIO_PRE_OP();
 
 #ifdef CONFIG_SDIO_ADMA
-    /* [PLATFORM] The ADMA read branch requires a platform implementation: single-buffer DMA read + cache invalidate after the read
-     * (cache lines written by DMA must be invalidated before the CPU reads them). See the ADMA contract
-     * in port/inc/sdio_port.h and aidoc/adma-platform-porting-reference.md.
-     * This reference platform does not implement it — block it explicitly, so that count under ADMA
-     * semantics is not treated as a byte count and routed to a normal block read, silently corrupting data. */
+    /* [PLATFORM] The ADMA read branch must be implemented by the platform: single-buffer
+     * DMA read + CacheInvalidate afterwards (cache lines written by DMA must be invalidated
+     * before the CPU reads them). See the ADMA contract in port/inc/sdio_port.h and the ADMA
+     * porting notes under aidoc/memory/. This reference platform does not implement it — trap
+     * explicitly so the ADMA count is not treated as a byte count and silently corrupted. */
 #error "CONFIG_SDIO_ADMA: implement aicwf_sdio_readsb() ADMA branch for this platform (see port/inc/sdio_port.h ADMA contract)"
 #endif
 
@@ -570,6 +627,8 @@ int aicwf_sdio_readsb(uint32_t func_num, void *dst, unsigned int addr, int count
         DBG_SDIO_INF("%s: %d\n", __func__, ret);
     }
     SDIO_WR_FAIL(ret);
+    if (ret == 0)
+        aic_sdio_rx_recheck();
     return ret;
 }
 
@@ -588,11 +647,11 @@ int aicwf_sdio_writesb(uint32_t func_num, unsigned int addr, void *src, int coun
     SDIO_PRE_OP();
 
 #ifdef CONFIG_SDIO_ADMA
-    /* [PLATFORM] The ADMA write branch requires a platform implementation: src = const sdio_sg_list *,
-     * count = number of segments → hand over to the platform DMA/descriptor mechanism (e.g. ASR/064:
-     * NU_SDIODrv_Write_Memory_sg(addr, sg_list, segcnt)), cache clean + sync barrier per segment,
-     * and use the equivalent of PROTECT_TX_ADMA to keep the buffer from being reused before TX completes.
-     * See the ADMA contract in port/inc/sdio_port.h and aidoc/adma-platform-porting-reference.md. */
+    /* [PLATFORM] The ADMA write branch must be implemented by the platform: src = const sdio_sg_list *,
+     * count = number of segments -> hand over to the platform DMA/descriptor mechanism (e.g. ASR/064:
+     * NU_SDIODrv_Write_Memory_sg(addr, sg_list, segcnt)), CacheClean + sync barrier per segment,
+     * and use a PROTECT_TX_ADMA-equivalent mechanism so buffers are not reused before TX completes.
+     * See the ADMA contract in port/inc/sdio_port.h and the ADMA porting notes under aidoc/memory/. */
 #error "CONFIG_SDIO_ADMA: implement aicwf_sdio_writesb() ADMA branch for this platform (see port/inc/sdio_port.h ADMA contract)"
 #endif
 
@@ -605,19 +664,24 @@ int aicwf_sdio_writesb(uint32_t func_num, unsigned int addr, void *src, int coun
         DBG_SDIO_INF("%s: %d\n", __func__, ret);
     }
     SDIO_WR_FAIL(ret);
+    if (ret == 0)
+        aic_sdio_rx_recheck();
     return ret;
 }
 
 /**
  * @brief SDIO bulk message write (CMD53 extended block write, message mode)
  *
- * Same as aicwf_sdio_writesb(); used for message frame transfer.
+ * Same function as aicwf_sdio_writesb(), used for message frame transfer.
  *
  * @param func_num SDIO function number
  * @param addr     register address
  * @param src      source data buffer
  * @param count    number of bytes to write
  * @return 0=success, non-zero=failure
+ * @note the 4th parameter of aic_sdio_io_rw_extended_block() is the address
+ *       increment flag (incr addr); message-mode block transfers always pass 0
+ *       (no increment), and platform ports must not change this parameter
  */
 int aicwf_sdio_writesb_msg(uint32_t func_num, unsigned int addr, void *src, int count)
 {
@@ -634,6 +698,8 @@ int aicwf_sdio_writesb_msg(uint32_t func_num, unsigned int addr, void *src, int 
         DBG_SDIO_INF("%s: %d\n", __func__, ret);
     }
     SDIO_WR_FAIL(ret);
+    if (ret == 0)
+        aic_sdio_rx_recheck();
     return ret;
 }
 
@@ -641,17 +707,16 @@ int aicwf_sdio_writesb_msg(uint32_t func_num, unsigned int addr, void *src, int 
  * @brief Get an SDIO func handle usable for FUNC0 operations
  *
  * Most platform SDIO function lists do not include FUNC0, so sdio_function_local[FUNC_0]
- * is usually NULL. However, CMD52 read/write to FUNC0 (CCCR) only needs access to the
- * card->host bus; the ->card->host of any valid func can be used for accesses to the FUNC0
- * address space.
+ * is usually NULL. However, CMD52 access to FUNC0 (CCCR) only needs the card->host bus,
+ * so any valid func's ->card->host can be used to access the FUNC0 address space.
  *
- * @return the first available struct sdio_func *, NULL=none available
+ * @return the first available struct sdio_func *, NULL=no func available
  */
 static struct sdio_func *__aicwf_sdio_get_func0(void)
 {
     uint8_t i;
 
-    // prefer FUNC0
+    // Prefer FUNC0
     if (sdio_function_local[FUNC_0] != NULL)
         return sdio_function_local[FUNC_0];
 
@@ -675,7 +740,7 @@ static uint8_t __aicwf_sdio_f0_readb(unsigned int addr, int *err_ret)
 {
     int ret;
     uint8_t b = 0;
-    // a CMD52 to the FUNC0 address space can be issued through any func's card->host
+    // CMD52 to the FUNC0 address space can be issued through any func's card->host
     struct sdio_func *func = __aicwf_sdio_get_func0();
 
     if (!func)
@@ -712,7 +777,7 @@ static void aicwf_sdio_f0_writeb(unsigned char b, unsigned int addr,
                                  int *err_ret)
 {
     int ret;
-    // a CMD52 to the FUNC0 address space can be issued through any func's card->host
+    // CMD52 to the FUNC0 address space can be issued through any func's card->host
     struct sdio_func *func = __aicwf_sdio_get_func0();
 
     if (!func)
@@ -741,12 +806,12 @@ static void aicwf_sdio_f0_writeb(unsigned char b, unsigned int addr,
 /**
  * @brief Find an SDIO function by vendor ID and device ID
  * @param class  SDIO function class code
- * @param vendor vendor ID (SDIO_ANY_ID means match any)
- * @param device device ID (SDIO_ANY_ID means match any)
- * @return pointer to the matching SDIO function, NULL=not found
+ * @param vendor vendor ID (SDIO_ANY_ID matches any)
+ * @param device device ID (SDIO_ANY_ID matches any)
+ * @return matching SDIO function pointer, NULL=not found
  */
 // [PLATFORM] func->func_code/manufacturer/product/num are defined by the platform struct sdio_func
-// TODO: [AIC8800-PORT] verify the platform struct sdio_func member names and adapt if necessary
+// TODO: [AIC8800-PORT] verify the platform struct sdio_func member names and adapt if needed
 static struct sdio_func *__aicwf_sdio_find_func(uint8_t class, uint16_t vendor, uint16_t device)
 {
     struct sdio_func *func;
@@ -777,7 +842,7 @@ static struct sdio_func *__aicwf_sdio_find_func(uint8_t class, uint16_t vendor, 
 /**
  * @brief SDIO CMD52 single-byte read (generic, by function number)
  *
- * Uniform wrapper for CMD52 reads on Function 1/2; func_num is not 0.
+ * Unified wrapper for CMD52 reads on Function 1/2; func_num is never 0.
  *
  * @param func_num SDIO function number (FUNC_1 or FUNC_2)
  * @param addr     register address
@@ -808,7 +873,7 @@ bool aicwf_sdio_readb_cmd52_by_num(uint32_t func_num, uint32_t addr, uint8_t *da
 /**
  * @brief SDIO CMD52 single-byte write (generic, by function number)
  *
- * Uniform wrapper for CMD52 writes on Function 1/2; func_num is not 0.
+ * Unified wrapper for CMD52 writes on Function 1/2; func_num is never 0.
  *
  * @param func_num SDIO function number (FUNC_1 or FUNC_2)
  * @param addr     register address
@@ -856,6 +921,39 @@ bool aicwf_sdio_readb_cmd52_func2(uint32_t addr, uint8_t *data)
     return aicwf_sdio_readb_cmd52_by_num(FUNC_2, addr, data);
 }
 
+/* ==========================================================================
+ * [PLATFORM] SDIO RX lost-interrupt software fallback (optional, aicwifi_sdio_rx_recheck switch)
+ *
+ * Background: when a new packet reaches the WiFi chip during a host CMD transfer, the DAT1
+ * interrupt assertion may be lost (pending count set but the interrupt never reaches the host),
+ * leaving the RX task blocked on the semaphore forever and the receive path silent (cnt still non-zero).
+ *
+ * Action: after each CMD53 transfer, probe the RX pending count (non-destructive read; the chip
+ * clears the count once CMD53 drains the data, the read itself does not clear it). If non-zero,
+ * signal sdio_rx_sema once. The RX task wakes on exactly the normal interrupt path to read the
+ * count and receive packets; a 0 count (spurious wakeup) takes the existing "Interrupt but no data" path harmlessly.
+ *
+ * Preconditions: enabled after fw boot completes (set by aicwf_sdio_enable_irq_after_fw_boot);
+ * insdio/OOB modes have no semaphore consumer and are skipped automatically.
+ * ========================================================================== */
+static uint8_t sdio_rx_recheck_ready;
+
+static void aic_sdio_rx_recheck(void)
+{
+    uint8_t cnt = 0;
+
+    if (!aicwifi_sdio_rx_recheck || !sdio_rx_recheck_ready)
+        return;
+    if (config_rxtask_insdio)
+        return;
+#ifdef CONFIG_OOB
+    if (sdio_oob_enabled)
+        return;
+#endif
+    if (aicwf_sdio_rx_cnt_read(&cnt) && cnt)
+        aicwf_rtos_semaphore_signal(sdio_dev.sdio_rx_sema, false);
+}
+
 /**
  * @brief SDIO CMD52 single-byte write (Function 1)
  * @param addr register address
@@ -881,68 +979,245 @@ bool aicwf_sdio_writeb_cmd52_func2(uint32_t addr, uint8_t data)
 #ifdef CONFIG_OOB
 // This interface is from ASR1803-SDK.
 void aicwf_sdio_set_irq_handler(void (*cb)(void));
-static void aicwf__sdio_irq_enable(UINT32 base_addr, UINT16 mask)
-{
+/* in-band interrupt service (defined later in this file), used to restore the callback on OOB teardown/rollback */
+static void aicwf_sdio_irq_hdl(void);
 
+/* platform -> host: reuse the generic debug mem write channel to download the OOB FW patch
+ * (only the g_rwnx_hw pointer is passed, no host internal headers are pulled in; the local
+ * extern style follows the aicwf_hal_* precedent at the top of this file) */
+struct rwnx_hw;
+extern struct rwnx_hw *g_rwnx_hw;
+extern int rwnx_send_dbg_mem_write_req(struct rwnx_hw *rwnx_hw,
+                                       uint32_t mem_addr, uint32_t mem_data);
+/* host-side "process one SDIO RX" entry (drv_api/sdio_api) */
+extern void aic_sdio_rx_task(void *argv);
+
+/* ---- OOB FW register patch table (mirrors Linux aic8800_bsp, owned by the platform) ---- */
+
+/* 8800DC/DW U02/U03 (mirrors Linux aic8800_bsp/aic8800dc_compat.c oobcfg_tbl) */
+static const uint32_t oobcfg_tbl_8800dc_sdio_u02[][2] =
+{
+    {0x40504044, 0x2},//oob_enable
+    {0x40500060, 0x03020700},
+    {0x40500040, 0},
+    {0x40100030, 1},
+    {0x40241020, 1},
+    {0x402400f0, 0x340022},
+};
+
+/* 8800D80/D80N: map data1 isr to gpiob1
+ * (mirrors Linux aic8800_bsp/aic8800d80_compat.c gpio_cfg_tbl_8800d40d80;
+ *  this table was missing in the RTOS baseline and is added here) */
+static const uint32_t gpio_cfg_tbl_8800d40d80[][2] =
+{
+    {0x40504084, 0x00000006},
+    {0x40500040, 0x00000000},
+    {0x40100030, 0x00000001},
+    {0x40241020, 0x00000001},
+    {0x40240030, 0x00000004},
+    {0x40240020, 0x03020700},
+};
+
+/* Select the OOB patch table by runtime chip model/version and apply it entry by entry */
+static int aic_sdio_oob_fw_config_apply(void)
+{
+    const uint32_t (*tbl)[2];
+    int num = 0, ret, cnt;
+    uint16_t chipid = aic_chip_desc_chipid_get();
+    uint8_t sub_id = aic_get_chip_sub_id();
+
+    if (chipid == AIC_CHIP_ID_8801)
+    {
+        /* Per Linux: 8801 explicitly does not support OOB */
+        DBG_SDIO_ERR("8801 not support OOB\n");
+        return -1;
+    }
+    else if ((chipid == AIC_CHIP_ID_8800DC || chipid == AIC_CHIP_ID_8800DW) &&
+             (sub_id == 1 || sub_id == 2))
+    {
+        tbl = oobcfg_tbl_8800dc_sdio_u02;
+        num = sizeof(oobcfg_tbl_8800dc_sdio_u02) / sizeof(uint32_t) / 2;
+    }
+    else if (chipid == AIC_CHIP_ID_8800D80 || chipid == AIC_CHIP_ID_8800D80N)
+    {
+        tbl = gpio_cfg_tbl_8800d40d80;
+        num = sizeof(gpio_cfg_tbl_8800d40d80) / sizeof(uint32_t) / 2;
+    }
+    else
+    {
+        DBG_SDIO_ERR("chip %d sub %d: no OOB cfg table\n", chipid, sub_id);
+        return -1;
+    }
+
+    if (g_rwnx_hw == NULL)
+    {
+        DBG_SDIO_ERR("g_rwnx_hw not ready, call after drv init\n");
+        return -1;
+    }
+    for (cnt = 0; cnt < num; cnt++)
+    {
+        ret = rwnx_send_dbg_mem_write_req(g_rwnx_hw, tbl[cnt][0], tbl[cnt][1]);
+        if (ret)
+        {
+            DBG_SDIO_ERR("%x write fail: %d\n", tbl[cnt][0], ret);
+            return ret;
+        }
+        DBG_SDIO_INF("oob fw patch %x = %x\n", tbl[cnt][0], tbl[cnt][1]);
+    }
+    return 0;
 }
 
-static void aicwf_sdio_oobirq_task(void *argv)
+/* ==========================================================================
+ * OOB teardown: reclaim OOB state when the driver shuts down (called by host aicwf_sdio_host_deinit)
+ *
+ * The order is the reverse of enable: unbind the GPIO interrupt first, then restore the in-band
+ * interrupt source and callback. Otherwise the GPIO may still fire during the teardown window
+ * and signal a released RX channel. Safe to call repeatedly (idempotent).
+ * ========================================================================== */
+void aicwf_sdio_oob_disable(void)
 {
-    int ret = 0;
-    uint32_t wait_time = 1000;
-    while (1)
+    if (!sdio_oob_enabled && !sdio_oob_fw_configured)
     {
-        ret = aicwf_rtos_semaphore_wait(sdio_dev.sdio_oobirq_sema, wait_time);
-        if (ret)
-            DBG_SDIO_WRN("sdio_oobirq_sema timeout: %d\n", ret);
+        return;
+    }
+
+    /* 1. Unbind the platform GPIO interrupt (a no-op on platforms without OOB) */
+    aicwf_platform_oob_gpio_unreg();
+
+    /* 2. Restore in-band interrupts (FUNC_1 main channel; DC/DW restore it too if present) */
+    aicwf_sdio_writeb_cmd52(sdio_dev.sdio_reg.intr_config_reg, 0x7);
+#if defined(CONFIG_AIC8800DC) || defined(CONFIG_AIC8800DW)
+    if (sdio_function_local[FUNC_2] != NULL)
+        aicwf_sdio_writeb_cmd52_func2(sdio_dev.sdio_reg.intr_config_reg, 0x7);
+#endif
+
+    /* 3. Restore the in-band callback */
+    aicwf_sdio_set_irq_handler(aicwf_sdio_irq_hdl);
+
+    sdio_oob_enabled = 0;
+    sdio_oob_fw_configured = 0;
+    DBG_SDIO_INF("oob disabled, in-band irq restored\n");
+}
+
+/* ==========================================================================
+ * OOB stage A: download the FW register patch (oob_enable + GPIO interrupt mapping)
+ *
+ * Timing constraint: must be called before start_app (rwnx_send_dbg_start_app_req) —
+ * once the firmware app starts it no longer accepts this configuration and the write
+ * blocks until DBG_MEM_WRITE_CFM times out (RWNX_CMD_WAIT_TIMEOUT=8000ms) and fails.
+ * Called by the host after patch_config in rwnx_fdrv_init and before start_from_bootrom.
+ * ========================================================================== */
+void aicwf_sdio_oob_fw_config(void)
+{
+    int ret;
+
+    /* Fallback for a fresh init: if the previous session never went through disable
+     * (crash/platform without teardown), stale flags would make stage B skip and OOB silently degrade to in-band */
+    if (sdio_oob_enabled)
+    {
+        aicwf_sdio_oob_disable();
+    }
+
+    if (sdio_oob_fw_configured)
+    {
+        DBG_SDIO_WRN("oob fw config already done\n");
+        return;
+    }
+    ret = aic_sdio_oob_fw_config_apply();
+    if (ret)
+    {
+        DBG_SDIO_ERR("oob fw config apply fail: %d\n", ret);
+        return;
+    }
+    sdio_oob_fw_configured = 1;
+    DBG_SDIO_INF("oob fw config applied\n");
+}
+
+/* OOB GPIO interrupt service: reuses the same RX channel as the in-band interrupt, with no
+ * separate task/semaphore, so two consumers never compete for the same SDIO FIFO.
+ *   config_rxtask_insdio=0: signal the existing sdio_rx_sema, the existing RX task receives;
+ *   config_rxtask_insdio=1: same as in-band, process directly in interrupt context. */
+static void aicwf_sdio_oob_irq_hdl(void)
+{
+    if (!sdio_oob_enabled)
+        return;
+
+    if (!config_rxtask_insdio)
+    {
+        /* Do not deliver once the driver is closed (host_deinit nulls the sema), so a
+         * stale GPIO interrupt after shutdown cannot access a null handle */
+        if (sdio_dev.sdio_rx_sema == NULL)
+            return;
+        aicwf_plat_gpio_trigger(DRV_TRG_SDIO, 1);
+        aicwf_rtos_semaphore_signal(sdio_dev.sdio_rx_sema, true);
+        aicwf_plat_gpio_trigger(DRV_TRG_SDIO, 0);
+    }
+    else
+    {
         aic_sdio_rx_task(0);
     }
 }
 
-static void aicwf_sdio_oob_irq_hdl(void)
-{
-    int count = 0;
-    /* [AIC8800-PORT][BUGFIX] Hard interrupt context; use the fromisr variant to read the count
-     * (get_count enters a critical section, which is not allowed in an ISR) */
-    count = aicwf_rtos_semaphore_get_count_fromisr(sdio_dev.sdio_oobirq_sema);
-    if (count == 0)
-        aicwf_rtos_semaphore_signal(sdio_dev.sdio_oobirq_sema, true);
-    else
-        DBG_SDIO_INF("sdio oob isr: %d\n", count);
-}
-
 void aicwf_sdio_oob_enable(void)
 {
-    int ret = 0;
+    if (sdio_oob_enabled)
+    {
+        DBG_SDIO_WRN("oob already enabled\n");
+        return;
+    }
 
-    //configure oob gpio
-    //to add
+    /* Stage A incomplete => the chip-side OOB mapping is not active; disabling in-band now
+     * would cut RX immediately. Keep the default in-band path working and only warn. */
+    if (!sdio_oob_fw_configured)
+    {
+        DBG_SDIO_ERR("oob fw config not applied, keep in-band irq\n");
+        return;
+    }
 
+    /* 1. Disable the in-band interrupt source first, then unbind the callback — this order
+     *    guarantees the link is untouched on failure. FUNC_1 is the in-band main channel for all models (incl. SDIOv3 D80/D80N). */
+    DBG_SDIO_INF("%s: SDIOWIFI_INTR_CONFIG_REG Disable\n", __func__);
+    if (!aicwf_sdio_writeb_cmd52(sdio_dev.sdio_reg.intr_config_reg, 0x0))
+    {
+        DBG_SDIO_ERR("ERR: reg:%d write failed, keep in-band irq\n",
+                     sdio_dev.sdio_reg.intr_config_reg);
+        return;
+    }
+    /* DC/DW additionally enabled interrupts on FUNC_2; disable them too (skipped if released/absent) */
+#if defined(CONFIG_AIC8800DC) || defined(CONFIG_AIC8800DW)
+    if (sdio_function_local[FUNC_2] != NULL)
+        aicwf_sdio_writeb_cmd52_func2(sdio_dev.sdio_reg.intr_config_reg, 0x0);
+#endif
+
+    /* 2. Unbind the in-band callback to avoid dual consumption by OOB and in-band */
     aicwf_sdio_set_irq_handler(NULL);
 
-    //disable sdio interrupt
-    DBG_SDIO_INF("%s: SDIOWIFI_INTR_CONFIG_REG Disable\n", __func__);
-    ret = aicwf_sdio_writeb_cmd52_func2(sdiodev->sdio_reg.intr_config_reg, 0x0);
-    if (ret == false)
+    /* 3. Register the platform OOB GPIO interrupt (platform-provided, see port/inc/plat_port.h).
+     *    Interrupt polarity: the chip-side output polarity is set by registers in the FW patch table;
+     *    the host GPIO trigger edge is aligned at the platform GPIO interrupt registration (matches Linux aicbsp irqf).
+     *    On failure => roll back to in-band (restore callback + re-enable interrupts), never leave an interrupt-less RX path. */
+    if (!aicwf_platform_oob_gpio_reg(aicwf_sdio_oob_irq_hdl))
     {
-        DBG_SDIO_ERR("ERR: reg:%d write failed!\n", sdiodev->sdio_reg.intr_config_reg);
+        DBG_SDIO_ERR("oob gpio reg failed, rollback to in-band irq\n");
+        aicwf_sdio_set_irq_handler(aicwf_sdio_irq_hdl);
+        aicwf_sdio_writeb_cmd52(sdio_dev.sdio_reg.intr_config_reg, 0x7);
+#if defined(CONFIG_AIC8800DC) || defined(CONFIG_AIC8800DW)
+        /* Symmetric to enable: restore the FUNC_2 interrupt disabled above */
+        if (sdio_function_local[FUNC_2] != NULL)
+            aicwf_sdio_writeb_cmd52_func2(sdio_dev.sdio_reg.intr_config_reg, 0x7);
+#endif
+        return;
     }
 
-    ret = aicwf_rtos_task_create(aicwf_sdio_oobirq_task, "oobirq_task", SDIO_OOBIRQ_TASK,
-                                 sdio_oobirq_stack_size, NULL, sdio_oobirq_priority, &sdiodev->sdio_oobirq_hdl);
-    if (ret)
-    {
-        DBG_SDIO_ERR("ERR: oobirq_task create failed\n");
-    }
-    else
-    {
-        sdiodev->oob_enable = true;
-    }
+    sdio_oob_enabled = 1;
+    DBG_SDIO_INF("oob enabled, in-band irq disabled\n");
 }
 #endif /* CONFIG_OOB */
 
 #ifndef CONFIG_OOB
+void aicwf_sdio_oob_fw_config(void) { }
 void aicwf_sdio_oob_enable(void) { }
+void aicwf_sdio_oob_disable(void) { }
 #endif
 
 /**
@@ -961,7 +1236,7 @@ static void aicwf_host_sdio_interrupt(struct sdio_func *func)
 }
 
 /**
- * @brief Set the SDIO interrupt handling callback
+ * @brief Set the SDIO interrupt handler callback
  * @param cb interrupt callback function pointer
  */
 void aicwf_sdio_set_irq_handler(void (*cb)(void))
@@ -975,42 +1250,40 @@ void aicwf_sdio_set_irq_handler(void (*cb)(void))
  */
 void aicwf_sdio_isr(uint8_t en)
 {
-    /* SDIO(DAT1) interrupt storm avoidance: see the g_sdio_irq_mask_forced description in this file.
-     * Polling mode does not release it either; packet reception falls back to the RX task's 10ms timeout polling. */
-    if (en && (g_sdio_irq_mask_forced || aicwifi_sdio_rxdata_mode))
-    {
-        aicwf_mmc_enable_isr(0);
+    if (en && aicwifi_sdio_rxdata_mode)
         return;
-    }
     aicwf_mmc_enable_isr(en);
 }
 
 /**
  * @brief SDIO host interrupt enable control
  *
- * When enabling, only the MMC interrupt switch is controlled; when disabling, all registered
- * SDIO interrupts are released.
+ * Enabling only toggles the MMC interrupt switch; disabling releases all registered SDIO interrupts.
  *
  * @param enable true=enable, false=disable
  * @return true
  */
 bool aicwf_sdio_host_enable_isr(bool enable)
 {
-    /* SDIO(DAT1) interrupt storm avoidance: the library's aicwf_sdio_rx_task unconditionally calls
-     * enable=TRUE at the end of every round; with a level interrupt this immediately re-enters the ISR and forms a storm;
-     * here it is masked, and packet reception falls back to 10ms polling with aicwifi_sdio_rxdata_mode=1. */
-    if (enable && (g_sdio_irq_mask_forced || aicwifi_sdio_rxdata_mode))
-    {
-        aicwf_mmc_enable_isr(0);
+    if (aicwifi_sdio_rxdata_mode && enable)
         return true;
+
+    if (enable && !aicwifi_sdio_irq_registered)
+    {
+        if (!sdio_function_local[FUNC_1] ||
+                aicwf_sdio_claim_irq(sdio_function_local[FUNC_1], aicwf_host_sdio_interrupt) != 0)
+            return false;
+        aicwifi_sdio_irq_registered = true;
     }
+
     aicwf_mmc_enable_isr(enable);
 
-    if (!enable)
+    if (!enable && aicwifi_sdio_irq_registered)
     {
         aicwf_rtos_mutex_lock(sdio_dev.bus_txrx, -1);
         aicwf_sdio_claim_host(FUNC_1);
-        aicwf_sdio_release_irq(sdio_function_local[FUNC_1]);
+        if (sdio_function_local[FUNC_1])
+            aicwf_sdio_release_irq(sdio_function_local[FUNC_1]);
         aicwf_sdio_release_host(FUNC_1);
 
 #if (defined(CONFIG_AIC8800DC) || defined(CONFIG_AIC8800DW))
@@ -1019,6 +1292,7 @@ bool aicwf_sdio_host_enable_isr(bool enable)
         aicwf_sdio_release_host(FUNC_2);
 #endif
         aicwf_rtos_mutex_unlock(sdio_dev.bus_txrx);
+        aicwifi_sdio_irq_registered = false;
     }
     return true;
 }
@@ -1027,12 +1301,12 @@ bool aicwf_sdio_host_enable_isr(bool enable)
  * @brief SDIO interrupt handling (internal implementation)
  *
  * In non-OOB mode, wakes the RX task through a semaphore to process received data.
- * In OOB mode, it is handled independently by the OOB task.
+ * In OOB mode it is handled independently by the OOB task.
  */
 static void aicwf_sdio_irq_hdl(void)
 {
 #ifdef CONFIG_OOB
-    if (sdio_dev.oob_enable == false)
+    if (sdio_oob_enabled == false)
 #endif
     {
         //sdio_host_enable_isr(false);
@@ -1057,8 +1331,8 @@ static void aicwf_sdio_irq_hdl(void)
 /**
  * @brief Initialize SDIO interrupts
  *
- * Registers interrupt handlers for Function 1 (and Function 2 for DC/DW),
- * and disables message-confirmation polling mode.
+ * Registers the interrupt handler for Function 1 (and Function 2 on DC/DW),
+ * and turns off message-confirmation polling mode.
  *
  * @return 0=success
  */
@@ -1066,23 +1340,25 @@ int aicwf_sdio_interrupt_init(void)
 {
     aicwf_sdio_set_irq_handler(aicwf_sdio_irq_hdl);
 
-    aicwf_rtos_mutex_lock(sdio_dev.bus_txrx, -1);
+    /* Polling mode deliberately leaves the host IRQ detached so DAT1 cannot
+     * retrigger the interrupt path while the RX task polls the device. */
     if (aicwifi_sdio_rxdata_mode)
     {
-        /* Polling mode: do not register the SDIO interrupt (do not write CCCR INT_EN), otherwise the card
-         * keeps pulling DAT1 low; packet reception is done entirely by the RX task's 10ms timeout polling. */
-        DBG_SDIO_INF("%s: polling mode, skip sdio irq claim\n", __func__);
+        msgcfm_poll_en = 0;
+        return 0;
     }
-    else
-    {
-        aicwf_sdio_claim_host(FUNC_1);
-        aicwf_sdio_claim_irq(sdio_function_local[FUNC_1], aicwf_host_sdio_interrupt);
-        aicwf_sdio_release_host(FUNC_1);
-    }
+
+    aicwf_rtos_mutex_lock(sdio_dev.bus_txrx, -1);
+    aicwf_sdio_claim_host(FUNC_1);
+    if (sdio_function_local[FUNC_1] &&
+            aicwf_sdio_claim_irq(sdio_function_local[FUNC_1], aicwf_host_sdio_interrupt) == 0)
+        aicwifi_sdio_irq_registered = true;
+    aicwf_sdio_release_host(FUNC_1);
 
 #if (defined(CONFIG_AIC8800DC) || defined(CONFIG_AIC8800DW))
     aicwf_sdio_claim_host(FUNC_2);
-    aicwf_sdio_claim_irq(sdio_function_local[FUNC_2], aicwf_host_sdio_interrupt);
+    if (sdio_function_local[FUNC_2])
+        aicwf_sdio_claim_irq(sdio_function_local[FUNC_2], aicwf_host_sdio_interrupt);
     aicwf_sdio_release_host(FUNC_2);
 #endif
     aicwf_rtos_mutex_unlock(sdio_dev.bus_txrx);
@@ -1094,7 +1370,7 @@ int aicwf_sdio_interrupt_init(void)
 /**
  * @brief Set the SDIO function block size (internal implementation)
  *
- * Sets the block size through the target function's FBR register and reads it back for verification.
+ * Programs the block size through the target function's FBR register and reads it back for verification.
  *
  * @param index   index of the target function in sdio_function_local[] (FUNC_1 or FUNC_2)
  * @param addr    FBR block size register address
@@ -1120,7 +1396,7 @@ static bool __aicwf_sdio_set_block_size(uint8_t index, unsigned int addr, unsign
         blksize = SDIOWIFI_FUNC_BLOCKSIZE;
     }
 
-    /* The block size register is in the Function 0 (CCCR) address space; access it via the F0 read/write interface */
+    /* The block size register lives in the Function 0 (CCCR) address space; use the F0 accessors */
     blk[0] = blksize & 0x0ff;
     blk[1] = (blksize >> 8) & 0x0ff;
 
@@ -1164,24 +1440,24 @@ static bool __aicwf_sdio_set_block_size(uint8_t index, unsigned int addr, unsign
 }
 
 /**
- * @brief Release SDIO Function 2 (disable interrupts and release the IRQ)
+ * @brief Release SDIO Function 2 (disable interrupts and release IRQ)
  */
 void aicwf_sdio_release_func2(void)
 {
     int ret = 0;
 
     /* DL/DL_H disable release func2 via CONFIG_NO_SDIO_FUNC_RELEASE:
-     * aicwf_sdio_func_init already calls aicwf_hal_func_release_set(0) at the end,
-     * so the runtime check here makes that macro take effect (DL reuses the DC library and its
-     * runtime chipid is also DC, so chipid alone cannot distinguish them; the runtime switch must decide) */
+     * aicwf_sdio_func_init already calls aicwf_hal_func_release_set(0) at its end; the runtime
+     * check here makes the macro actually take effect (DL reuses the DC library and reports the
+     * same runtime chipid, so chipid alone cannot tell them apart — the runtime switch is authoritative) */
     if (!aicwf_hal_func_release_get())
     {
         DBG_SDIO_INF("%s: release func2 disabled, skip.\n", __func__);
         return;
     }
 
-    /* flag_tx_set(false) is bound to release: after func2 is released, TX data goes through FUNC_1;
-     * keep it together with release so the runtime switch above controls both uniformly */
+    /* flag_tx_set(false) is tied to release: after func2 is released TX data moves to FUNC_1;
+     * keeping it next to release lets the runtime switch above control both uniformly */
     aicwf_hal_flag_tx_set(false);
 
     DBG_SDIO_INF("%s\n", __func__);
@@ -1200,7 +1476,7 @@ void aicwf_sdio_release_func2(void)
  * @brief SDIO function initialization (standard mode)
  *
  * Initializes Function 1 and Function 2: enable the functions, set the block size,
- * disable byte mode, enable SDIO interrupts.
+ * disable byte mode and enable SDIO interrupts.
  *
  * @param chipid  chip product ID
  * @param sdiodev SDIO device structure
@@ -1266,10 +1542,8 @@ int aicwf_sdio_func_init(uint16_t chipid, struct aic_sdio_dev *sdiodev)
         return ret;
     }
 
-    /* Chip-side interrupt enable must stay at 0x07: writing 0 makes the chip close the SDIO
-     * path after "Start app", after which even CMD52 is no longer answered (measured: all timeouts after CALIB exec).
-     * Polling mode only disables host-side interrupts (no claim_irq) and must not touch this register. */
-    ret = aicwf_sdio_writeb_cmd52(sdiodev->sdio_reg.intr_config_reg, 0x07);
+    //enable sdio interrupt
+    ret = aicwf_sdio_writeb_cmd52(sdiodev->sdio_reg.intr_config_reg, 0x7);
     if (ret == false)
     {
         ret = -EREMOTEIO;
@@ -1329,7 +1603,7 @@ int aicwf_sdio_func_init(uint16_t chipid, struct aic_sdio_dev *sdiodev)
         DBG_SDIO_INF("%s:enable fun2 ok!\n", __func__);
     }
 
-    /* Disable release of sdio function2 for DL models (runtime control; host library shared with DC) */
+    /* DL models disable release of SDIO function2 (runtime control, host library shared with DC) */
 #ifdef CONFIG_NO_SDIO_FUNC_RELEASE
     aicwf_hal_func_release_set(0);
 #endif
@@ -1338,10 +1612,10 @@ int aicwf_sdio_func_init(uint16_t chipid, struct aic_sdio_dev *sdiodev)
 }
 
 /**
- * @brief SDIO function initialization (SDIOv3 mode, D80 series)
+ * @brief SDIO function initialization (SDIOv3 mode, D80 family)
  *
- * SDIOv3 initialization flow for D80 series chips:
- * enable Function 1, set the block size, configure the IO pad, disable byte mode, enable interrupts.
+ * SDIOv3 initialization flow for D80-family chips:
+ * enable Function 1, set the block size, configure the IO pad, disable byte mode and enable interrupts.
  *
  * @param chipid  chip product ID
  * @param sdiodev SDIO device structure
@@ -1356,9 +1630,10 @@ int aicwf_sdiov3_func_init(uint16_t chipid, struct aic_sdio_dev *sdiodev)
     //aicwf_sdio_claim_host(sdio_function[1]);
     if (chipid == PRODUCT_ID_AIC8800D80 || chipid == PRODUCT_ID_AIC8800D80N)
     {
-        /* On this platform the function CIS does not contain CISTPL_MANFID (func->manufacturer/product is always 0),
-         * so function-level VID/PID cannot be used for matching; the model has already been confirmed by the
-         * card-level CIS chipmatch during probe (chipid), hence no function-level lookup here — use FUNC_1 directly. */
+        /* This platform's function CIS has no CISTPL_MANFID, so func->manufacturer/product
+         * are always 0 (probe log [1]:0 0). Do not match again on function-level VID/PID, or
+         * __aicwf_sdio_find_func() always returns -ENODEV. The model was already resolved at
+         * probe by the common CIS chipmatch, so use sdio_function_local[FUNC_1] directly. */
     }
     ret = __aicwf_sdio_enable_function(sdio_function_local[FUNC_1]->num);
     if (ret)
@@ -1416,9 +1691,7 @@ int aicwf_sdiov3_func_init(uint16_t chipid, struct aic_sdio_dev *sdiodev)
         return ret;
     }
 
-    /* Same as aicwf_sdio_func_init: chip-side interrupt enable must stay at 0x07; writing 0 makes the chip
-     * stop answering CMD52 after "Start app". */
-    ret = aicwf_sdio_writeb_cmd52(sdiodev->sdio_reg.intr_config_reg, 0x07);
+    ret = aicwf_sdio_writeb_cmd52(sdiodev->sdio_reg.intr_config_reg, 0x7);
     if (ret == false)
     {
         ret = -EREMOTEIO;
@@ -1459,23 +1732,24 @@ int aicwf_sdiov3_func_init(uint16_t chipid, struct aic_sdio_dev *sdiodev)
 }
 
 //-------------------------------------------------------------------
-// Runtime chipmatch + interrupt enable after firmware load (ref. Linux aicsdio.c / source project sdio_port.c)
+// Runtime chipmatch + interrupt enable after firmware load (ref Linux aicsdio.c / source sdio_port.c)
 //-------------------------------------------------------------------
 
 /**
- * @brief Match chipid against the hardware's actual VID/PID (ref. Linux aicsdio.c aicwf_sdio_chipmatch)
+ * @brief Match the chipid from the hardware's actual VID/PID (ref Linux aicsdio.c aicwf_sdio_chipmatch)
  *
- * Match order is the same as the Linux driver:
+ * Matching order matches the Linux driver:
  *   - AIC8801:     VID=0x5449, PID=0x0145
  *   - AIC8800DC:   VID=0xc8a1, PID=0xc08d
  *   - AIC8800D80:  VID=0xc8a1, PID=0x0082
  *   - AIC8800D80N/DN: VID=0xc8a1, PID=0x9081/0x9082/0x9084/0x9085
  *   - AIC8800D80WN:   VID=0xc8a1, PID=0x9083/0x9086
  *   - AIC8800D80X2:   VID=0xc8a1, PID=0x2082
+ *   - AIC8800DL-N:    VID=0xc8a1, PID=0x7081
  *
  * @param vid hardware vendor ID (from card->cis.manufacturer)
  * @param pid hardware product ID (from card->cis.product)
- * @return PRODUCT_ID_* enum value (AIC8801 is 0), or -1 if unmatched (falls back to the compile-time macro)
+ * @return PRODUCT_ID_* enum value (AIC8801 is 0), or -1 if unmatched (fallback to the compile-time macro)
  */
 static int aicwf_sdio_chipmatch(uint16_t vid, uint16_t pid)
 {
@@ -1494,6 +1768,11 @@ static int aicwf_sdio_chipmatch(uint16_t vid, uint16_t pid)
         DBG_SDIO_INF("%s: USE AIC8800D80\n", __func__);
         return PRODUCT_ID_AIC8800D80;
     }
+    else if (vid == SDIO_VENDOR_ID_AIC8800DLN && pid == SDIO_DEVICE_ID_AIC8800DLN)
+    {
+        DBG_SDIO_INF("%s: USE AIC8800DL-N\n", __func__);
+        return PRODUCT_ID_AIC8800DLN;
+    }
     else if (vid == SDIO_VENDOR_ID_AIC8800D80N &&
              (pid == SDIO_DEVICE_ID_AIC8800D80N ||
               pid == SDIO_DEVICE_ID_AIC8800D80LN ||
@@ -1508,7 +1787,7 @@ static int aicwf_sdio_chipmatch(uint16_t vid, uint16_t pid)
               pid == SDIO_DEVICE_ID_AIC8800D40WN))
     {
         DBG_SDIO_INF("%s: USE AIC8800D80WN (pid=0x%04X)\n", __func__, pid);
-        return PRODUCT_ID_AIC8800D80N; /* shares the initialization path with D80N */
+        return PRODUCT_ID_AIC8800D80N; /* shares the init path with D80N */
     }
     else if (vid == SDIO_VENDOR_ID_AIC8800D80X2 && pid == SDIO_DEVICE_ID_AIC8800D80X2)
     {
@@ -1524,35 +1803,31 @@ static int aicwf_sdio_chipmatch(uint16_t vid, uint16_t pid)
 }
 
 /**
- * @brief Set the chip-side SDIO interrupt after firmware load completes
+ * @brief Write intr_config_reg=0x07 again after firmware load to enable WiFi chip-side SDIO interrupts
  *
- * During the bootrom stage this register may not be ready (writes fail); call this function
- * after start_from_bootrom succeeds to write it again. Aligned with the source project's
- * aicwf_sdio_enable_irq_after_fw_boot().
- * 0x07 is written in both interrupt and polling modes: chip-side SDIO interrupt enable is a
- * prerequisite for the chip keeping the SDIO path working; writing 0 makes all CMD52
- * time out after firmware boot. Polling mode only refrains from claim_irq / releasing
- * CARD_INT on the host side.
+ * The register may not be ready during the bootrom stage (write fails); call this after
+ * start_from_bootrom succeeds. Mirrors the source project aicwf_sdio_enable_irq_after_fw_boot().
  *
  * @return 0=success, -1=failure
  */
 int aicwf_sdio_enable_irq_after_fw_boot(void)
 {
     int ret;
-    uint8_t irq_cfg = 0x07;
     struct aic_sdio_dev *sdiodev = &sdio_dev;
 
-    DBG_SDIO_INF("aicwf_sdio_enable_irq_after_fw_boot: write intr_config_reg=0x%02x (rx_mode=%d)\n",
-                 irq_cfg, aicwifi_sdio_rxdata_mode);
+    DBG_SDIO_INF("aicwf_sdio_enable_irq_after_fw_boot: retry write intr_config_reg=0x07\n");
 
-    ret = aicwf_sdio_writeb_cmd52(sdiodev->sdio_reg.intr_config_reg, irq_cfg);
+    ret = aicwf_sdio_writeb_cmd52(sdiodev->sdio_reg.intr_config_reg, 0x07);
     if (!ret)
     {
         DBG_SDIO_ERR("%s: post-fw-boot write intr_config_reg still failed!\n", __func__);
         return -1;
     }
 
-    DBG_SDIO_INF("aicwf_sdio_enable_irq_after_fw_boot: intr_config_reg=0x%02x OK\n", irq_cfg);
+    DBG_SDIO_INF("aicwf_sdio_enable_irq_after_fw_boot: intr_config_reg=0x07 OK (WiFi IRQ enabled)\n");
+
+    /* RX lost-interrupt software fallback takes effect from here (interrupt path and RX task are ready) */
+    sdio_rx_recheck_ready = 1;
     return 0;
 }
 

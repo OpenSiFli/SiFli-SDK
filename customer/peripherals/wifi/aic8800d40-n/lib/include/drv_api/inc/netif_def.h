@@ -9,7 +9,7 @@
 #ifndef _NETIF_DEF_H_
 #define _NETIF_DEF_H_
 
-#include "co_list.h"
+#include "aic_co_list.h"
 #include "rtos_port.h"
 #include "aic_netbuf.h"  /* net_if_t, net_buf_tx_t */
 
@@ -18,11 +18,11 @@ struct fhost_cntrl_link;
 
 /* net_if param define */
 #define NX_NB_L2_FILTER         (2)
-/* [PLATFORM] nocopy TX 开关: 1 = tx_buf 直接引用 LwIP pbuf（省 1600B 中间拷贝），
- * 依赖平台 LwIP 的 PBUF_LINK_ENCAPSULATION_HLEN >= 28 预留 hostdesc headroom
- * （hostdesc 写入起始于 payload-14 处，须落在 pbuf 内存内；
- *  若平台未满足该配置，逐帧判定 headroom 不足自动回退 copy，
- *  功能不受影响但无零拷贝收益，可用 aicwf_platform_nocopy_aggr_copy 命中情况确认） */
+/* [PLATFORM] nocopy TX switch: 1 = tx_buf references the LwIP pbuf directly (saves the 1600B intermediate copy),
+ * requires the platform LwIP PBUF_LINK_ENCAPSULATION_HLEN >= 28 to reserve hostdesc headroom
+ * (hostdesc writes start at payload-14 and must stay inside the pbuf memory;
+ *  if the platform does not meet this configuration, per-frame headroom shortage falls back to copy automatically,
+ *  functionality is unaffected but there is no zero-copy gain; check hits of aicwf_platform_nocopy_aggr_copy to confirm) */
 #define NET_IF_UAP_NCPYBUF      (1)
 
 typedef enum
@@ -50,8 +50,8 @@ typedef struct packet_info_tag
     TCPIP_PACKET_TYPE_E     pkt_type;       /* packet type */
     TCPIP_NETID_T           net_id;         /* net interface ID */
     //uint32_t                link_handle;    /* link layer handle */
-    struct packet_info_tag *frag_next; /* nocopy TX: pbuf 链指针（透传到 SDIO 聚合 scatter copy）；
-                                          copy 模式: 未使用，恒为 NULL */
+    struct packet_info_tag *frag_next; /* nocopy TX: pbuf chain pointer (passed through to SDIO aggregate scatter copy);
+                                          copy mode: unused, always NULL */
 } TCPIP_PACKET_INFO_T;
 
 /* net_if_t is typedef void * — defined in aic_netbuf.h */
@@ -66,7 +66,7 @@ struct l2_filter_tag
 struct net_tx_buf_tag
 {
     /// Chained list element
-    struct co_list_hdr  hdr;
+    struct aic_co_list_hdr  hdr;
     net_buf_tx_t        pkt_hdr;
 #if NET_IF_UAP_NCPYBUF
     uint8_t *buf;
@@ -82,7 +82,7 @@ struct aic_netif_dev
     char                 netif_num;
     uint16_t             net_tx_buf_cnt;
     rtos_mutex           net_tx_buf_mutex;
-    struct co_list       net_tx_buf_free_list;
+    struct aic_co_list       net_tx_buf_free_list;
 
     net_if_t             wifi_uap_netif;  /* opaque handle (void *) */
 

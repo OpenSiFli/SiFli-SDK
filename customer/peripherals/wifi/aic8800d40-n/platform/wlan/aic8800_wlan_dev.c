@@ -43,6 +43,10 @@
 #include "wifi_api.h"     /* aic_wifi_scan / start_sta / start_ap / stop_sta / rssi / mode_set / set_ps_lvl */
 #include "wifi_def.h"     /* AIC_WIFI_MODE / AIC_WIFI_EVENT / aic_ap_cfg / aic_wifi_event_cb */
 #include "netif_api.h"    /* aic_get_mac_address / aic_set_mac_address */
+#include "netif_port.h"   /* aicwf_net_if_from_vif_idx / per-VIF TX */
+#ifdef RT_WLAN_PROT_LWIP_PBUF_FORCE
+    #include <lwip/pbuf.h>
+#endif
 
 #define DBG_TAG   "aic.wlan"
 #define DBG_LVL   DBG_INFO
@@ -57,6 +61,11 @@ extern void aic_wifi_ext_event_register(aic_wifi_event_cb cb);
 extern int aicwf_tx_eth_data_process(uint8_t *data, uint32_t len, void *msg);
 /* wifi_port.c: switch the platform + driver mode in one shot */
 extern int wifi_switch_mode(AIC_WIFI_MODE mode);
+/* wifi_port_p2p.c: start/stop P2P GO (CONFIG_P2P_SUPPORT is always defined by SConscript) */
+#ifdef CONFIG_P2P_SUPPORT
+    extern int app_wlan_p2p_start(const char *dev_name, const char *ssid, const char *passwd);
+    extern int app_wlan_p2p_stop(void);
+#endif
 
 /* ============================================================================
  * Module state
@@ -65,6 +74,8 @@ static struct rt_wlan_device aic8800_wlan_dev;      /* STA device instance (wlan
 static struct rt_wlan_device aic8800_wlan_dev_ap;   /* AP  device instance (wlan1) */
 static int g_ps_level  = 0;   /* power save level cache (AIC has no ps_lvl getter) */
 static int g_channel   = 0;   /* set_channel cache, takes effect on softap (STA channel follows AP) */
+static int s_softap_active = 0;
+static int s_p2p_go_active = 0;
 
 /* ============================================================================
  * Helpers: scan result translation + reporting
@@ -278,6 +289,7 @@ static rt_err_t aic8800_wlan_softap(struct rt_wlan_device *wlan, struct rt_ap_in
     if (ret == 0)
     {
         g_channel = cfg.channel;
+        s_softap_active = 1;
         rt_wlan_dev_indicate_event_handle(wlan, RT_WLAN_DEV_EVT_AP_START, RT_NULL);
         return RT_EOK;
     }
@@ -299,9 +311,59 @@ static rt_err_t aic8800_wlan_ap_stop(struct rt_wlan_device *wlan)
 {
     LOG_I("wlan_ap_stop");
     aic_wifi_stop_ap();
+    s_softap_active = 0;
     rt_wlan_dev_indicate_event_handle(wlan, RT_WLAN_DEV_EVT_AP_STOP, RT_NULL);
     return RT_EOK;
 }
+
+#ifdef CONFIG_P2P_SUPPORT
+/** wlan_p2p_go_start — start P2P GO and report a P2P-specific completion event */
+static rt_err_t aic8800_wlan_p2p_go_start(struct rt_wlan_device *wlan, struct rt_ap_info *ap_info)
+{
+    char ssid[RT_WLAN_SSID_MAX_LENGTH + 1] = {0};
+    char pw[RT_WLAN_PASSWORD_MAX_LENGTH + 1] = {0};
+    int slen, klen, ret;
+
+    slen = ap_info->ssid.len;
+    if (slen > RT_WLAN_SSID_MAX_LENGTH) slen = RT_WLAN_SSID_MAX_LENGTH;
+    rt_memcpy(ssid, ap_info->ssid.val, slen);
+
+    klen = ap_info->key.len;
+    if (klen > RT_WLAN_PASSWORD_MAX_LENGTH) klen = RT_WLAN_PASSWORD_MAX_LENGTH;
+    if (klen > 0) rt_memcpy(pw, ap_info->key.val, klen);
+
+    LOG_I("wlan_p2p_go_start ssid=%s", ssid);
+
+    /* dev_name is not exposed by rt_wlan_p2p_go_start -> keep the platform default (NULL) */
+    ret = app_wlan_p2p_start(RT_NULL, ssid, pw);
+    if (ret >= 0)
+    {
+        s_p2p_go_active = 1;
+        rt_wlan_dev_indicate_event_handle(wlan, RT_WLAN_DEV_EVT_P2P_GO_START, RT_NULL);
+        return RT_EOK;
+    }
+    rt_wlan_dev_indicate_event_handle(wlan, RT_WLAN_DEV_EVT_P2P_GO_START_FAIL, RT_NULL);
+    LOG_E("wlan_p2p_go_start failed: %d", ret);
+    return -RT_ERROR;
+}
+
+/** wlan_p2p_go_stop — stop P2P GO and report a P2P-specific completion event */
+static rt_err_t aic8800_wlan_p2p_go_stop(struct rt_wlan_device *wlan)
+{
+    int ret;
+
+    LOG_I("wlan_p2p_go_stop");
+    ret = app_wlan_p2p_stop();
+    if (ret == 0)
+    {
+        s_p2p_go_active = 0;
+        rt_wlan_dev_indicate_event_handle(wlan, RT_WLAN_DEV_EVT_P2P_GO_STOP, RT_NULL);
+        return RT_EOK;
+    }
+    LOG_E("wlan_p2p_go_stop failed: %d", ret);
+    return -RT_ERROR;
+}
+#endif
 
 /** wlan_ap_deauth — kick out a STA; AIC has no clean unicast deauth API -> degraded */
 static rt_err_t aic8800_wlan_ap_deauth(struct rt_wlan_device *wlan, rt_uint8_t mac[])
@@ -426,8 +488,32 @@ static int aic8800_wlan_recv(struct rt_wlan_device *wlan, void *buff, int len)
 /** wlan_send — framework TX exit (lwIP linkoutput -> this function); Ethernet frames go straight to AIC hardware */
 static int aic8800_wlan_send(struct rt_wlan_device *wlan, void *buff, int len)
 {
-    (void)wlan;
-    return aicwf_tx_eth_data_process((uint8_t *)buff, (uint32_t)len, RT_NULL);
+    int vif_idx = (wlan == &aic8800_wlan_dev_ap) ? aic_wifi_get_ap_vif_idx() : 0;
+    net_if_t net_if = aicwf_net_if_from_vif_idx(vif_idx);
+    if (!net_if || !buff || len <= 0)
+        return -RT_ERROR;
+
+#ifdef RT_WLAN_PROT_LWIP_PBUF_FORCE
+    {
+        struct pbuf *p = (struct pbuf *)buff;
+        uint8_t *frame;
+        int ret;
+
+        if (p->tot_len <= 0 || p->tot_len != len)
+            return -RT_ERROR;
+        frame = rt_malloc((rt_size_t)p->tot_len);
+        if (!frame)
+            return -RT_ENOMEM;
+        pbuf_copy_partial(p, frame, p->tot_len, 0);
+        /* Pass a flat copy: RT-WLAN retains/frees its pbuf independently, while
+         * the AIC TX path may complete asynchronously and owns its own buffer. */
+        ret = aicwf_tx_eth_data_process_if(net_if, frame, (uint32_t)p->tot_len, RT_NULL);
+        rt_free(frame);
+        return ret;
+    }
+#else
+    return aicwf_tx_eth_data_process_if(net_if, (uint8_t *)buff, (uint32_t)len, RT_NULL);
+#endif
 }
 
 /* ============================================================================
@@ -455,6 +541,10 @@ static const struct rt_wlan_dev_ops aic8800_wlan_ops =
     .wlan_get_country   = aic8800_wlan_get_country,
     .wlan_set_mac       = aic8800_wlan_set_mac,
     .wlan_get_mac       = aic8800_wlan_get_mac,
+#ifdef CONFIG_P2P_SUPPORT
+    .wlan_p2p_go_start  = aic8800_wlan_p2p_go_start,
+    .wlan_p2p_go_stop   = aic8800_wlan_p2p_go_stop,
+#endif
     .wlan_recv          = aic8800_wlan_recv,
     .wlan_send          = aic8800_wlan_send,
 };
@@ -471,6 +561,12 @@ struct rt_wlan_device *aic8800_wlan_get_device(void)
 struct rt_wlan_device *aic8800_wlan_get_ap_device(void)
 {
     return &aic8800_wlan_dev_ap;
+}
+
+/** SoftAP running state (used by the netif_port.c RX bridge to pick the target device) */
+int aic8800_wlan_is_ap_active(void)
+{
+    return s_softap_active || s_p2p_go_active;
 }
 
 /* ============================================================================

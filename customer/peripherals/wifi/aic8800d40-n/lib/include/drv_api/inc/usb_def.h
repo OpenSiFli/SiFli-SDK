@@ -151,14 +151,7 @@ struct aic_usb_dev
     uint32_t stamp;
     int tx_aggr_counter;
 
-#ifdef CONFIG_OOB
-    uint32_t oob_enable;
-    uint32_t usb_gpio_num;
-    rtos_semaphore usb_oobirq_sema;
-    rtos_task_handle usb_oobirq_hdl;
-#endif
-
-#ifdef CONFIG_USB_BUS_PWRCTRL
+#ifdef CONFIG_USB_SUPPORT
     uint32_t rx_cnt;
     uint32_t tx_pktcnt;
     uint32_t cmd_txstate;
@@ -183,20 +176,20 @@ struct aic_usb_dev
 /* USB buffer node (mirrors sdio_buf_node_s) */
 struct usb_buf_node_s
 {
-    struct co_list_hdr hdr;
+    struct aic_co_list_hdr hdr;
     uint8_t *buf_raw;  // static alloced
     uint8_t *buf;      // 64B aligned, rx in-use
     uint16_t buf_len;
     uint16_t pad_len;
 #ifdef CONFIG_RX_NOCOPY
-    uint8_t ref;  /* [PLATFORM] RX 零拷贝对称实现, 与 sdio_buf_node_s.ref 同义
+    uint8_t ref;  /* [PLATFORM] RX zero-copy symmetric implementation, same meaning as sdio_buf_node_s.ref
                    */
 #endif /* CONFIG_RX_NOCOPY */
 };
 
 struct usb_buf_list_s
 {
-    struct co_list list;
+    struct aic_co_list list;
     rtos_mutex mutex;
     rtos_semaphore usb_rx_node_sema;
     uint16_t free_node_cnt;

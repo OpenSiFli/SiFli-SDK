@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2018-2026 AICSemi Ltd.
+ * SPDX-FileCopyrightText: 2025 SiFli Technologies(Nanjing) Co., Ltd
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -14,8 +14,7 @@ struct usb_interface;
 int aic_btusb_drv_register(void);
 void aic_btusb_drv_unregister(void);
 
-/* called when the WiFi USB probe runs into the BT interface (the USB core on
- * this platform only tries the first matching driver) */
+/* Called when the WiFi USB probe encounters the BT interface (this platform's USB core only tries the first matching driver) */
 int aic_btusb_try_bind(struct usb_interface *intf);
 
 int aic_btusb_ready(void);

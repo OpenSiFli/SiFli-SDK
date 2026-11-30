@@ -1,7 +1,11 @@
 /*
- * Copyright (C) 2018-2024 AICSemi Ltd.
+ * SPDX-FileCopyrightText: 2025 SiFli Technologies(Nanjing) Co., Ltd
  *
  * SPDX-License-Identifier: Apache-2.0
+ */
+
+/*
+ * Copyright (C) 2018-2024 AICSemi Ltd.
  *
  * HCI transport facade for AIC8800. Does not expose rwnx_hw or SDIO registers.
  * SDIO mailbox implementation stays in drv_bt / drv_macif.
@@ -27,7 +31,7 @@ void aic_bt_hci_set_rx_cb(aic_bt_hci_rx_cb_t cb);
 /* 1 = BT controller fw (patch) loaded OK by aicbt_init; 0 otherwise */
 int aic_bt_fw_ready(void);
 
-/* 复位 BT 通路就绪状态 (控制器掉电/驱动关闭时调用), 使 aic_bt_fw_ready() 归 0 */
+/* Reset BT path readiness (called on controller power-down/driver shutdown) so aic_bt_fw_ready() returns 0 */
 void aic_bt_fw_reset(void);
 
 

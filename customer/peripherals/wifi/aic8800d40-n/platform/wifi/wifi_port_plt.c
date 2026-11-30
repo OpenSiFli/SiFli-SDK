@@ -18,6 +18,7 @@
 #include "aic_log.h"
 #include "plat_port.h"
 #include "aic_chip_desc.h"
+#include "aic_bt_host.h" /* unified BT host entry */
 #include <rtthread.h>          /* [AIC8800-PORT][SiFli] originally FreeRTOS.h; RT_WAITING_FOREVER */
 #ifdef AIC8800_USE_RT_WLAN
     #include "wlan_mgnt.h"         /* [AIC8800-PORT][SiFli] rt_wlan_set_mode / RT_WLAN_STATION */
@@ -31,6 +32,7 @@
     extern uint8_t mmcsd_get_stat(void);
 #endif
 
+extern void aic_platform_init(void);
 extern void wifi_driver_init(void);
 extern void aic_wifi_cmd(char *atcmd, unsigned int athandle, unsigned char chan_num);
 
@@ -110,6 +112,12 @@ void aic_wifi_demo_test(void)
     server = lwipx_ipv4_addr(addr_server);
     mask = lwipx_ipv4_addr(addr_netmask);
 
+    /* Platform init entry required by the host library; the board-level power-on
+     * sequence already ran at boot (platform_init.c INIT_BOARD/PREV_EXPORT), and
+     * this call only makes sure the power pin / IO expander is initialized
+     * (idempotent, so a second call is safe). */
+    aic_platform_init();
+
     /* [DEMO] SDIO bus pwrctl runtime switch — timing: must be before wifi_driver_init().
      * The pwrctl task/timer decides whether to be created inside the driver initialization
      * (rwnx_main) based on the initial value of g_aic_pwrctl_enable; later changes have no effect.
@@ -150,13 +158,10 @@ void aic_wifi_demo_test(void)
     }
 #if defined(AIC_FEATURE_BT) && defined(AIC_FEATURE_NIMBLE)
     /* The BT patch has already been loaded by the driver initialization (host calls aicbt_init unconditionally);
-     * start the NimBLE stack task here (provided by STACK/nimble). The symbol exists only if
-     * AIC_FEATURE_NIMBLE pulls in nimble, otherwise linking fails; hence the AND with the BT gate.
-     * nimble_stack_start checks aic_bt_fw_ready() internally and refuses to start if fw is not loaded. */
-    {
-        extern int nimble_stack_start(void);
-        (void)nimble_stack_start();
-    }
+     * start the BT host here through the unified entry. aic_bt_host_start() picks NIMBLE/BLUEDROID via
+     * AIC_BT_HOST and is an empty implementation when neither is enabled; the NIMBLE path checks
+     * aic_bt_fw_ready() internally and refuses to start if fw is not loaded. */
+    (void)aic_bt_host_start();
 #endif
 
 

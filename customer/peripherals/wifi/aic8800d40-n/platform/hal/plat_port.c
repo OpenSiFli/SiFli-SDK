@@ -19,6 +19,11 @@
 #include "aic_assert.h"
 #include <stdio.h>
 #include "userconfig.h"
+/* [PLATFORM] Bus contract headers: bus_reset/bus_predeinit implementations are
+ * selected by the compile-time bus */
+#ifdef CONFIG_SDIO_SUPPORT
+    #include "sdio_api.h"
+#endif
 
 /* When PWRON is not directly connected to the SoC but attached to an I2C IO expander, use the
  * board-level expander interface to control power on/off */
@@ -205,7 +210,7 @@ void aicwf_platform_pwr_wifi_pin_enable(void)
  * @brief Disable the WiFi power pin (platform-specific)
  * @note Calls after the power-on sequence completes are ignored: SDIO is already enumerated, and a
  *       power-down would reset the chip and make subsequent CMD52 time out; for a real
- *       power-off/reset use aicwf_sdio_pdn_wifi() / aicwf_sdio_reset_wifi() (they clear this protection first).
+ *       power-off/reset first quiesce the bus with aicwf_bus_predeinit().
  */
 void aicwf_platform_pwr_wifi_pin_disable(void)
 {
@@ -283,47 +288,58 @@ void aicwf_hal_switchPP(uint8_t lvl)
 }
 
 /**
- * @brief Reset the WiFi chip via SDIO
- * @return 0=success, non-zero=failure
- * @note This board has no dedicated reset pin; the reset is performed by the power cycle in
- *       aicwf_sdio_reset_wifi(); the SDIO bus itself is re-enumerated by the MMC core, so this
- *       returns success directly.
+ * @brief Bus pre-deinit (called before chip power-off / reset)
+ *
+ * Stops host bus accesses to the chip before its supply is pulled low, so no
+ * bus transaction is left hanging on a powered-down chip.
+ * - SDIO: forwards to the host side aic_sdio_host_predeinit();
+ * - USB: nothing to do (in-flight URBs complete with an error through the USB
+ *   host stack; the URB pool is released by the host aic_wifi_deinit flow).
  */
-int aicwf_sdio_reset(void)
+void aicwf_bus_predeinit(void)
 {
-    return 0;
-}
-
-/**
- * @brief Power down WiFi via SDIO (platform-specific)
- * @note Pulls the power pin low; no-op when no power-on pin is configured. This is an explicit
- *       power-off operation, so the power-on protection is cleared first.
- */
-void aicwf_sdio_pdn_wifi(void)
-{
+#ifdef CONFIG_SDIO_SUPPORT
+    aic_sdio_host_predeinit();
+#endif
+    /* Only the explicit teardown path may release the enumeration power lock. */
     aicwf_wifi_pwr_locked = RT_FALSE;
-    aicwf_platform_pwr_wifi_pin_disable();
 }
 
 /**
- * @brief Hardware reset the WiFi chip (platform-specific)
- * @note No dedicated reset pin; a power cycle is used as an equivalent reset (same sequence as
- *       aicwf_wifi_power_on).
- *       This is an explicit reset operation, so the power-on protection is cleared first;
- *       afterwards SDIO must be re-enumerated by the MMC core.
+ * @brief Chip reset (bus agnostic): power-cycle through the power pin
+ *
+ * Power off: PWR_KEY=0 -> LDO_EN=0 (aicwf_platform_pwr_wifi_pin_disable);
+ * after the delay power on: LDO_EN=1 -> 10ms -> PWR_KEY=1.
+ * The chip returns to bootrom; the bus side re-enumerates it through
+ * aicwf_bus_reset() (SDIO rescan).
  */
-void aicwf_sdio_reset_wifi(void)
+void aicwf_chip_reset(void)
 {
     if (!aicwf_wifi_pwr_ready)
     {
         return;
     }
 
+    /* Explicit reset: clear the power-on protection first, otherwise
+     * pin_disable/enable would be dropped by the lock check. */
     aicwf_wifi_pwr_locked = RT_FALSE;
     aicwf_platform_pwr_wifi_pin_disable();
     aicwf_rtos_msleep(AIC_WIFI_PWR_OFF_MS);
     aicwf_platform_pwr_wifi_pin_enable();
     aicwf_rtos_msleep(AIC_WIFI_PWR_ON_MS);
+}
+
+/**
+ * @brief Bus reset / re-enumeration (platform specific)
+ * @return 0=success, non-zero=failure
+ * @note The current SiFli MMCSD core cannot remove and rescan a card that still
+ *       has registered SDIO functions. Until a supported re-enumeration path is
+ *       available, do not report a successful bus reset after the chip power cycle.
+ */
+int aicwf_bus_reset(void)
+{
+    /* SDIO card/function teardown and host rescan are not supported by this port yet. */
+    return -1;
 }
 
 /**
@@ -357,7 +373,7 @@ void aicwf_ATRESP(int handle, int type, int level, char *buf)
 void aicwf_dump_buffer(char *tag, uint8_t *data, uint32_t len)
 {
     int i, diff = 0;
-    DBG_CMN_VRB("dump:%s, len(%d)", tag, len);
+    DBG_CMN_VRB("dump:%s, len(%d)\n", tag, len);
     for (i = 0; i < len; i += 16)
     {
         if ((i + 16) <= len)
@@ -487,6 +503,41 @@ void aicwf_plat_gpio_trigger(uint8_t id, uint8_t value)
     (void)value;
 }
 
+/**
+ * @brief OOB (out-of-band) GPIO interrupt registration (platform-specific)
+ *
+ * Contract declared in port/inc/plat_port.h, called by aicwf_sdio_oob_enable()
+ * (platform/hal/sdio_port.c, new host library g1ee8f3f/20261110) when CONFIG_OOB
+ * is enabled. Returning false makes the caller roll back to the in-band IRQ,
+ * which matches this board's current behavior (OOB GPIO wiring not implemented,
+ * same as the previous driver version).
+ */
+bool aicwf_platform_oob_gpio_reg(void (*cb)(void))
+{
+    /* [PLATFORM] Platform implementation: register the host GPIO interrupt with cb
+     * as the ISR (board wiring and trigger edge must match the GPIO config in the
+     * chip-side FW patch table).
+     * Example (RT-Thread): rt_pin_mode(pin, PIN_MODE_INPUT);
+     *                      rt_pin_attach_irq(pin, PIN_IRQ_RISING, ISR_FUN, cb); */
+    (void)cb;
+    DBG_CMN_INF("oob gpio reg not implemented on this platform\n");
+    return false;
+}
+
+/**
+ * @brief OOB GPIO interrupt unregistration — paired with aicwf_platform_oob_gpio_reg()
+ *
+ * Called by aicwf_sdio_oob_disable() on driver shutdown so the GPIO interrupt no
+ * longer calls back into the released RX channel. Empty stub: no OOB GPIO was
+ * registered on this platform.
+ */
+void aicwf_platform_oob_gpio_unreg(void)
+{
+    /* [PLATFORM] Platform implementation: detach the host GPIO interrupt
+     * Example (RT-Thread): rt_pin_detach_irq(pin); */
+    DBG_CMN_INF("oob gpio unreg not implemented on this platform\n");
+}
+
 // ============================================================
 // HAL + LOG extern wrappers (called directly by host layer)
 // ============================================================
@@ -589,7 +640,7 @@ int aicwf_log_printf(const char *fmt, ...)
 /// Debug module environment definition. (moved here for host)
 static struct debug_env_tag dbg_env =
 {
-    .filter_module = DBG_MOD_ALL,
+    .filter_module = DBG_MOD_DEFAULT,
     .filter_severity = DBG_SEV_IDX_INF,//DBG_SEV_IDX_VRB,//
 };
 

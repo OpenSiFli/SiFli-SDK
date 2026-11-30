@@ -33,23 +33,21 @@ extern int aicwifi_wpa_log_level;
  *   CONFIG_PRIO_HIGH_IS_LARGE = 1: larger value means higher priority (default, e.g. FreeRTOS)
  *   CONFIG_PRIO_HIGH_IS_LARGE = 0: smaller value means higher priority (e.g. RT-Thread, NuttX)
  *
- * TCPIP_PRIORITY / SDIO_TASK_PRI are base values and should be set by the
- * target platform according to the actual priority range of its RTOS. Other
- * priorities are offset from the base via the PRIO_HIGHER / PRIO_LOWER macros,
- * with the direction adapted automatically by CONFIG_PRIO_HIGH_IS_LARGE.
- * When porting to a new RTOS/SDK, only the base values and the direction switch
- * need changing; the host sources stay untouched.
+ * TCPIP_PRIORITY / SDIO_TASK_PRI are baseline values and should be set by the target platform
+ * according to its RTOS priority range. The other priorities are offset from the baseline via the
+ * PRIO_HIGHER / PRIO_LOWER macros, with the direction adapted automatically by CONFIG_PRIO_HIGH_IS_LARGE.
+ * When porting to a new RTOS/SDK, only the baseline values and the direction switch need changing; host sources stay untouched.
  * ============================================================ */
 #ifndef CONFIG_PRIO_HIGH_IS_LARGE
     #define CONFIG_PRIO_HIGH_IS_LARGE  1
 #endif
 
 #if CONFIG_PRIO_HIGH_IS_LARGE
-    /* larger value means higher priority */
+    /* larger value = higher priority */
     #define PRIO_HIGHER(base, offset)   ((base) + (offset))
     #define PRIO_LOWER(base, offset)    ((base) - (offset))
 #else
-    /* smaller value means higher priority -- offset direction is inverted */
+    /* smaller value = higher priority - offset direction is inverted automatically */
     #define PRIO_HIGHER(base, offset)   ((base) - (offset))
     #define PRIO_LOWER(base, offset)    ((base) + (offset))
 #endif
@@ -105,7 +103,7 @@ extern uint32_t task_end_prio;
 #define FHOST_TCPACK_STACK_SIZE     (2048)
 #define CLI_CMD_STACK_SIZE          (1024)
 #define RWNX_TIMER_STACK_SIZE       (1024)
-#define RWNX_WIFI_STACK_SIZE        (4096)
+#define RWNX_WIFI_STACK_SIZE        (1024)
 #define RWNX_APM_STACK_SIZE         (1024)
 
 /* Exported stack size variables — defined in plat_port.c */
@@ -131,13 +129,30 @@ void aicwf_platform_pwr_wifi_pin_init(void);
 void aicwf_platform_pwr_wifi_pin_enable(void);
 void aicwf_platform_pwr_wifi_pin_disable(void);
 
-/* SDIO reset */
-int  aicwf_sdio_reset(void);
-void aicwf_sdio_pdn_wifi(void);
-void aicwf_sdio_reset_wifi(void);
+/* Chip power and bus reset (bus-agnostic names, shared by USB/SDIO platforms)
+ * Mirrors the bus port register chain: chip_reset power-cycles the chip, then
+ * bus_reset walks the same enumeration path as a cold boot (SDIO rescan /
+ * USB re-enumeration -> probe) */
+void aicwf_chip_reset(void);      /* chip power-cycle reset (PWR_KEY/LDO_EN) */
+int  aicwf_bus_reset(void);       /* bus reset/re-enumerate, 0=success */
+void aicwf_bus_predeinit(void);   /* stop host bus access before chip power-off/reset */
 
 /* GPIO */
 void aicwf_plat_gpio_trigger(uint8_t id, uint8_t value);
+
+/* OOB (out-of-band interrupt) GPIO IRQ registration - platform implementation.
+ * Chip GPIO interrupt pin -> host GPIO; trigger edge/pull-up/down are configured by the platform per board wiring;
+ * must match the GPIO configuration in the chip-side FW patch table (see the OOB adaptation notes in
+ * aidoc/skill/aic8800-porting/SKILL.md). Returns true on successful registration.
+ * Platforms without OOB support may keep the reference empty implementation returning false - then aicwf_sdio_oob_enable()
+ * skips the OOB switchover and keeps the default in-band interrupt path. */
+bool aicwf_platform_oob_gpio_reg(void (*cb)(void));
+
+/* OOB GPIO IRQ deregistration - pairs with aicwf_platform_oob_gpio_reg(), platform implementation.
+ * Called by aicwf_sdio_oob_disable() during driver shutdown
+ * (aic_wifi_deinit -> aicwf_sdio_host_deinit) so GPIO interrupts no longer call back into
+ * released RX channels. Platforms without OOB support keep an empty implementation. */
+void aicwf_platform_oob_gpio_unreg(void);
 
 /* Debug/format */
 uint32_t aicwf_dbg_snprintf(char *buffer, uint32_t size, const char *fmt, ...);
