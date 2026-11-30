@@ -51,7 +51,7 @@
 #include "float/structs_FLP.h"
 #endif
 
-#if defined(BSP_USING_ACPU) && defined(BF0_HCPU) && !defined(BF0_ACPU)
+#if defined(OPUS_RUN_IN_ACPU) && defined(BF0_HCPU) && !defined(BF0_ACPU)
 #include "acpu_ctrl.h"
 #endif
 
@@ -186,7 +186,7 @@ int opus_encoder_get_size(int channels)
 
 int opus_encoder_init(OpusEncoder* st, opus_int32 Fs, int channels, int application)
 {
-#if defined(BSP_USING_ACPU) && defined(BF0_HCPU) && !defined(BF0_ACPU)
+#if defined(OPUS_RUN_IN_ACPU) && defined(BF0_HCPU) && !defined(BF0_ACPU)
     uint8_t error_code = 1;
     opus_encode_init_arg_t arg;
     arg.st = st;
@@ -2237,7 +2237,7 @@ opus_int32 opus_encode_float(OpusEncoder *st, const float *pcm, int analysis_fra
 opus_int32 opus_encode(OpusEncoder *st, const opus_int16 *pcm, int analysis_frame_size,
                 unsigned char *data, opus_int32 out_data_bytes)
 {
-#if defined(BSP_USING_ACPU) && defined(BF0_HCPU) && !defined(BF0_ACPU)
+#if defined(OPUS_RUN_IN_ACPU) && defined(BF0_HCPU) && !defined(BF0_ACPU)
     uint8_t error_code = 1;
     opus_encode_arg_t arg;
     arg.st = st;

@@ -1,4 +1,12 @@
-config PKG_LIB_OPUS
+menuconfig PKG_LIB_OPUS
     bool "libopus"
     default y if BF0_ACPU
     default n
+
+if PKG_LIB_OPUS
+    config OPUS_RUN_IN_ACPU
+    depends on BSP_USING_ACPU
+    bool "opus run in acpu"
+    default y if BF0_ACPU
+    default n
+endif

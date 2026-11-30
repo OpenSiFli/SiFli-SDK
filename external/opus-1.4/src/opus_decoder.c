@@ -52,7 +52,7 @@
 #include "mathops.h"
 #include "cpu_support.h"
 
-#if defined(BSP_USING_ACPU) && defined(BF0_HCPU) && !defined(BF0_ACPU)
+#if defined(OPUS_RUN_IN_ACPU) && defined(BF0_HCPU) && !defined(BF0_ACPU)
 #include "acpu_ctrl.h"
 #endif
 
@@ -119,7 +119,7 @@ int opus_decoder_get_size(int channels)
 
 int opus_decoder_init(OpusDecoder *st, opus_int32 Fs, int channels)
 {
-#if defined(BSP_USING_ACPU) && defined(BF0_HCPU) && !defined(BF0_ACPU)
+#if defined(OPUS_RUN_IN_ACPU) && defined(BF0_HCPU) && !defined(BF0_ACPU)
     uint8_t error_code = 1;
     opus_decode_init_arg_t arg;
     arg.st = st;
@@ -765,7 +765,7 @@ int opus_decode_native(OpusDecoder *st, const unsigned char *data,
 int opus_decode(OpusDecoder *st, const unsigned char *data,
       opus_int32 len, opus_val16 *pcm, int frame_size, int decode_fec)
 {
-#if defined(BSP_USING_ACPU) && defined(BF0_HCPU) && !defined(BF0_ACPU)
+#if defined(OPUS_RUN_IN_ACPU) && defined(BF0_HCPU) && !defined(BF0_ACPU)
     uint8_t error_code = 1;
     opus_decode_arg_t arg;
     arg.st = st;
