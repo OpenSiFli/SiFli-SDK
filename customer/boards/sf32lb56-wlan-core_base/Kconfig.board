@@ -31,3 +31,38 @@ config LCD_EXTRA_SPI_CLK_PIN
 config LCD_EXTRA_SPI_MOSI_PIN
         int
         default 18
+
+config BOARD_USING_WIFI
+    bool "WiFi"
+    default n
+
+if BOARD_USING_WIFI
+
+configdefault BSP_WIFI_SWT6621
+    default y
+
+configdefault PKG_USING_WPA_SUPPLICANT
+    default y
+
+configdefault BSP_USING_SDIO
+    default y
+
+configdefault BSP_USING_SDMMC1
+    default y
+
+configdefault SDIO_CARD_MODE
+    default 2
+
+configdefault BSP_USING_ONCHIP_RTC
+    default y
+
+configdefault WIFI_WAKEUP_OUT_PIN
+    default 2
+
+configdefault WIFI_WAKEUP_IN_PIN
+    default 5
+
+configdefault WIFI_POWER_PIN
+    default 53
+
+endif # BOARD_USING_WIFI

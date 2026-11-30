@@ -18,3 +18,35 @@ config LCD_BACKLIGHT_CONTROL_PIN
     int
     default 1
     
+config BOARD_USING_WIFI
+    bool "WiFi"
+    default n
+
+if BOARD_USING_WIFI
+
+configdefault BSP_WIFI_SWT6621
+    default y
+
+configdefault PKG_USING_WPA_SUPPLICANT
+    default y
+
+# SWT6621 is wired to SDMMC1: SDIO card mode, 4-bit.
+configdefault BSP_USING_SDIO
+    default y
+
+configdefault BSP_USING_SDMMC1
+    default y
+
+configdefault SDIO_CARD_MODE
+    default 2
+
+configdefault WIFI_WAKEUP_OUT_PIN
+    default 24
+
+configdefault WIFI_WAKEUP_IN_PIN
+    default 25
+
+configdefault WIFI_POWER_PIN
+    default 30
+
+endif # BOARD_USING_WIFI

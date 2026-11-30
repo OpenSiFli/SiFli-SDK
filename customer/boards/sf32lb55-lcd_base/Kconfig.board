@@ -22,3 +22,40 @@ config RGBLED_CONTROL_PIN
     int
     default 32  
 
+config BOARD_USING_WIFI
+    bool "WiFi"
+    default n
+
+if BOARD_USING_WIFI
+
+config BOARD_WIFI_PWR_VIA_IOEXP
+    bool
+    default n
+
+configdefault AIC_WLAN_AIC8800D40N
+    default y
+
+# AIC8800D40-N firmware: U02 module (U02 firmware set only).
+# Reopen the named choice so this board's default wins over the driver's.
+choice CHIP_SELECT_AIC8800
+    default CHIP_SELECT_AIC8800D40N_U02_ONLY
+endchoice
+
+configdefault AIC8800_USE_RT_WLAN
+    default y
+
+# Module wired to SDMMC2: SDIO card mode, 4-bit.
+configdefault BSP_USING_SDIO
+    default y
+
+configdefault BSP_USING_SDMMC2
+    default y
+
+configdefault SDIO2_CARD_MODE
+    default 2
+
+configdefault AIC8800_RTOS_WIRELESS_PWR_GPIO
+    default 124
+
+endif # BOARD_USING_WIFI
+

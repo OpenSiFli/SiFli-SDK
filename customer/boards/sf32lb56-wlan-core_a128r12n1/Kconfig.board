@@ -1,1 +1,1 @@
-source "$SIFLI_SDK/customer/boards/sf32lb56-lcd_base/Kconfig.board"
+source "$SIFLI_SDK/customer/boards/sf32lb56-wlan-core_base/Kconfig.board"

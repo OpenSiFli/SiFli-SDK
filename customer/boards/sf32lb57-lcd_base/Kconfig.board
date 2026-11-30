@@ -143,8 +143,37 @@ configdefault ADC_BUTTON_GROUP1_BUTTON3_VOLT
 configdefault ADC_BUTTON_GROUP1_BUTTON3_RANGE
     default 190
 
-# WiFi configuration
 if BOARD_USING_WIFI
+
+config BOARD_WIFI_PWR_VIA_IOEXP
+    bool
+    default y
+
 configdefault AIC_WLAN_AIC8800D40N
     default y
+
+# AIC8800D40-N firmware: U02C module (U02 + U02C firmware set).
+# Reopen the named choice so this board's default wins over the driver's.
+choice CHIP_SELECT_AIC8800
+    default CHIP_SELECT_AIC8800D40N_U02C
+endchoice
+
+configdefault AIC8800_USE_RT_WLAN
+    default y
+
+configdefault BSP_USING_SDIO
+    default y
+
+configdefault BSP_USING_SDMMC2
+    default y
+
+configdefault SDIO2_CARD_MODE
+    default 2
+
+configdefault AIC8800_RTOS_WIRELESS_PWR_IOEXP_PIN
+    default 0x15
+
+configdefault AIC8800_RTOS_WIRELESS_PWR_IOEXP_PIN_KEY
+    default 0x14
+
 endif # BOARD_USING_WIFI

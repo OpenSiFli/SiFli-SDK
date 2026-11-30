@@ -1,0 +1,42 @@
+source "$SIFLI_SDK/customer/boards/sf32lb58-core_base/Kconfig.board"
+
+config BOARD_USING_WIFI
+    bool "WiFi"
+    default n
+
+if BOARD_USING_WIFI
+
+# AIC8800D40 firmware: legacy D40L-N (D80 chip, 5 GHz firmware set).
+# Reopen the named choice so this board's default wins over the driver's.
+choice CHIP_SELECT_AIC8800
+    default CHIP_SELECT_AIC8800D40L_N
+endchoice
+
+configdefault AIC_WLAN_AIC8800D40N
+    default y
+
+configdefault AIC8800_USE_RT_WLAN
+    default y
+
+configdefault RT_USING_NETDEV
+    default y
+
+configdefault LWIP_USING_DHCPD
+    default y
+
+configdefault BSP_USING_SDIO
+    default y
+
+configdefault BSP_USING_SDMMC2
+    default y
+
+configdefault SD2_MAX_FREQ
+    default 48000000
+
+configdefault SDIO2_CARD_MODE
+    default 2
+
+configdefault AIC8800_RTOS_WIRELESS_PWR_GPIO
+    default 85
+
+endif # BOARD_USING_WIFI

@@ -1,0 +1,36 @@
+source "$SIFLI_SDK/customer/boards/sf32lb58-core_base/Kconfig.board"
+
+config BOARD_USING_WIFI
+    bool "WiFi"
+    default n
+
+if BOARD_USING_WIFI
+
+configdefault BSP_WIFI_SWT6621
+    default y
+
+configdefault PKG_USING_WPA_SUPPLICANT
+    default y
+
+configdefault BSP_USING_SDIO
+    default y
+
+configdefault BSP_USING_SDMMC2
+    default y
+
+configdefault SD2_MAX_FREQ
+    default 48000000
+
+configdefault SDIO2_CARD_MODE
+    default 2
+
+configdefault WIFI_WAKEUP_OUT_PIN
+    default 69
+
+configdefault WIFI_WAKEUP_IN_PIN
+    default 68
+
+configdefault WIFI_POWER_PIN
+    default 85
+
+endif # BOARD_USING_WIFI
