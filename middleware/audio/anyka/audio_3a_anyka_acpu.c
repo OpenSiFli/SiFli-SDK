@@ -72,27 +72,16 @@ static void my_dump(T_ECHO_DUMP_ITEM_ID item_id, T_S32 size, T_pCVOID data, T_pC
 
 static void *my_malloc(uint32_t size)
 {
-#if ANYKA_USE_ACPU_HEAP
-    void *p = rt_malloc(size);
-#else
-    void *p = acpu_call_hcpu_malloc(size);
-#endif
-    if (!p)
-    {
-        acpu_printf("malloc failed\n");
-        acpu_send_assert(__FILE__, __LINE__);
-    }
+    extern void *acpu_app_malloc(uint32_t size);
+    void *p = acpu_app_malloc(size);
     return p;
 }
 static void my_free(void *p)
 {
     if (p)
     {
-#if ANYKA_USE_ACPU_HEAP
-        rt_free(p);
-#else
-        acpu_call_hcpu_free(p);
-#endif
+        extern void acpu_app_free(void *mem);
+        acpu_app_free(p);
     }
 }
 
