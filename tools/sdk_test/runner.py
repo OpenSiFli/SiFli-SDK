@@ -717,6 +717,7 @@ class TestRunner:
                 testbed_id=session.testbed_id,
                 build_dir=planned.build_dir,
                 platform=result.platform,
+                out_dir=planned.out_dir,
             )
             timeout = float(self.options.timeout or instance.timeout)
 

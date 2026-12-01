@@ -61,6 +61,9 @@ ENV_TESTCASE_DIR = "SIFLI_TEST_TESTCASE_DIR"
 ENV_FIXTURES = "SIFLI_TEST_FIXTURES"
 #: The test id, for reporting.
 ENV_CASE_ID = "SIFLI_TEST_CASE_ID"
+#: This instance's evidence directory for this run; a suite that writes files of
+#: its own puts them here, beside the device log.
+ENV_OUT_DIR = "SIFLI_TEST_OUT_DIR"
 #: Path of the runner-written JSON holding this instance's params and fixture
 #: options. The name is defined in :mod:`sdk_test.params` -- next to the code
 #: that writes the file and the code that reads it -- and imported above so this
@@ -116,6 +119,8 @@ def plugin_env(
         env[ENV_PLATFORM] = str(instance.platform or context.platform)
     if context.data_file:
         env[ENV_DATA_FILE] = context.data_file
+    if context.out_dir:
+        env[ENV_OUT_DIR] = context.out_dir
     return env
 
 

@@ -81,6 +81,9 @@ class RunContext:
     #: Path of the runner-written JSON carrying this instance's params and
     #: resolved fixture options. Set only for harnesses that read it.
     data_file: Optional[str] = None
+    #: Directory this instance's evidence goes to, unique per run. The runner
+    #: creates it after the suite runs, so a suite that writes files must mkdir.
+    out_dir: Optional[str] = None
 
 
 @dataclass

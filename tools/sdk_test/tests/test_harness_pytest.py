@@ -29,6 +29,7 @@ from sdk_test.harness import RunContext
 from sdk_test.harness import run as run_harness
 from sdk_test.harness.pytest import ENV_AGENT_URL
 from sdk_test.harness.pytest import ENV_FIXTURES
+from sdk_test.harness.pytest import ENV_OUT_DIR
 from sdk_test.harness.pytest import ENV_PLATFORM
 from sdk_test.harness.pytest import ENV_TESTBED_ID
 from sdk_test.harness.pytest import ENV_TESTCASE_DIR
@@ -144,6 +145,21 @@ class TestPluginEnv(SdkTestCase):
     def test_a_case_without_fixtures_exports_an_empty_list(self):
         env = plugin_env(make_instance(self.root), RunContext())
         self.assertEqual(json.loads(env[ENV_FIXTURES]), [])
+
+    def test_the_run_directory_is_exported_for_artefacts(self):
+        instance = make_instance(self.root)
+        context = RunContext(out_dir="/out/2026-01-01T00-00-00/board_x/bt656_driver.capture")
+
+        env = plugin_env(instance, context)
+
+        self.assertEqual(
+            env[ENV_OUT_DIR], "/out/2026-01-01T00-00-00/board_x/bt656_driver.capture"
+        )
+
+    def test_no_run_directory_means_no_variable(self):
+        env = plugin_env(make_instance(self.root), RunContext(out_dir=""))
+        self.assertNotIn(ENV_OUT_DIR, env)
+        self.assertNotIn(ENV_OUT_DIR, plugin_env(make_instance(self.root), None))
 
 
 class TestSummarise(SdkTestCase):
