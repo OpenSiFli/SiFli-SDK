@@ -1613,6 +1613,10 @@ static HAL_StatusTypeDef EPIC_Overwrite_L8Table(EPIC_HandleTypeDef *hepic, uint3
         RETURN_ERROR(hepic, HAL_ERROR);
     }
     if (LTab_Cnt > EPIC_MAX_LOOKUP_TABLE_CNT) LTab_Cnt = EPIC_MAX_LOOKUP_TABLE_CNT;
+#if defined(BF0_ACPU)
+    // ACPU can not access CBUS memory on 58x/57x, so it must be converted to SBUS address first
+    pLTab = (uint8_t *)HCPU_MPI_SBUS_ADDR((uint32_t)pLTab);
+#endif
     if (hepic->RamInstance_used)
     {
         hepic->RamLTab[tab_id] = pLTab;
