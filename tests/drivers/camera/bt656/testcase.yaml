@@ -1,0 +1,49 @@
+# BT.656 driver tests, two layers over one build.
+#
+# project/proj.conf pins the video format, because that is a Kconfig choice:
+# the register table, geometry and DCMI sync codes are selected at build time.
+# A bench whose generator delivers another format overrides proj.conf in
+# project/<board>/proj.conf; it is a property of the wiring, not of the case.
+#
+# Negative verification: the host-side checks in pytest/ were confirmed red
+# against deliberately broken code; the device-side rows still need a bench.
+# README.md records which is which and the evidence for each.
+tests:
+  # Device side. Unity asserts on what the driver can see about itself: return
+  # values, the format table, the borrow/return cycle, sequence and counters.
+  # Needs the board and the decoder; the stream cases also need a locked source.
+  - id: bt656_driver.board
+    description: On-device Unity suites for the BT.656 driver API and capture behaviour.
+    harness: unity
+    tags: [driver, bt656]
+    timeout: 240
+    # 57x only: the driver's Kconfig depends on SOC_SF32LB57X, and this is the
+    # board the decoder is wired to. Leaves the gate in place when -p names
+    # something else, instead of failing the build on an unrelated board.
+    platform_allow: [
+      dpi-hdk_lb57eybbn6_n16_qspi,
+      sf32lb57-lcd_n16r8_dpi,
+      sf32lb57-lcd_n16r16_dpi,
+      sf32lb57-lcd_n16r16_qspi
+      ]
+    harness_config:
+      autorun: true
+
+  # Host side. The frame leaves the device over the console as base64 text
+  # (bt656test_uart_dump), is checked against the CRC the firmware computed and
+  # decoded to a PNG, so this case needs a console but no debug probe. A bench
+  # that has a probe can set BT656_CAPTURE=probe to read the snapshot out of RAM
+  # instead: faster, same assertions.
+  - id: bt656_driver.capture
+    description: Host-side frame checks over the console - geometry, content, a PNG artefact and the stress rate.
+    harness: pytest
+    tags: [pytest, driver, bt656]
+    timeout: 300
+    platform_allow: [
+      dpi-hdk_lb57eybbn6_n16_qspi,
+      sf32lb57-lcd_n16r8_dpi,
+      sf32lb57-lcd_n16r16_dpi,
+      sf32lb57-lcd_n16r16_qspi
+      ]
+    harness_config:
+      pytest_root: pytest

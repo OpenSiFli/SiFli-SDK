@@ -1,0 +1,40 @@
+import os
+from building import *
+
+cwd = GetCurrentDir()
+Import('SIFLI_SDK')
+
+src = Glob('*.c')
+
+# The driver's own SConscript adds this path for its own group only, so the
+# application sources have to name it too in order to include "bt656.h".
+CPPPATH = [os.path.join(SIFLI_SDK, 'customer/peripherals/camera/bt656')]
+
+# ---------------------------------------------------------------------------
+# The Unity case registry, generated from the test sources above.
+#
+# `gen/` is load-bearing, not tidiness: `Glob('*.c')` also sees this project's
+# variant directory, so a registry written into the build's src/ would be picked
+# up by the next run's Glob *as well as* by the Command that produced it, and
+# the object would go to the linker twice.
+#
+# test_bt656_cmd.c has no `test_` prefix on purpose: it carries msh commands for
+# the pytest suite, not Unity cases, so it stays out of the registry.
+# ---------------------------------------------------------------------------
+import test_registry
+
+test_sources = [f for f in src if os.path.basename(str(f)).startswith('test_')]
+try:
+    board = GetOption('board')
+except Exception:
+    board = None
+
+registry = GetCurrentEnv().Command(
+    'gen/unity_suites_gen.c',
+    test_sources,
+    test_registry.action(board=board))
+src += registry
+
+group = DefineGroup('Applications', src, depend=[''], CPPPATH=CPPPATH)
+
+Return('group')
