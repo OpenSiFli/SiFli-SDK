@@ -1,0 +1,40 @@
+# Camera framework driver tests.
+#
+# The camera_framework component is pulled as an external dependency via
+# project/sf-pkg.yaml, which references camera_framework/0.0.1@sifli stored
+# locally in project/sf-pkgs/full_deploy/host/camera_framework/0.0.1/.
+#
+# Tests validate the framework's sensor detection, initialization, and capture
+# capabilities with real hardware (OV2640, GC032A, or BF30A2 sensors).
+#
+tests:
+  # Device side. Unity asserts on camera framework behavior: sensor detection,
+  # initialization, capture API, and frame acquisition. Needs the board and a
+  # supported camera sensor; capture tests require a working sensor.
+  - id: camera_framework.board
+    description: On-device Unity suites for camera framework API and capture behavior.
+    harness: unity
+    tags: [driver, camera, camera_framework]
+    timeout: 300
+    # 57x only: the camera framework with DCMI support targets SF32LB57X boards
+    platform_allow: [
+      dpi-hdk_lb57eybbn6_n16_qspi,
+      sf32lb57-lcd_n16r16_qspi,
+      sf32lb57-lcd_n16r16_dpi
+      ]
+    harness_config:
+      autorun: true
+
+  # Host side. The board sends one RGB565 frame as base64 over the console.
+  - id: camera_framework.capture
+    description: Host-side RGB565 frame geometry, content, and transfer integrity checks.
+    harness: pytest
+    tags: [pytest, driver, camera, camera_framework]
+    timeout: 300
+    platform_allow: [
+      dpi-hdk_lb57eybbn6_n16_qspi,
+      sf32lb57-lcd_n16r16_qspi,
+      sf32lb57-lcd_n16r16_dpi
+      ]
+    harness_config:
+      pytest_root: pytest

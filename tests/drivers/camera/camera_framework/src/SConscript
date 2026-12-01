@@ -1,0 +1,45 @@
+import os
+from building import *
+
+cwd = GetCurrentDir()
+Import('SIFLI_SDK')
+
+src = Glob('*.c')
+
+# Camera framework headers path - adjust based on actual installation location
+# The sf-pkg system installs camera_framework under project/sf-pkgs/full_deploy/host/
+CPPPATH = [
+    os.path.join(cwd, '../project/sf-pkgs/full_deploy/host/camera_framework/0.0.1/core'),
+    os.path.join(cwd, '../project/sf-pkgs/full_deploy/host/camera_framework/0.0.1/core/driver'),
+    os.path.join(cwd, '../project/sf-pkgs/full_deploy/host/camera_framework/0.0.1/core/bus/control'),
+    os.path.join(cwd, '../project/sf-pkgs/full_deploy/host/camera_framework/0.0.1/core/bus/data'),
+]
+
+# ---------------------------------------------------------------------------
+# The Unity case registry, generated from the test sources above.
+#
+# `gen/` is load-bearing, not tidiness: `Glob('*.c')` also sees this project's
+# variant directory, so a registry written into the build's src/ would be picked
+# up by the next run's Glob *as well as* by the Command that produced it, and
+# the object would go to the linker twice.
+#
+# camera_test_cmd.c has no `test_` prefix on purpose: it carries msh commands
+# for test automation, not Unity cases, so it stays out of the registry.
+# ---------------------------------------------------------------------------
+import test_registry
+
+test_sources = [f for f in src if os.path.basename(str(f)).startswith('test_')]
+try:
+    board = GetOption('board')
+except Exception:
+    board = None
+
+registry = GetCurrentEnv().Command(
+    'gen/unity_suites_gen.c',
+    test_sources,
+    test_registry.action(board=board))
+src += registry
+
+group = DefineGroup('Applications', src, depend=[''], CPPPATH=CPPPATH)
+
+Return('group')
