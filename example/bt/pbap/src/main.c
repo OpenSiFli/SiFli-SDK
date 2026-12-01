@@ -5,7 +5,7 @@
  */
 
 
-
+#if defined(BSP_USING_SPI_NAND) && defined(RT_USING_DFS) && !defined(ZBT)
 /** Mount file system if using NAND, as BT NVDS is save in file*/
 #include "dfs_file.h"
 #include "dfs_posix.h"
@@ -37,6 +37,7 @@ int mnt_init(void)
     return RT_EOK;
 }
 INIT_ENV_EXPORT(mnt_init);
+#endif
 
 /* Common functions for RT-Thread based platform -----------------------------------------------*/
 #include "drv_io.h"
@@ -238,8 +239,8 @@ static rt_err_t pbap_service_thread_init(void)
 int main(void)
 {
     /* ls files in root. */
-    extern void ls(const char *name);
-    ls("/");
+    // extern void ls(const char *name);
+    // ls("/");
 
     if (pbap_service_thread_init() != RT_EOK)
     {
