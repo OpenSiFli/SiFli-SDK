@@ -113,7 +113,7 @@ void pan_reconnect(void)
     g_bt_app_env.retry_times = 0;
 }
 
-#if defined(BSP_USING_SPI_NAND) && defined(RT_USING_DFS)
+#if defined(BSP_USING_NAND_FILESYSTEM)
 #include "dfs_file.h"
 #include "dfs_posix.h"
 #include "drv_flash.h"
