@@ -798,9 +798,9 @@ int main(void)
     /// register events for bt interface
     bt_interface_register_bt_event_notify_callback(bt_app_interface_event_handle);
 
-    /* ls files in root. */
-    extern void ls(const char *name);
-    ls("/");
+    // /* ls files in root. */
+    // extern void ls(const char *name);
+    // ls("/");
 
     /* hfp service thread and message queue initialization. */
     hfp_service_thread_init();

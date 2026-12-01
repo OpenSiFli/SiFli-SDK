@@ -7,3 +7,10 @@ config CUSTOM_MEM_MAP
     bool 
 	select custom_mem_map
 	default y
+
+# Enable filesystem support for projects using NAND-backed file storage.
+config BSP_USING_NAND_FILESYSTEM
+    bool
+    default y if BSP_USING_SPI_NAND
+    select RT_USING_DFS
+    select RT_USING_DFS_ELMFAT
