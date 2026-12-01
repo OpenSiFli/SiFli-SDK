@@ -1,5 +1,0 @@
-enable:
-  - BSP_USING_CAMERA1
-requires:
-  - camera_framework/0.0.1@sifli
-support_sdk_version: "^2.4"

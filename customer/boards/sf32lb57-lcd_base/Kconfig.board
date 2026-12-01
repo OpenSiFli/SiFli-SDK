@@ -48,8 +48,33 @@ menu "SF32LB57-LCD Configuration"
 
 config BSP_USING_CAMERA1
     bool "Camera 1"
-    select BSP_USING_GC032A
     default n
+    help
+      Camera 1 connector is populated on this board. Enabling it pulls the
+      camera_framework component, which owns the camera model/interface menu
+      and the camera hardware settings.
+
+if BSP_USING_CAMERA1 && PKG_USING_CAMERA_FRAMEWORK
+    choice SENSOR_MODEL
+        default SENSOR_USING_OV2640
+    endchoice
+
+    choice CAMERA_OV2640_INTERFACE
+        default CAMERA_OV2640_INTERFACE_DVP
+    endchoice
+
+    configdefault CAMERA_I2C_DEVICE_NAME
+        default "i2c1"
+
+    configdefault CAMERA_XCLK_ENABLE
+        default y
+
+    configdefault CAMERA_XCLK_PWM_DEVICE_NAME
+        default "pwmt2"
+
+    configdefault CAMERA_XCLK_PWM_CHANNEL
+        default 1
+endif
 
 config BOARD_USING_WIFI
     bool "WiFi"

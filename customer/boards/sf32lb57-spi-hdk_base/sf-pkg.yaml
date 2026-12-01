@@ -1,0 +1,4 @@
+requires:
+  - package: camera_framework/[>=0.0.1]@sifli
+    enable: BSP_USING_CAMERA1
+support_sdk_version: "^2.4"

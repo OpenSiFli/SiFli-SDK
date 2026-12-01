@@ -32,6 +32,27 @@ void BSP_CAMERA_Pinmux(void)
 }
 #endif /* BSP_USING_DCMI */
 
+#ifdef BSP_USING_BT656
+/*
+ * BT.656 camera: I2C1 control bus and DCMI embedded-sync data pins.
+ * Embedded sync does not use VSYNC/HSYNC pins, so only PCLK and D0..D7
+ * are configured here. The pins are shared with DVP camera above.
+ */
+void BSP_CAMERA_Pinmux(void)
+{
+    /* BT.656 data interface (embedded sync, no VSYNC/HSYNC) */
+    HAL_PIN_Set(PAD_PA26, DCMI_CLK, PIN_NOPULL, 1);
+    HAL_PIN_Set(PAD_PA33, DCMI_DI0, PIN_NOPULL, 1);
+    HAL_PIN_Set(PAD_PA44, DCMI_DI1, PIN_NOPULL, 1);
+    HAL_PIN_Set(PAD_PA45, DCMI_DI2, PIN_NOPULL, 1);
+    HAL_PIN_Set(PAD_PA43, DCMI_DI3, PIN_NOPULL, 1);
+    HAL_PIN_Set(PAD_PA32, DCMI_DI4, PIN_NOPULL, 1);
+    HAL_PIN_Set(PAD_PA25, DCMI_DI5, PIN_NOPULL, 1);
+    HAL_PIN_Set(PAD_PA24, DCMI_DI6, PIN_NOPULL, 1);
+    HAL_PIN_Set(PAD_PA06, DCMI_DI7, PIN_NOPULL, 1);
+}
+#endif /* BSP_USING_BT656 */
+
 void BSP_PIN_Init(void)
 {
 #ifdef SOC_BF0_HCPU
@@ -82,10 +103,10 @@ void BSP_PIN_Init(void)
 #endif /* BSP_USING_SDMMC2 */
 
 
-#if defined(BSP_USING_DCMI)
-    /* Digital Camera Interface, see BSP_CAMERA_Pinmux() */
+#if defined(BSP_USING_DCMI) || defined(BSP_USING_BT656)
+    /* Camera Interface (DVP or BT.656), see BSP_CAMERA_Pinmux() */
     BSP_CAMERA_Pinmux();
-#endif /* BSP_USING_DCMI */
+#endif
 
 #ifdef BSP_USING_PDM1
     HAL_PIN_Set(PAD_PA56, PDM1_CLK, PIN_NOPULL, 1);
