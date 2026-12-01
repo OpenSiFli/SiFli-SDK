@@ -131,6 +131,7 @@ __HAL_ROM_USED HAL_StatusTypeDef HAL_HPAON_DisableWakeupSrc(HPAON_WakeupSrcTypeD
     else
     {
         hwp_hpsys_aon->WER &= ~(1UL << src);
+        ret = HAL_OK;
     }
 
     return ret;
