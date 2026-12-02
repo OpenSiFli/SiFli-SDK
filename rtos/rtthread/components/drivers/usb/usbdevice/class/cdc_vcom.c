@@ -442,14 +442,15 @@ static rt_err_t _interface_handler(ufunction_t func, ureq_t setup)
     switch (setup->bRequest)
     {
     case CDC_SEND_ENCAPSULATED_COMMAND:
-        break;
+
     case CDC_GET_ENCAPSULATED_RESPONSE:
-        break;
+
     case CDC_SET_COMM_FEATURE:
-        break;
+
     case CDC_GET_COMM_FEATURE:
-        break;
+
     case CDC_CLEAR_COMM_FEATURE:
+        rt_usbd_ep0_set_stall(func->device);
         break;
     case CDC_SET_LINE_CODING:
         _cdc_set_line_coding(func->device, setup);
@@ -463,9 +464,11 @@ static rt_err_t _interface_handler(ufunction_t func, ureq_t setup)
         dcd_ep0_send_status(func->device->dcd);
         break;
     case CDC_SEND_BREAK:
+        rt_usbd_ep0_set_stall(func->device);
         break;
     default:
-        rt_kprintf("unknown cdc request\n", setup->request_type);
+        rt_kprintf("unknown cdc request %d\n", setup->bRequest);
+        rt_usbd_ep0_set_stall(func->device);
         return -RT_ERROR;
     }
 
