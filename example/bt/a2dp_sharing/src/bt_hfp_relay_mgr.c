@@ -7,6 +7,7 @@
 #include "bts2_app_inc.h"
 #include "bt_connection_manager.h"
 #include "bf0_sibles.h"
+#include <string.h>
 
 #ifdef CFG_BT_VOICE_RELAY
     #include "hfp_audio_api.h"
@@ -127,9 +128,7 @@ static void bt_hfp_relay_connect_intercom_audio(void)
         bt_hfp_relay_ag_context_t *ag_ctx = &g_hfp_relay_ctx.ag[i];
         if (ag_ctx->channel != BT_HFP_RELAY_INVALID_CHANNEL && !ag_ctx->hfp_sco_state)
         {
-            BTS2S_BD_ADDR addr;
-            bt_addr_convert_to_bts((bd_addr_t *)&ag_ctx->mac, &addr);
-            bt_hfp_connect_audio(&addr);
+            bt_hfp_relay_ag_call_start((uint8_t)ag_ctx->channel);
         }
     }
 }
@@ -200,7 +199,6 @@ bt_hfp_relay_mode_t bt_hfp_relay_get_mode(void)
 int bt_hfp_relay_connect_ag_audio(uint8_t ag_index)
 {
     bt_hfp_relay_ag_context_t *ag_ctx;
-    BTS2S_BD_ADDR addr;
 
     if (g_hfp_relay_ctx.mode != BT_HFP_RELAY_MODE_HEADSET_INTERCOM ||
             ag_index >= BT_HFP_RELAY_MAX_AG_CONN)
@@ -219,9 +217,8 @@ int bt_hfp_relay_connect_ag_audio(uint8_t ag_index)
         return -RT_EBUSY;
     }
 
-    bt_addr_convert_to_bts((bd_addr_t *)&ag_ctx->mac, &addr);
-    bt_hfp_connect_audio(&addr);
-    return RT_EOK;
+    /* Simulate a call on this AG connection instead of connecting SCO directly. */
+    return bt_hfp_relay_ag_call_start((uint8_t)ag_ctx->channel);
 }
 
 int bt_hfp_relay_disconnect_ag_audio(void)
@@ -241,10 +238,7 @@ int bt_hfp_relay_disconnect_ag_audio(void)
         if ((ag_ctx->channel != BT_HFP_RELAY_INVALID_CHANNEL) &&
                 ag_ctx->hfp_sco_state)
         {
-            BTS2S_BD_ADDR addr;
-
-            bt_addr_convert_to_bts((bd_addr_t *)&ag_ctx->mac, &addr);
-            bt_hfp_disconnect_audio(&addr);
+            bt_hfp_relay_ag_call_hangup((uint8_t)ag_ctx->channel);
             found = 1;
         }
     }
@@ -335,9 +329,7 @@ void bt_hfp_relay_handle_sco_event(uint16_t event_id, bt_notify_device_sco_info_
 
             if (ag_ctx && ag_ctx->hfp_sco_state)
             {
-                BTS2S_BD_ADDR dest_addr;
-                bt_addr_convert_to_bts((bd_addr_t *)&ag_ctx->mac, &dest_addr);
-                bt_hfp_disconnect_audio(&dest_addr);
+                bt_hfp_relay_ag_call_hangup((uint8_t)ag_ctx->channel);
             }
         }
 #endif
@@ -520,6 +512,56 @@ void bt_hfp_relay_notify_ag_call_state(void)
 
     bt_hfp_relay_for_each_ag_phone_state(call_info);
     rt_free(call_info);
+}
+
+int bt_hfp_relay_ag_call_start(uint8_t mux_id)
+{
+    const char *phone_num = "18182307981";
+    uint8_t phone_len = strlen(phone_num);
+    HFP_CALL_INFO_T *call_info = bmalloc(sizeof(HFP_CALL_INFO_T) + phone_len);
+
+    if (call_info == RT_NULL)
+    {
+        return -RT_ENOMEM;
+    }
+
+    bmemset(call_info, 0, sizeof(HFP_CALL_INFO_T) + phone_len);
+    call_info->mux_id = mux_id;
+    call_info->phone_type = 0x81;
+    call_info->phone_len = phone_len;
+    call_info->num_active = 0;
+    call_info->num_held = 0;
+    call_info->callsetup_state = 1;
+    bmemcpy(call_info->phone_number, phone_num, phone_len + 1);
+    bt_interface_phone_state_changed(call_info);
+
+    call_info->num_active = 1;
+    call_info->num_held = 0;
+    call_info->callsetup_state = 0;
+    bt_interface_phone_state_changed(call_info);
+    bfree(call_info);
+    return RT_EOK;
+}
+
+int bt_hfp_relay_ag_call_hangup(uint8_t mux_id)
+{
+    const char *phone_num = "18182307981";
+    uint8_t phone_len = strlen(phone_num);
+    HFP_CALL_INFO_T *call_info = bmalloc(sizeof(HFP_CALL_INFO_T) + phone_len);
+
+    if (call_info == RT_NULL)
+    {
+        return -RT_ENOMEM;
+    }
+
+    memset(call_info, 0, sizeof(HFP_CALL_INFO_T) + phone_len);
+    call_info->mux_id = mux_id;
+    call_info->phone_type = PHONE_NUMBER_TYPE_UNKNOWN;
+    call_info->phone_len = phone_len;
+    memcpy(call_info->phone_number, phone_num, phone_len + 1);
+    bt_interface_phone_state_changed(call_info);
+    bfree(call_info);
+    return RT_EOK;
 }
 
 void bt_hfp_relay_cache_remote_call(bt_notify_clcc_ind_t *clcc_info)

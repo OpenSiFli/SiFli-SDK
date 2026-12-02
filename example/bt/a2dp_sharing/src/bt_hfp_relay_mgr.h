@@ -97,6 +97,10 @@ void bt_hfp_relay_cache_local_phone_num(uint8_t *number, uint16_t number_len);
 void bt_hfp_relay_update_cind_from_all_status(bt_notify_all_call_status *call_status);
 void bt_hfp_relay_update_cind_by_indicator(uint8_t type, uint8_t val);
 void bt_hfp_relay_notify_ag_call_state(void);
+
+int bt_hfp_relay_ag_call_start(uint8_t mux_id);
+int bt_hfp_relay_ag_call_hangup(uint8_t mux_id);
+
 void bt_hfp_relay_cache_remote_call(bt_notify_clcc_ind_t *clcc_info);
 void bt_hfp_relay_start_get_clcc(void);
 void bt_hfp_relay_handle_at_cmd_cfm(uint8_t cmd_id, uint8_t res);
