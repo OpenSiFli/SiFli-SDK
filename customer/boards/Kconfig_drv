@@ -333,7 +333,7 @@ menu "On-chip Peripherals"
                     The minimum holds two A8 rows at the maximum EPIC width.
                     To fit two W by H A8 tiles, reserve at least 2*W*H bytes.
 
-            config DRV_EPIC_MASK_BUF_IN_PSRAM
+            config DRV_EPIC_SW_MASK_POOL_IN_PSRAM
                 bool "Place EPIC software A8 mask pool in PSRAM"
                 depends on DRV_EPIC_NEW_API && (BSP_USING_PSRAM || DRV_EPIC_NEW_API_DUAL_CORE_ACPU)
                 default n
@@ -344,6 +344,15 @@ menu "On-chip Peripherals"
                     In dual-core mode, also enable this on ACPU for the SRAM
                     scratch-line optimization when using HCPU's PSRAM pool.
                     Cache cleaning checks the mask address independently.
+
+            config DRV_EPIC_ARC_CAP_MASK_IN_PSRAM
+                bool "Place EPIC arc-cap mask in PSRAM"
+                depends on DRV_EPIC_NEW_API && (BSP_USING_PSRAM || DRV_EPIC_NEW_API_DUAL_CORE_ACPU)
+                default n
+                help
+                    Place the retained A8 circle mask used by EPIC arc caps in
+                    PSRAM instead of SRAM. This is independent of the software
+                    mask ping-pong pool configuration.
 
             config ARC_IMG_TILE_WIDTH
                 int "Arc image horizontal tile width in pixels"
