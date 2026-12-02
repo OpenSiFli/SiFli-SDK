@@ -395,7 +395,7 @@ static void merge_image_mask(EPIC_LayerConfigTypeDef *mask, const EPIC_LayerConf
     }
 }
 
-#ifdef DRV_EPIC_MASK_BUF_IN_PSRAM
+#ifdef DRV_EPIC_SW_MASK_POOL_IN_PSRAM
 /* Only the render task uses this scratch line; DMA reads the ping-pong pool.
  * Avoid repeated angle/radius mask reads and writes directly in PSRAM. */
 L1_NON_RET_BSS_SECT_BEGIN(drv_epic_mask_line)
@@ -465,7 +465,7 @@ static rt_err_t draw_masked_rect(EPIC_LayerConfigTypeDef *dst, EPIC_LayerConfigT
     drv_epic_mask_opa_t *mask_buf = (drv_epic_mask_opa_t *)gp_drv_epic->mask_buf_pool;
     drv_epic_mask_opa_t *mask_buf_ping_pong = mask_buf;
     drv_epic_mask_opa_t *scratch_line = NULL;
-#ifdef DRV_EPIC_MASK_BUF_IN_PSRAM
+#ifdef DRV_EPIC_SW_MASK_POOL_IN_PSRAM
     if (image) scratch_line = drv_epic_mask_line;
 #endif
 

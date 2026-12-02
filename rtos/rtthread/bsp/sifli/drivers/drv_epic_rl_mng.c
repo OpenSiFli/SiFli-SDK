@@ -45,12 +45,18 @@ L1_RET_BSS_SECT(drv_epic_render_list_pool, ALIGN(RT_ALIGN_SIZE) static priv_rend
 L1_RET_BSS_SECT_END
 
 /* Circle coverage survives sleep together with its retained cache key. */
+#ifdef DRV_EPIC_ARC_CAP_MASK_IN_PSRAM
+L2_RET_BSS_SECT_BEGIN(drv_epic_arc_cap)
+ALIGN(RT_ALIGN_SIZE) static uint8_t drv_epic_mask_buf2_pool[mask_buf2_max_bytes] L2_RET_BSS_SECT(drv_epic_arc_cap);
+L2_RET_BSS_SECT_END
+#else
 L1_RET_BSS_SECT_BEGIN(drv_epic_arc_cap)
 L1_RET_BSS_SECT(drv_epic_arc_cap, ALIGN(RT_ALIGN_SIZE) static uint8_t drv_epic_mask_buf2_pool[mask_buf2_max_bytes]);
 L1_RET_BSS_SECT_END
+#endif
 
 L1_NON_RET_BSS_SECT_BEGIN(drv_epic_stack)
-#ifndef DRV_EPIC_MASK_BUF_IN_PSRAM
+#ifndef DRV_EPIC_SW_MASK_POOL_IN_PSRAM
 L1_NON_RET_BSS_SECT(drv_epic_stack, ALIGN(RT_ALIGN_SIZE) static uint8_t drv_epic_mask_buf_pool[mask_buf_max_bytes]);
 #endif
 #ifndef DRV_EPIC_LETTER_POOL_IN_PSRAM
@@ -62,7 +68,7 @@ L1_NON_RET_BSS_SECT(drv_epic_stack, ALIGN(RT_ALIGN_SIZE) static drv_epic_letter_
 L1_NON_RET_BSS_SECT(drv_epic_stack, ALIGN(RT_ALIGN_SIZE) static uint8_t drv_epic_stack[4096]);
 L1_NON_RET_BSS_SECT_END
 
-#ifdef DRV_EPIC_MASK_BUF_IN_PSRAM
+#ifdef DRV_EPIC_SW_MASK_POOL_IN_PSRAM
 L2_NON_RET_BSS_SECT_BEGIN(drv_epic_masks)
 L2_NON_RET_BSS_SECT(drv_epic_masks, ALIGN(64) static uint8_t drv_epic_mask_buf_pool[RT_ALIGN(mask_buf_max_bytes, 64)]);
 L2_NON_RET_BSS_SECT_END
