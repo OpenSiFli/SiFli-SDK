@@ -179,7 +179,6 @@ if GetDepend(['PKG_USING_MBEDTLS_EXAMPLE']):
 
 CPPPATH = [
 cwd + '/mbedtls/include',
-cwd + '/mbedtls/library',
 cwd + '/ports/inc',
 ]
 
@@ -192,6 +191,7 @@ if rtconfig.CROSS_TOOL == 'gcc' or rtconfig.CROSS_TOOL == 'keil' or rtconfig.CRO
 else:
     CPPDEFINES = []
 
-group = DefineGroup('mbedtls', src, depend = ['PKG_USING_MBEDTLS'], CPPPATH = CPPPATH, CPPDEFINES = CPPDEFINES)
+group = DefineGroup('mbedtls', src, depend = ['PKG_USING_MBEDTLS'], CPPPATH = CPPPATH,
+                    LOCAL_CPPPATH = [cwd + '/mbedtls/library'], CPPDEFINES = CPPDEFINES)
 
 Return('group')
