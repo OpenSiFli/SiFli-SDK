@@ -16,19 +16,10 @@
  * Key points:
  *   - The panel is RAMLESS DPI with line-buffer bypass: draw_rect can only cover
  *     the full screen, and the PTC state machine keeps scanning whatever buffer
-<<<<<<< HEAD   (0cd56a fix(board/eh-lb520): use project level ptab for 1MB SiP NOR)
- *     was handed to it first. So the scan start is pointed at show_fb only once,
-<<<<<<< PATCH SET (cb46fa feat(example/rt_device/bt656): add LVGL preview mode for UI )
- *     then every frame just updates the canvas and writes back the cache;
-=======
  *     was handed to it. When a second canvas is available (LVGL's buf1_1 while
  *     camera_lvgl is not running), each completed frame is handed to the LCDC
  *     and the scan base is switched; otherwise the scan starts on show_fb once
  *     and every frame updates that canvas in place;
->>>>>>> CHANGE (350f5c feat(example/rt_device/bt656): add LVGL preview mode for UI )
-=======
- *     then every frame just updates the canvas;
->>>>>>> BASE      (8d7bbc feat(example/rt_device/bt656): add AHD 720P support with sca)
  *   - RTGRAPHIC_CTRL_SET_BUF_FORMAT(RGB565) must come first, otherwise the layer
  *     data_format is 0 and HAL_LCDC_GetPixelSize() asserts;
  *   - Only EPIC hardware conversion is used (EPIC_INPUT_YUV422_PACKED_UYVY ->
@@ -241,25 +232,6 @@ static rt_bool_t show_epic_begin(void)
     return RT_TRUE;
 }
 
-<<<<<<< PATCH SET (cb46fa feat(example/rt_device/bt656): add LVGL preview mode for UI )
-<<<<<<< HEAD   (0cd56a fix(board/eh-lb520): use project level ptab for 1MB SiP NOR)
-    /*
-     * Restrict the output canvas to the video rectangle: a full-screen output
-     * would overwrite the white border around the video every frame.
-     */
-    HAL_EPIC_LayerConfigInit(&out);
-    out.data = show_fb + ((rt_uint32_t)dy * LCD_HOR_RES_MAX + (rt_uint32_t)dx) * 2U;
-    out.color_mode = EPIC_COLOR_RGB565;
-    out.width = (uint16_t)w;
-    out.height = (uint16_t)h;
-    out.total_width = LCD_HOR_RES_MAX;
-    out.x_offset = 0;
-    out.y_offset = 0;
-    out.data_size = (uint32_t)LCD_HOR_RES_MAX * (uint32_t)h * 2U;
-    out.color_en = RT_FALSE;
-
-    if (drv_epic_blend(&fg, 1, &out, show_epic_done) != RT_EOK)
-=======
 /** @brief EPIC result bookkeeping: failure accounting/rate-limited log, and the
  *         cache maintenance for the rows EPIC wrote into the target canvas.
  *
@@ -272,21 +244,6 @@ static rt_bool_t show_epic_begin(void)
 static rt_bool_t show_epic_report(rt_bool_t ok, rt_int32_t dy, rt_int32_t h)
 {
     if (!ok)
->>>>>>> CHANGE (350f5c feat(example/rt_device/bt656): add LVGL preview mode for UI )
-=======
-/** @brief EPIC result bookkeeping: failure accounting/rate-limited log, and the
- *         cache maintenance for the rows EPIC wrote into show_fb.
- *
- * @param[in] ok RT_FALSE when a blend failed
- * @param[in] dy First canvas row written
- * @param[in] h  Number of rows written
- *
- * @return ok, so the caller can return it directly.
- */
-static rt_bool_t show_epic_report(rt_bool_t ok, rt_int32_t dy, rt_int32_t h)
-{
-    if (!ok)
->>>>>>> BASE      (8d7bbc feat(example/rt_device/bt656): add AHD 720P support with sca)
     {
         show_epic_ok = 0U;
         show_epic_fail++;
@@ -320,9 +277,6 @@ static rt_bool_t show_epic_report(rt_bool_t ok, rt_int32_t dy, rt_int32_t h)
     }
     return RT_TRUE;
 }
-<<<<<<< PATCH SET (cb46fa feat(example/rt_device/bt656): add LVGL preview mode for UI )
-<<<<<<< HEAD   (0cd56a fix(board/eh-lb520): use project level ptab for 1MB SiP NOR)
-=======
 
 /** @brief Composite ONE source window onto the canvas through EPIC, optionally
  *         scaling it (drv_epic_blend(), LVGL's YUV image path, at alpha=255).
@@ -439,195 +393,6 @@ static rt_bool_t show_epic_blend_window(const rt_uint8_t *src, rt_int32_t src_st
  */
 static rt_bool_t show_epic_draw(const rt_uint8_t *src, rt_int32_t src_stride,
                                 rt_int32_t src_total_width,
-                                rt_int32_t dx, rt_int32_t dy,
-                                rt_int32_t src_w, rt_int32_t src_h,
-                                rt_int32_t dst_w, rt_int32_t dst_h,
-                                rt_uint32_t scale_x, rt_uint32_t scale_y)
-{
-    rt_bool_t ok = RT_TRUE;
-    rt_bool_t crop;
-
-    if ((src == RT_NULL) || (src_w <= 0) || (src_h <= 0) ||
-            (dst_w <= 0) || (dst_h <= 0) ||
-            (src_total_width < src_w) || (src_stride != (src_total_width * 2)))
-    {
-        return RT_FALSE;
-    }
-    if ((dx < 0) || (dy < 0) ||
-            ((dx + dst_w) > LCD_HOR_RES_MAX) || ((dy + dst_h) > LCD_VER_RES_MAX))
-    {
-        return RT_FALSE;
-    }
-
-    if (!show_epic_begin())
-    {
-        return RT_FALSE;
-    }
-
-    crop = ((dst_w == src_w) && (dst_h == src_h)) ? RT_TRUE : RT_FALSE;
-
-    if (crop)
-    {
-        rt_int32_t tx;
-        rt_int32_t ty;
-
-        for (ty = 0; (ty < dst_h) && ok; ty += SHOW_EPIC_TILE_MAX)
-        {
-            rt_int32_t th = dst_h - ty;
-
-            if (th > SHOW_EPIC_TILE_MAX)
-            {
-                th = SHOW_EPIC_TILE_MAX;
-            }
-
-            for (tx = 0; (tx < dst_w) && ok; tx += SHOW_EPIC_TILE_MAX)
-            {
-                rt_int32_t tw = dst_w - tx;
-
-                if (tw > SHOW_EPIC_TILE_MAX)
-                {
-                    tw = SHOW_EPIC_TILE_MAX;
-                }
-
-                ok = show_epic_blend_window(src + (rt_uint32_t)ty * (rt_uint32_t)src_stride +
-                                            (rt_uint32_t)tx * 2U,
-                                            src_stride, src_total_width,
-                                            tw, th, dx + tx, dy + ty, tw, th,
-                                            SHOW_EPIC_SCALE_NONE, SHOW_EPIC_SCALE_NONE,
-                                            SHOW_EPIC_TILE_WAIT_MS);
-            }
-        }
-    }
-    else
-    {
-        ok = show_epic_blend_window(src, src_stride, src_total_width,
-                                    src_w, src_h, dx, dy, dst_w, dst_h,
-                                    scale_x, scale_y, SHOW_EPIC_SCALED_WAIT_MS);
-    }
-
-    return show_epic_report(ok, dy, dst_h);
-}
->>>>>>> CHANGE (350f5c feat(example/rt_device/bt656): add LVGL preview mode for UI )
-#else
-static rt_bool_t show_epic_blit(const rt_uint8_t *src, rt_int32_t stride,
-=======
-
-/** @brief Composite ONE source window onto the canvas through EPIC, optionally
- *         scaling it (drv_epic_blend(), LVGL's YUV image path, at alpha=255).
- *
- * @param[in] src             First source pixel of the window
- * @param[in] src_stride      Bytes per source line (src_total_width * 2)
- * @param[in] src_total_width Source line width in pixels
- * @param[in] src_w, src_h    Visible source window in pixels
- * @param[in] dx, dy          Canvas position of the window (top-left)
- * @param[in] dst_w, dst_h    Window size on the canvas
- * @param[in] scale_x, scale_y EPIC scale, SHOW_EPIC_SCALE_NONE for 1:1
- * @param[in] wait_ms         EPIC completion timeout
- *
- * @note A scale maps the source rect onto the destination rect about the
- *       window's top-left corner, so the pivot is passed as (0,0) on purpose:
- *       the HAL replaces the requested pivot with the layer centre and
- *       compensates the layer offset, and any non-zero pivot here would keep
- *       the centre (instead of the top-left) in place and shift the picture.
- *
- * @return RT_TRUE when EPIC completed this window.
- */
-static rt_bool_t show_epic_blend_window(const rt_uint8_t *src, rt_int32_t src_stride,
-                                        rt_int32_t src_total_width,
-                                        rt_int32_t src_w, rt_int32_t src_h,
-                                        rt_int32_t dx, rt_int32_t dy,
-                                        rt_int32_t dst_w, rt_int32_t dst_h,
-                                        rt_uint32_t scale_x, rt_uint32_t scale_y,
-                                        rt_int32_t wait_ms)
-{
-    EPIC_LayerConfigTypeDef fg;
-    EPIC_LayerConfigTypeDef out;
-
-    HAL_EPIC_LayerConfigInit(&fg);
-    fg.data = (uint8_t *)src;
-    fg.color_mode = EPIC_INPUT_YUV422_PACKED_UYVY;
-    fg.width = (uint16_t)src_w;
-    fg.height = (uint16_t)src_h;
-    fg.total_width = (uint16_t)src_total_width;
-    fg.x_offset = (int16_t)dx;
-    fg.y_offset = (int16_t)dy;
-    fg.alpha = 255;
-    fg.yuv.y_buf = fg.data;
-    /* Cover the rows from this window's origin to its last row */
-    fg.data_size = (uint32_t)src_h * (uint32_t)src_stride;
-
-    if ((scale_x != SHOW_EPIC_SCALE_NONE) || (scale_y != SHOW_EPIC_SCALE_NONE))
-    {
-        fg.transform_cfg.scale_x = scale_x;
-        fg.transform_cfg.scale_y = scale_y;
-        fg.transform_cfg.pivot_x = 0;
-        fg.transform_cfg.pivot_y = 0;
-        fg.transform_cfg.angle = 0;
-        fg.transform_cfg.h_mirror = 0;
-        fg.transform_cfg.v_mirror = 0;
-    }
-
-    /*
-     * Restrict the output canvas to the window: a full-screen output would
-     * overwrite the white border around the video every frame.
-     */
-    HAL_EPIC_LayerConfigInit(&out);
-    out.data = show_fb + ((rt_uint32_t)dy * LCD_HOR_RES_MAX + (rt_uint32_t)dx) * 2U;
-    out.color_mode = EPIC_COLOR_RGB565;
-    out.width = (uint16_t)dst_w;
-    out.height = (uint16_t)dst_h;
-    out.total_width = LCD_HOR_RES_MAX;
-    out.x_offset = (int16_t)dx;
-    out.y_offset = (int16_t)dy;
-    out.data_size = (uint32_t)LCD_HOR_RES_MAX * (uint32_t)dst_h * 2U;
-    out.color_en = RT_FALSE;
-
-    if (drv_epic_blend(&fg, 1, &out, show_epic_done) != RT_EOK)
-    {
-        return RT_FALSE;
-    }
-    if (rt_sem_take(&show_epic_sem, rt_tick_from_millisecond(wait_ms)) != RT_EOK)
-    {
-        /* Do not call drv_epic_wait_done: it asserts in the debug build */
-        return RT_FALSE;
-    }
-
-    return RT_TRUE;
-}
-
-/** @brief Render one window onto the canvas with EPIC, either 1:1 (crop) or
- *         scaled.
- *
- * @param[in] src, src_stride, src_total_width See show_epic_blend_window()
- * @param[in] dx, dy           Canvas position of the window
- * @param[in] src_w, src_h     Visible source window
- * @param[in] dst_w, dst_h     Window size on the canvas: equal to src_w/src_h is
- *                             a 1:1 crop, otherwise the window is scaled
- * @param[in] scale_x, scale_y EPIC scale used by the scaled case
- *
- * @details The 57x EPIC handles at most 505 pixels per blend, so a 1:1 window
- *          is split here into <= SHOW_EPIC_TILE_MAX tiles, each tile moving both
- *          the source origin and the destination origin: no scaling is
- *          configured and the source window is exactly the requested crop.
- *          Doing it here (instead of relying on drv_epic_blend()'s internal
- *          split) avoids depending on how that split maps a non-zero source
- *          offset together with a total_width that differs from the visible
- *          width.
- *
- *          A scaled window is handed to drv_epic_blend() in one call: it splits
- *          the destination itself and the HAL turns every split back into a
- *          source sub-window (the transform is computed in canvas coordinates),
- *          which keeps the scale phase identical across the splits by design;
- *          whether the seam is pixel-exact still has to be confirmed on the
- *          board. Splitting it here would have to invent the source window of
- *          every tile, and the scale/rounding of each tile edge would leave
- *          seams.
- *
- * @return RT_TRUE on success: show_fb was written by EPIC and invalidated.
- */
-static rt_bool_t show_epic_draw(const rt_uint8_t *src, rt_int32_t src_stride,
-                                rt_int32_t src_total_width,
->>>>>>> BASE      (8d7bbc feat(example/rt_device/bt656): add AHD 720P support with sca)
                                 rt_int32_t dx, rt_int32_t dy,
                                 rt_int32_t src_w, rt_int32_t src_h,
                                 rt_int32_t dst_w, rt_int32_t dst_h,
@@ -1043,24 +808,9 @@ static int show_lcd_send(const rt_uint8_t *canvas, rt_int32_t timeout_ms)
         }
     }
 
-<<<<<<< PATCH SET (cb46fa feat(example/rt_device/bt656): add LVGL preview mode for UI )
-<<<<<<< HEAD   (0cd56a fix(board/eh-lb520): use project level ptab for 1MB SiP NOR)
-    show_dirty_y0 = -1;
-    show_dirty_y1 = -1;
-    show_flushed_y0 = -1;
-    show_flushed_y1 = -1;
-=======
->>>>>>> BASE      (8d7bbc feat(example/rt_device/bt656): add AHD 720P support with sca)
-    show_attached = RT_TRUE;
-    LOG_I("lcd attached: panel now scans show_fb continuously");
-=======
->>>>>>> CHANGE (350f5c feat(example/rt_device/bt656): add LVGL preview mode for UI )
     return RT_EOK;
 }
 
-<<<<<<< PATCH SET (cb46fa feat(example/rt_device/bt656): add LVGL preview mode for UI )
-<<<<<<< HEAD   (0cd56a fix(board/eh-lb520): use project level ptab for 1MB SiP NOR)
-=======
 /** @brief Point the LCDC continuous scan start at the front canvas.
  *
  * This is a RAMLESS DPI panel: the HAL uses the PTC state machine to move the
@@ -1147,14 +897,6 @@ static void show_swap_target(void)
  *
  * @return RT_EOK, -RT_EINVAL for a bad frame, or -RT_EIO when EPIC failed.
  */
->>>>>>> CHANGE (350f5c feat(example/rt_device/bt656): add LVGL preview mode for UI )
-=======
-/** @brief Render one frame with EPIC. The previous picture stays on screen when
- *         EPIC is not available or fails; there is no CPU fallback.
- *
- * @return RT_EOK, -RT_EINVAL for a bad frame, or -RT_EIO when EPIC failed.
- */
->>>>>>> BASE      (8d7bbc feat(example/rt_device/bt656): add AHD 720P support with sca)
 static int show_render(const struct bt656_frame *frame)
 {
     return show_blit(frame);
@@ -1266,10 +1008,6 @@ static void preview_entry(void *parameter)
         if (ret == RT_EOK)
         {
             show_lock_take();
-<<<<<<< PATCH SET (cb46fa feat(example/rt_device/bt656): add LVGL preview mode for UI )
-<<<<<<< HEAD   (0cd56a fix(board/eh-lb520): use project level ptab for 1MB SiP NOR)
-            (void)show_render(&frame);
-=======
             /* Compose the whole frame into the back canvas; only after EPIC
              * completed do we switch the LCDC to it. */
             show_target = show_back;
@@ -1279,10 +1017,6 @@ static void preview_entry(void *parameter)
                 show_swap_target();
             }
             show_target = show_front;
->>>>>>> CHANGE (350f5c feat(example/rt_device/bt656): add LVGL preview mode for UI )
-=======
-            ret = show_render(&frame);
->>>>>>> BASE      (8d7bbc feat(example/rt_device/bt656): add AHD 720P support with sca)
             show_lock_release();
 
             bt656_release(&frame);
@@ -1384,9 +1118,6 @@ static void preview_entry(void *parameter)
      * reclaims the thread normally */
 }
 
-<<<<<<< PATCH SET (cb46fa feat(example/rt_device/bt656): add LVGL preview mode for UI )
-<<<<<<< HEAD   (0cd56a fix(board/eh-lb520): use project level ptab for 1MB SiP NOR)
-=======
 /** @brief Bring the LCD path up before capture starts (see bt656_show.h). */
 int camera_display_init(void)
 {
@@ -1412,34 +1143,6 @@ int camera_display_init(void)
     return ret;
 }
 
->>>>>>> CHANGE (350f5c feat(example/rt_device/bt656): add LVGL preview mode for UI )
-=======
-/** @brief Bring the LCD path up before capture starts (see bt656_show.h). */
-int camera_display_init(void)
-{
-    int ret;
-
-    if (!show_inited)
-    {
-        ret = show_init();
-        if (ret != RT_EOK)
-        {
-            return ret;
-        }
-    }
-
-    show_lock_take();
-    ret = show_attach_locked();
-    if (ret == RT_EOK)
-    {
-        show_canvas_white();
-    }
-    show_lock_release();
-
-    return ret;
-}
-
->>>>>>> BASE      (8d7bbc feat(example/rt_device/bt656): add AHD 720P support with sca)
 static int camera_preview_start_internal(camera_preview_mode_t mode,
         rt_int32_t interval_ms)
 {
