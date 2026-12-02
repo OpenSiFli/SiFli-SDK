@@ -637,6 +637,21 @@ def test_the_console_is_bidirectional(dut):
 The `dut` fixture is loaded automatically by the framework (no `conftest.py` needed), and what it receives is
 **the testbed the runner has already claimed**, not a new board request.
 
+The framework passes this run's per-instance artifact directory to the pytest process in
+`SIFLI_TEST_OUT_DIR`. Use it for files produced by the test suite so they stay beside that instance's
+`device.log`. The runner creates the directory after the suite finishes, so create it before writing:
+
+```python
+import os
+
+out_dir = os.environ["SIFLI_TEST_OUT_DIR"]
+os.makedirs(out_dir, exist_ok=True)
+with open(os.path.join(out_dir, "capture.bin"), "wb") as artifact:
+    artifact.write(frame)
+```
+
+This variable is supplied by `sdk.py test run`; a pytest suite started manually may not have it set.
+
 Available methods: `expect(regex, timeout)`, `send_line()`, `write()`, `read()`, `drain()`,
 `reset()`, `expect_unity_test_output(timeout)`, `symbol(name)`, `read_memory(address, length)`,
 plus `dut.testbed_id` / `dut.platform` / `dut.build_dir`.

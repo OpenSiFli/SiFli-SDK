@@ -609,6 +609,21 @@ def test_the_console_is_bidirectional(dut):
 `dut` fixture 由框架自动加载（无需 `conftest.py`），它接到的是
 **runner 已经申请好的那个 testbed**，不是新申请一块板子。
 
+框架会通过 `SIFLI_TEST_OUT_DIR` 把本次运行中该实例的产物目录传给 pytest 进程。
+用例可以把自己生成的文件放在这里，和该实例的 `device.log` 保存在一起。runner 会在套件结束后创建这个目录，
+因此写文件前需要由用例先创建目录：
+
+```python
+import os
+
+out_dir = os.environ["SIFLI_TEST_OUT_DIR"]
+os.makedirs(out_dir, exist_ok=True)
+with open(os.path.join(out_dir, "capture.bin"), "wb") as artifact:
+    artifact.write(frame)
+```
+
+该变量由 `sdk.py test run` 设置；手动启动 pytest 套件时可能没有这个变量。
+
 可用方法：`expect(regex, timeout)`、`send_line()`、`write()`、`read()`、`drain()`、
 `reset()`、`expect_unity_test_output(timeout)`、`symbol(name)`、`read_memory(address, length)`，
 以及 `dut.testbed_id` / `dut.platform` / `dut.build_dir`。
