@@ -336,7 +336,7 @@ menu "On-chip Peripherals"
             config DRV_EPIC_SW_MASK_POOL_IN_PSRAM
                 bool "Place EPIC software A8 mask pool in PSRAM"
                 depends on DRV_EPIC_NEW_API && (BSP_USING_PSRAM || DRV_EPIC_NEW_API_DUAL_CORE_ACPU)
-                default n
+                default y
                 help
                     Reserve the software mask ping-pong pool in PSRAM instead
                     of SRAM. The pool size is set by DRV_EPIC_MASK_BUF_SIZE.
@@ -345,14 +345,24 @@ menu "On-chip Peripherals"
                     scratch-line optimization when using HCPU's PSRAM pool.
                     Cache cleaning checks the mask address independently.
 
+            config DRV_EPIC_ARC_CAP_MASK_BUF_SIZE
+                int "EPIC arc-cap A8 mask buffer size in bytes"
+                depends on DRV_EPIC_NEW_API
+                default 4096
+                help
+                    Reserve at least W*W bytes for an arc cap of width W.
+                    The default holds a 64-pixel-wide cap. This buffer is
+                    independent of DRV_EPIC_MASK_BUF_SIZE.
+
             config DRV_EPIC_ARC_CAP_MASK_IN_PSRAM
                 bool "Place EPIC arc-cap mask in PSRAM"
                 depends on DRV_EPIC_NEW_API && (BSP_USING_PSRAM || DRV_EPIC_NEW_API_DUAL_CORE_ACPU)
-                default n
+                default y
                 help
                     Place the retained A8 circle mask used by EPIC arc caps in
                     PSRAM instead of SRAM. This is independent of the software
-                    mask ping-pong pool configuration.
+                    mask ping-pong pool configuration. The capacity is set by
+                    DRV_EPIC_ARC_CAP_MASK_BUF_SIZE.
 
             config ARC_IMG_TILE_WIDTH
                 int "Arc image horizontal tile width in pixels"
