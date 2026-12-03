@@ -1109,60 +1109,40 @@ __HAL_ROM_USED int HAL_NAND_WRITE_WITHOOB(FLASH_HandleTypeDef *handle, uint32_t 
     else
 #endif
     {
-        //return 0;
-        int i, cnt;
-        int remain = len;
-        int fill = remain > QSPI_FIFO_SIZE ? QSPI_FIFO_SIZE : remain;
-        cnt = 0;
-
+        int i;
         // write enable
         res = HAL_FLASH_ISSUE_CMD(handle, SPI_FLASH_CMD_WREN, 0);
         if (res != 0)
             return 0;
-        // controller fifo 64 bytes, for page write, need 32 times to cache
-        // first 64 bytes
-        // write data to fifo
-        for (i = 0; i < fill / 4; i++)
-        {
-            HAL_FLASH_WRITE_WORD(handle, *tbuf++);
-        }
 
-        // for first write in one page, use load program data
-        HAL_FLASH_WRITE_DLEN(handle, fill);
+        HAL_FLASH_WRITE_DLEN(handle, len);
         if (handle->Mode == HAL_FLASH_NOR_MODE)
-            res = HAL_FLASH_ISSUE_CMD(handle, SPI_FLASH_CMD_PLD, row_addr);
+        {
+            res = HAL_FLASH_PRE_CMD(handle, SPI_FLASH_CMD_PLD);
+            if (res == 0)
+            {
+                res = HAL_FLASH_CFG_CMD(handle, handle->ctable->cmd_cfg[SPI_FLASH_CMD_PLD].cmd, row_addr, 0);
+            }
+        }
         else
-            res = HAL_FLASH_ISSUE_CMD(handle, SPI_FLASH_CMD_QPLD, row_addr);
+        {
+            res = HAL_FLASH_PRE_CMD(handle, SPI_FLASH_CMD_QPLD);
+            if (res == 0)
+            {
+                res = HAL_FLASH_CFG_CMD(handle, handle->ctable->cmd_cfg[SPI_FLASH_CMD_QPLD].cmd, row_addr, 0);
+            }
+        }
         if (res != 0)
             return 0;
 
-        remain -= fill;
-        cnt += fill;
-        row_addr += fill;
-
-        while (remain > 0)
+        for (i = 0; i < len / 4; i++)
         {
-            fill = remain > QSPI_FIFO_SIZE ? QSPI_FIFO_SIZE : remain;
-
-            // write enable
-            res = HAL_FLASH_ISSUE_CMD(handle, SPI_FLASH_CMD_WREN, 0);
-            // write data to fifo
-            for (i = 0; i < fill / 4; i++)
-            {
-                HAL_FLASH_WRITE_WORD(handle, *tbuf++);
-            }
-
-            // use random load program data
-            HAL_FLASH_WRITE_DLEN(handle, fill);
-            if (handle->Mode == HAL_FLASH_NOR_MODE)
-                res = HAL_FLASH_ISSUE_CMD(handle, SPI_FLASH_CMD_PLDR, row_addr);
-            else
-                res = HAL_FLASH_ISSUE_CMD(handle, SPI_FLASH_CMD_QPLDR, row_addr);
-
-            remain -= fill;
-            cnt += fill;
-            row_addr += fill;
+            while (HAL_FLASH_IS_TX_FULL(handle));
+            HAL_FLASH_WRITE_WORD(handle, *tbuf++);
         }
+        while (!HAL_FLASH_IS_CMD_DONE(handle));
+        HAL_FLASH_CLR_CMD_DONE(handle);
+
     }
     // write cache data to physical memory
     // write enable
