@@ -229,20 +229,27 @@ if it is, use the Claude Code column; if not, inline the role file.
 
 0. **Classify before writing (hard gate).** Before the first write of any kind (a `Write`/`Edit`
    tool, shell redirection, or a script), state the classification in the message to the user
-   you are about to send: `direct: <why>` or `design: docs/design/wip/<topic>.md`. Anything that is
-   not a `direct:` edit needs a design document: a new file, a code change past ~20 lines, a
-   change across files, a public header/CLI/config/format change, or a new example/test asset.
+   you are about to send: `direct: <paths>; estimated <n files, +a/-b lines>; public contract: none`
+   or `design: docs/design/wip/<topic>.md`. The line carries the facts the choice rests on, not
+   only the choice: `paths` lists every file the deliverable adds or changes, including files the
+   change generates or regenerates in the repository for commit, and `public contract` is `none`
+   or names what changes. The file and line counts can only be an estimate before the first
+   write; check them against the actual diffstat when the scope is re-judged and at acceptance.
+   Anything that is not a `direct:` edit needs a design document: a new file, a code change past
+   ~20 lines, a change across files, a public header/CLI/config/format change (a new or renamed
+   enum member, typedef or macro in a public header counts), or a new example/test asset.
    For a `design:` task, until that design document exists and the user has accepted it, edit
    nothing in the repository except `docs/design/wip/<topic>.md`. A `direct:` task is exempt from
    this gate; rule 1 still defines what counts as a `direct:` edit. "Accepted" means the user
    explicitly confirmed the design; the Orchestrator cannot accept its own design. Detailed
    constraints from the user narrow the design space; they do not waive this gate. If the scope
-   grows mid-task (new layer, new file, new test asset, new public interface), re-run this step
-   before continuing. Sketches and draft code belong outside the repository worktree (e.g. the
-   session's temporary directory); a file written into the repository is implementation,
-   whatever it is called. Working design documents live in `docs/design/wip/`, which is
-   git-ignored; `docs/design/` holds design records that are committed. A `direct:` task
-   writes no design document, so the rules below about the working document apply to
+   grows mid-task (new layer, new file, new test asset, new public interface, a file the change
+   now regenerates), re-run this step before continuing and re-judge the full deliverable rather
+   than inherit the earlier classification. Sketches and draft code belong outside the repository
+   worktree (e.g. the session's temporary directory); a file written into the repository is
+   implementation, whatever it is called. Working design documents live in `docs/design/wip/`,
+   which is git-ignored; `docs/design/` holds design records that are committed. A `direct:`
+   task writes no design document, so the rules below about the working document apply to
    `design:` tasks only. Unless the user asked to keep the document (say so in the
    classification line, `design: docs/design/wip/<topic>.md (keep)`), delete
    `docs/design/wip/<topic>.md` at close-out, after the task's last implementation commit and
@@ -255,10 +262,10 @@ if it is, use the Claude Code column; if not, inline the role file.
    hold no document this task wrote. User-facing documentation that must outlive the task belongs
    in `docs/source/{en,zh_CN}/` or a component's `DESIGN.md`.
 1. **Direct edits: do them yourself, then get them reviewed.** Single existing file, ≤ ~20 lines,
-   no new file, no public API/config/format change. An existing documentation file (`.md`) and an
-   existing rule file are `direct:` edits at any size. A `direct:` edit needs no design document;
-   it is reviewed in the current context, except a rule-file edit, which rule 4 sends to a fresh
-   Reviewer. Either way the commit message is reviewed.
+   no new file, no public contract change (rule 0 lists what counts). An existing documentation
+   file (`.md`) and an existing rule file are `direct:` edits at any size. A `direct:` edit needs
+   no design document; it is reviewed in the current context, except a rule-file edit, which
+   rule 4 sends to a fresh Reviewer. Either way the commit message is reviewed.
 2. Research before implementation when the codebase is unfamiliar or the root cause is unclear.
 3. Design first (Architect) when the change spans ≥3 modules or crosses layers, or changes a public
    contract (header API, CLI, config schema, on-flash/protocol format).
