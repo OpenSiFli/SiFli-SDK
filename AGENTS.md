@@ -382,6 +382,10 @@ the diff in isolation.
   Reviewer or `self-checked`, plus any user acceptance of open 问题 (named in the commit body),
   authorization to restart the round count, or scope change re-entering rule 0 as a new task with
   the earlier rounds on record.
+- For a `direct:` task, the classification line still describes the change: its `paths` and its
+  file/line estimate are checked against the actual diffstat, and its `public contract` against
+  the diff (rule 0); a difference is explained in the final report, and a `design:` line records
+  N/A.
 - Final report: what changed, files, key decisions, build/test evidence, the unverified list,
   review verdict.
 - No document this task wrote is left under `docs/design/wip/`; a kept one is committed under
