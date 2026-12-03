@@ -192,7 +192,7 @@ static const char factory_near_4mic[] =
     " --limit=0.85FS"
     " --vol_dB=3dB"
     " --dencLoad=1"
-    " --arrayGeometry=\"4, 0.035 0.018 0, 0.035 -0.018 0, -0.035 0.018 0, -0.035 -0.018 0\""
+    " --arrayGeometry=\"4, 0.035 0.018 0, 0.035 -0.018 0, -0.035 -0.018 0, -0.035 0.018 0\""
     " --targetSpherical=\"0 1 1\""
     " --interfSphericals=\"3, 1 0 2, 2 0 2, 0 0 2\""
 };
@@ -209,8 +209,8 @@ static const int16_t mic_pos_4[4][3] =
 {
     {AK32Q15(0.035), AK32Q15(0.018), 0},
     {AK32Q15(0.035), AK32Q15(-0.018), 0},
-    {AK32Q15(-0.035), AK32Q15(0.018), 0},
     {AK32Q15(-0.035), AK32Q15(-0.018), 0},
+    {AK32Q15(-0.035), AK32Q15(0.018), 0},
 };
 static void input_thread_entry(void *parameter);
 static void srp_ssl_mem_init(audio_3a_t *env);

@@ -600,14 +600,28 @@ void save_mic_tick()
 }
 #endif
 
-static inline void mix_4_channel(int16_t *dst, int16_t *pdm1, int16_t *pdm2)
+static inline void mix_4_channel_as_clockwise_order(int16_t *dst, int16_t *pdm1, int16_t *pdm2)
 {
+    int16_t left, right;
     for (int i = 0; i < PDM_MOMO_FRAME_SIZE / 2; i++)
     {
         *dst++ = *pdm1++;
         *dst++ = *pdm1++;
-        *dst++ = *pdm2++;
-        *dst++ = *pdm2++;
+        left = *pdm2++;
+        right = *pdm2++;
+        *dst++ = right;
+        *dst++ = left;
+    }
+}
+
+static inline void mix_4_channel_as_driver_order(int16_t *dst, int16_t *pdm1, int16_t *pdm2)
+{
+    for (int i = 0; i < PDM_MOMO_FRAME_SIZE / 2; i++)
+    {
+        *dst++ = *pdm1++; // pdm1 L
+        *dst++ = *pdm1++; // pdm1 R
+        *dst++ = *pdm2++; // pdm2 L
+        *dst++ = *pdm2++; // pdm2 R
     }
 }
 
@@ -714,7 +728,7 @@ static inline void process_speaker_rx(audio_server_t *server, audio_device_speak
         {
             RT_ASSERT(my->all_mic_channels == 4);
 #if PKG_USING_ANYKA
-            mix_4_channel((int16_t *)my->mixed_4_channel, (int16_t *)my->rx_data_tmp, (int16_t *)my->rx_data_tmp2);
+            mix_4_channel_as_clockwise_order((int16_t *)my->mixed_4_channel, (int16_t *)my->rx_data_tmp, (int16_t *)my->rx_data_tmp2);
             audio_3a_uplink(my->mixed_4_channel, PDM_4MIC_FRAME_SIZE, server->public_is_rx_mute, server->is_bt_3a);
 #else
             LOG_E("no 4 mic lib");
@@ -758,7 +772,7 @@ static inline void process_speaker_rx(audio_server_t *server, audio_device_speak
 #if defined(PKG_USING_ANYKA) || defined(PKG_USING_ELEVOC)
             if (my->all_mic_channels == 4 && my->mic_used == AUDIO_MIC_ALL)
             {
-                mix_4_channel((int16_t *)my->mixed_4_channel, (int16_t *)my->rx_data_tmp, (int16_t *)my->rx_data_tmp2);
+                mix_4_channel_as_driver_order((int16_t *)my->mixed_4_channel, (int16_t *)my->rx_data_tmp, (int16_t *)my->rx_data_tmp2);
                 data.data = my->mixed_4_channel;
                 data.data_len = len * 2;
                 client->callback(as_callback_cmd_data_coming, client->user_data, (uint32_t)&data);
@@ -2835,7 +2849,9 @@ inline static void audio_client_start(audio_client_t client)
     LOG_I("start pm scenario audio");
     pm_scenario_start(PM_SCENARIO_AUDIO);
 
+#if !PKG_USING_ANYKA //anyka try read chip id, the id register may in LPSYS
     if (client->audio_type == AUDIO_TYPE_BT_VOICE)
+#endif
     {
         HAL_HPAON_WakeCore(CORE_ID_LCPU);
         LOG_I("audio wakup lcpu"); //avoid access lcpu memory when lcpu is sleeping
@@ -2935,7 +2951,9 @@ Exit:
 #ifdef RT_USING_PM
     audio_pm_debug--;
 #if defined(SF32LB52X) || defined(SF32LB57X)
-    if (audio_type == AUDIO_TYPE_BT_VOICE)
+#if !PKG_USING_ANYKA
+    if (client->audio_type == AUDIO_TYPE_BT_VOICE)
+#endif
     {
         HAL_HPAON_CANCEL_LP_ACTIVE_REQUEST();
         LOG_I("audio release lcpu, 3a=%d", server->is_bt_3a);
