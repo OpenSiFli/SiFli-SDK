@@ -90,7 +90,8 @@ pdm open pdm12 4 anyka
 Indicates configuring PDM1/PDM2 each for stereo, using Anyka algorithm, output as mono.  
 pdm open pdm12 4 anyka SSL 48  
 Indicates configuring PDM1/PDM2 each for stereo, using Anyka algorithm, using sound source localization detection, pdm gain is 48(max 90), output as mono.  
-
+pdm open_with_spk pdm12 4 anyka ssl 48  
+Indicates configuring PDM1/PDM2 each for stereo, using Anyka algorithm, using sound source localization detection, pdm gain is 48(max 90), output as mono, speaker play 10086.pcm while recording, a 16k samplerare pcm file 10086.pcm is needed.  
 2. Stop recording command: `pdm close`  
   pdm close  
 Indicates stopping the recording.  

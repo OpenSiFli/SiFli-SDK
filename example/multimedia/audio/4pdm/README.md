@@ -99,6 +99,8 @@ pdm open pdm12 4 anyka
 表示，配置为PDM1/PDM2各自双声道，使用安凯算法处理4mic，输出为单声道。  
 pdm open pdm12 4 anyka ssl 48  
 表示，配置为PDM1/PDM2各自双声道，使用安凯算法，带声源定位(ssl), 麦增益参数为48(最大可以为90), 输出为单声道。  
+pdm open_with_spk pdm12 4 anyka ssl 48  
+表示，配置为PDM1/PDM2各自双声道，使用安凯算法，带声源定位(ssl), 麦增益参数为48(最大可以为90), 输出为单声道, 在录音的同时喇叭在播放内置的10086.pcm文件，需要内置16k采样率的这个文件。  
 
 2. 结束录音命令：`pdm close`  
 pdm close  
