@@ -1,6 +1,5 @@
 menuconfig PKG_LIB_OPUS
     bool "libopus"
-    default y if BF0_ACPU
     default n
 
 if PKG_LIB_OPUS
