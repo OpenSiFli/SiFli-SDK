@@ -220,28 +220,6 @@ usage:
   camera info                           print camera status
 ```
 
-<<<<<<< HEAD   (0cd56a fix(board/eh-lb520): use project level ptab for 1MB SiP NOR)
-`camera init` 之后确认解码器（`camera info` 会打印读到的芯片 ID）。下面只摘录
-`[camera]` 开头的行。驱动自身还会打印 `[I/bt656]`、`[I/ark7128.*]` 这类
-`LOG_I/LOG_W` 日志：默认配置 `RT_DEBUG=y`（`rtos/rtthread/src/Kconfig`）时
-它们经 rtdbg 直接输出；若在 menuconfig 关闭 `RT_DEBUG`，这些行会被编译掉，
-只剩 `[camera]` 的 `rt_kprintf` 输出。打开 `CONFIG_RT_USING_ULOG=y` 后改由
-ulog 输出。
-
-> 下面的输出以 CVBS 配置为例；选用 AHD 时会打印 `AHD 720P25/30` 和
-> `progressive`。
-
-```
-msh /> camera init
-[camera] ready: CVBS NTSC, signal locked
-```
-
-### 命令与交互
-
-相机功能由一条 `camera` 命令提供，LVGL 预览另有 `camera_lvgl`：
-
-=======
->>>>>>> CHANGE (350f5c feat(example/rt_device/bt656): add LVGL preview mode for UI )
 | 命令 | 说明 |
 |---|---|
 | `camera init` | 初始化解码器，打印格式和锁定状态 |
@@ -302,7 +280,6 @@ AHD 时 `format` 为 `AHD 720P25/30 (1280x720, stride 2560, progressive)`。
 
 ## 7. CPU 与内存
 
-<<<<<<< HEAD   (0cd56a fix(board/eh-lb520): use project level ptab for 1MB SiP NOR)
 | | snapshot | frame | stream |
 |---|---|---|---|
 | 触发 | `camera snapshot` | `camera frame` | `camera stream` |
@@ -310,11 +287,6 @@ AHD 时 `format` 为 `AHD 720P25/30 (1280x720, stride 2560, progressive)`。
 | 完成判据 | CVBS: GPDMA 传输完成；AHD: 循环 DMA 的 HT/TC | 同左 | 同左 |
 | 结束 | 取够帧数后 `bt656_stop()` | `camera stop` | `camera stop` |
 | 适用 | 抓图/调试 | 连续预览 | 连续预览 |
-=======
-### 7.1 CPU 占用率
->>>>>>> CHANGE (350f5c feat(example/rt_device/bt656): add LVGL preview mode for UI )
-
-<<<<<<< HEAD   (0cd56a fix(board/eh-lb520): use project level ptab for 1MB SiP NOR)
 三种命令都走同一条采集路径：`bt656_get()` 借一帧 → 渲染 →
 `bt656_release()` 归还。缓冲由驱动固定分配，显示慢时直接丢弃新帧（计入
 `dropped`），内存不会堆积，因此预览只需要一个线程。
@@ -433,9 +405,6 @@ msh /> camera_lvgl stop
 
 参照 `example/system/cpu_usage_profiler` 接入 SDK 自带的 CPU Usage Profiler，
 `project/proj.conf` 已默认打开：
-=======
-`project/proj.conf` 默认打开：
->>>>>>> CHANGE (350f5c feat(example/rt_device/bt656): add LVGL preview mode for UI )
 
 ```conf
 CONFIG_USING_CPU_USAGE_PROFILER=y
@@ -476,7 +445,6 @@ PSRAM2 只放两块全屏画布，共约 2.4 MB；不启用 `LV_FB_TWO_*`，不�
 - `dcmi error 0x1/0x2/0x4/0x40`：分别对应 OVR、FSM/同步、pack size、DMA 错误，
   优先检查信号、PCLK 和 DCMI 配置。
 
-<<<<<<< HEAD   (0cd56a fix(board/eh-lb520): use project level ptab for 1MB SiP NOR)
 - `camera info` 打印 `format not configured`：还没有成功执行 `bt656_init()`
   （先执行 `camera init`；它失败时会打印 `decoder init failed`）；`chip id 0x0000`
   表示 I2C 读不到芯片，检查模块供电与 I2C1（`PA22`/`PA23`）接线。
@@ -486,9 +454,6 @@ PSRAM2 只放两块全屏画布，共约 2.4 MB；不启用 `LV_FB_TWO_*`，不�
     （AHD/CVBS 相同），随后复位 DCMI 重新起流；
   - 无信号：打印 `[W/bt656] no frame in N ms, no signal, waiting for source`
     （约每秒最多一次），不复位 DCMI，等信号恢复。
-=======
-## 9. 已知限制
->>>>>>> CHANGE (350f5c feat(example/rt_device/bt656): add LVGL preview mode for UI )
 
 <<<<<<< PATCH SET (cb46fa feat(example/rt_device/bt656): add LVGL preview mode for UI )
 <<<<<<< HEAD   (0cd56a fix(board/eh-lb520): use project level ptab for 1MB SiP NOR)
