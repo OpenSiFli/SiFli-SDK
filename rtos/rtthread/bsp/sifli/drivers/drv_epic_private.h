@@ -76,7 +76,12 @@ extern "C" {
 #else
 #define mask_buf_max_bytes      (16*1024)
 #endif
-#define mask_buf2_max_bytes     1600
+#ifdef DRV_EPIC_ARC_CAP_MASK_BUF_SIZE
+#define mask_buf2_max_bytes     DRV_EPIC_ARC_CAP_MASK_BUF_SIZE
+#else
+/* Keep the default for builds without a generated capacity setting. */
+#define mask_buf2_max_bytes     (64 * 64)
+#endif
 #if defined(ROTATE_BUF_SIZE) && defined(ROTATE_BUF_IN_SRAM)
 #define rotate_buf_bytes   ROTATE_BUF_SIZE
 #else
