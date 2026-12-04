@@ -23,7 +23,11 @@
 #include <drv_log.h>
 
 #define DEV_ADDRESS      (0x42 >> 1) /* GC032A address */
-#define I2C_NAME        CAMERA_I2C_DEVICE_NAME
+/*
+ * Legacy board adaptations select their I2C bus independently while this
+ * driver awaits camera framework adaptation.
+ */
+#define I2C_NAME        GC032A_LEGACY_I2C_BUS_NAME
 
 static struct rt_i2c_bus_device *i2c_bus  = RT_NULL;
 

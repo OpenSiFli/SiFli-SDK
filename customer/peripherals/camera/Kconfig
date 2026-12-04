@@ -14,6 +14,15 @@ config BSP_USING_GC032A
     select BSP_USING_PWMT2
     default n
 
+config GC032A_LEGACY_I2C_BUS_NAME
+    string "Legacy GC032A I2C bus name"
+    depends on BSP_USING_GC032A
+    default "i2c1"
+    help
+        RT-Thread I2C device name used by the legacy GC032A driver.
+        Legacy board adaptations configure this bus independently of the
+        camera framework while the driver awaits framework adaptation.
+
 config BSP_USING_SPI_CAMERA
     bool "SPI Camera"
     default n
