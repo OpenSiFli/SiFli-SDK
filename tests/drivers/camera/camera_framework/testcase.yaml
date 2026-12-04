@@ -38,3 +38,6 @@ tests:
       ]
     harness_config:
       pytest_root: pytest
+    image_check:
+      reference_images:
+        - "../bt656/imgcheck/imgcheck.png"

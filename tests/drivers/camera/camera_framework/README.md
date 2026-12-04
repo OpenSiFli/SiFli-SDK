@@ -7,7 +7,7 @@ Source code path: `tests/drivers/camera/camera_framework`
 | Test Case | Harness | What it validates | Requirements |
 |---|---|---|---|
 | `camera_framework.board` | `unity` | Camera framework API and capture behavior (device-side assertions) | Board + camera sensor (OV2640/GC032A/BF30A2); capture tests need working sensor |
-| `camera_framework.capture` | `pytest` | RGB565 frame geometry, transfer CRC, pixel variation, and raw/PNG artifacts | Board + supported camera sensor and UART console |
+| `camera_framework.capture` | `pytest` | RGB565 frame geometry, transfer CRC, pixel variation, raw/PNG artifacts, and optional reference-image checks | Board + supported camera sensor and UART console |
 
 This directory provides automated camera-framework tests and UART frame inspection.
 
@@ -85,13 +85,30 @@ test-out/2026-11-30T10-20-07/
         ├── device.log                     # Console transcript
         ├── runner.log                     # Test execution log
         ├── camera_frame.rgb565             # Raw RGB565 frame
-        └── camera_frame.png                # Preview decoded high-byte-first
+        ├── camera_frame.png                # Preview decoded high-byte-first
+        └── image_check.json                # Verdict and diagnostics, or a SKIP record
 ```
 
 The `.rgb565` file preserves the bytes received from the sensor and is the
 authoritative frame artifact. The PNG preview takes the byte order from the
 frame itself (the DVP path is low-byte-first on the boards tested so far);
 pin it with `CAMERA_RGB565_ORDER=le|be` when a sensor disagrees.
+
+Place the reference at `../bt656/imgcheck/imgcheck.png` to enable the reference-image
+check. If the `imgcheck/` directory is missing or empty, `camera_framework.capture`
+records `verdict: SKIP` in `image_check.json`, logs the reason, and still validates
+the capture and saves the RGB565 and PNG files. If the directory has entries but
+the configured image is missing, the check reports an input error.
+
+After writing the PNG, the check validates the captured image with camera-health,
+then runs vision-anomaly with the configured reference image. The result is
+`PASS`, `FAIL`, `ERROR`, or `SKIP` and is recorded in `image_check.json` with the
+reference-image order, diagnostics, detector version, and elapsed time. PNG generation alone does not make the
+capture test pass when the frame is blank, malformed, or visually anomalous. Use
+a real camera photograph with scene texture and detail as the reference image.
+Uniform black, white, gray, or single-colour images can fail camera-health due to
+their average brightness, colour balance, or zero contrast, even when the
+captured image matches the reference exactly.
 
 ## Expected Test Behavior Without Camera Sensor
 

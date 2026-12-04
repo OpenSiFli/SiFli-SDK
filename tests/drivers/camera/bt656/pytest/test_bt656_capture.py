@@ -19,6 +19,7 @@ looks at when a frame is reported bad. Standard library only.
 
 import base64
 import binascii
+import json
 import os
 import re
 import struct
@@ -27,6 +28,8 @@ import zlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
+
+import pytest
 
 # -- wire contracts ----------------------------------------------------------
 #
@@ -582,6 +585,13 @@ def png_size(path) -> tuple:
     return (width, height)
 
 
+def _frame_paths(frame, out_dir):
+    stem = "frame_%04d_%dx%d_%s" % (frame.seq, frame.width, frame.height,
+                                    frame.signal)
+
+    return out_dir / (stem + ".yuv"), out_dir / (stem + ".png")
+
+
 def save_frame(frame: Frame, out_dir: Optional[Path] = None) -> dict:
     """Save the raw YUV and the PNG for one frame; return both paths.
 
@@ -590,14 +600,11 @@ def save_frame(frame: Frame, out_dir: Optional[Path] = None) -> dict:
     """
     out_dir = Path(out_dir) if out_dir else _get_output_dir()
     out_dir.mkdir(parents=True, exist_ok=True)
-    stem = "frame_%04d_%dx%d_%s" % (frame.seq, frame.width, frame.height,
-                                    frame.signal)
-
-    yuv_path = out_dir / (stem + ".yuv")
+    yuv_path, png_path = _frame_paths(frame, out_dir)
     yuv_path.write_bytes(frame.data)
 
     rgb = decode_yuv422(frame.data, frame.width, frame.height, frame.fmt)
-    png_path = write_png(out_dir / (stem + ".png"), rgb)
+    write_png(png_path, rgb)
 
     return {"yuv": yuv_path, "png": png_path}
 
@@ -634,8 +641,13 @@ def test_capture_writes_a_png(dut):
     chance: a decoder that produced no picture would otherwise pass every check
     above while showing nobody anything.
     """
+    from sdk_test.image_check import prepare_image_check, run_image_check
+
     frame = capture(dut)
-    paths = save_frame(frame)
+    capture_dir = output_dir()
+    report_path = capture_dir / "image_check.json"
+    references = prepare_image_check((*_frame_paths(frame, capture_dir), report_path))
+    paths = save_frame(frame, capture_dir)
 
     yuv_bytes = Path(paths["yuv"]).read_bytes()
     assert len(yuv_bytes) == len(frame.data), (
@@ -648,6 +660,109 @@ def test_capture_writes_a_png(dut):
     assert png_size(paths["png"]) == (frame.width, frame.height), (
         "%s does not describe the %dx%d frame"
         % (paths["png"], frame.width, frame.height))
+
+    if references is not None:
+        result = run_image_check(paths["png"], references, report_path)
+        if result["verdict"] == "SKIP":
+            print("Skipped reference-image check: %s" % result.get("reason", ""))
+        assert result["verdict"] in ("PASS", "SKIP"), result
+
+
+def test_capture_runs_image_check(monkeypatch, tmp_path):
+    from sdk_test import image_check
+
+    width, height = EXPECTED_GEOMETRY
+    frame = Frame(data=bytes((128, 80, 128, 160)) * (width * height // 2),
+                  width=width, height=height, seq=1, signal="locked")
+    reference = tmp_path / "reference.jpg"
+    reference.write_bytes(b"reference")
+    monkeypatch.setattr(__import__(__name__), "capture", lambda dut: frame)
+    monkeypatch.setattr(__import__(__name__), "_get_output_dir", lambda: tmp_path)
+    monkeypatch.setenv("SIFLI_TEST_IMAGE_CHECK", json.dumps({
+        "reference_images": [str(reference)]
+    }))
+    checked = {}
+
+    def check_output_paths(references, outputs):
+        checked["references"] = references
+        checked["outputs"] = tuple(outputs)
+
+    def run_image_check(captured, references, report_path):
+        checked["captured"] = Path(captured)
+        checked["report"] = Path(report_path)
+        return {"verdict": "PASS"}
+
+    monkeypatch.setattr(image_check, "check_output_paths", check_output_paths)
+    monkeypatch.setattr(image_check, "run_image_check", run_image_check)
+
+    test_capture_writes_a_png(None)
+
+    assert checked["references"] == [str(reference)]
+    assert checked["captured"].is_file()
+    assert checked["report"].name == "image_check.json"
+    assert checked["report"] in checked["outputs"]
+
+
+def test_capture_rejects_image_check_output_conflict(monkeypatch, tmp_path):
+    width, height = EXPECTED_GEOMETRY
+    frame = Frame(data=bytes((128, 80, 128, 160)) * (width * height // 2),
+                  width=width, height=height, seq=1, signal="locked")
+    monkeypatch.setattr(__import__(__name__), "capture", lambda dut: frame)
+    monkeypatch.setattr(__import__(__name__), "_get_output_dir", lambda: tmp_path)
+    output = tmp_path / ("frame_%04d_%dx%d_%s.png" %
+                         (frame.seq, frame.width, frame.height, frame.signal))
+    monkeypatch.setenv("SIFLI_TEST_IMAGE_CHECK", json.dumps({
+        "reference_images": [str(output)]
+    }))
+
+    with pytest.raises(ValueError, match="conflicts with capture output"):
+        test_capture_writes_a_png(None)
+    assert not output.exists()
+
+
+def test_capture_accepts_skipped_image_check(monkeypatch, tmp_path):
+    from sdk_test import image_check
+
+    width, height = EXPECTED_GEOMETRY
+    frame = Frame(data=bytes((128, 80, 128, 160)) * (width * height // 2),
+                  width=width, height=height, seq=1, signal="locked")
+    monkeypatch.setattr(__import__(__name__), "capture", lambda dut: frame)
+    monkeypatch.setattr(__import__(__name__), "_get_output_dir", lambda: tmp_path)
+    monkeypatch.setenv("SIFLI_TEST_IMAGE_CHECK", json.dumps({
+        "reference_images": [str(tmp_path / "imgcheck" / "imgcheck.png")]
+    }))
+
+    calls = []
+
+    def run_image_check(captured, references, report_path):
+        calls.append((captured, references, report_path))
+        return {"verdict": "SKIP", "reason": "reference images are not provisioned"}
+
+    monkeypatch.setattr(image_check, "run_image_check", run_image_check)
+
+    test_capture_writes_a_png(None)
+
+    assert calls, "the skipped check still needs a report path"
+    assert calls[0][2] == tmp_path / "image_check.json"
+
+
+def test_capture_records_skip_when_references_are_unprovisioned(monkeypatch, tmp_path):
+    width, height = EXPECTED_GEOMETRY
+    frame = Frame(data=bytes((128, 80, 128, 160)) * (width * height // 2),
+                  width=width, height=height, seq=1, signal="locked")
+    monkeypatch.setattr(__import__(__name__), "capture", lambda dut: frame)
+    monkeypatch.setattr(__import__(__name__), "_get_output_dir", lambda: tmp_path)
+    reference = tmp_path / "imgcheck" / "imgcheck.png"
+    monkeypatch.setenv("SIFLI_TEST_IMAGE_CHECK", json.dumps({
+        "reference_images": [str(reference)]
+    }))
+
+    test_capture_writes_a_png(None)
+
+    report = json.loads((tmp_path / "image_check.json").read_text())
+    assert report["verdict"] == "SKIP"
+    assert report["reference_images"] == [str(reference.resolve())]
+    assert report["reason"]
 
 
 def test_two_captures_advance(dut):

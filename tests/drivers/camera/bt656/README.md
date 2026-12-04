@@ -6,7 +6,7 @@ Automated test suite for the BT.656 video capture driver in
 | Test Case | Harness | What it validates | Requirements |
 |---|---|---|---|
 | `bt656_driver.board` | `unity` | Driver API and capture behavior (device-side assertions) | Board + ARK7128 decoder; stream tests need video source |
-| `bt656_driver.capture` | `pytest` | Frame geometry, content, CRC validation, and PNG artifact generation | Console (UART dump) or debug probe (RAM read) |
+| `bt656_driver.capture` | `pytest` | Frame geometry, content, CRC validation, PNG generation, and optional reference-image checks | Console (UART dump) or debug probe (RAM read) |
 
 **Note**: This is a test suite, not a demo. For application usage examples, see
 `example/rt_device/bt656/`.
@@ -68,12 +68,31 @@ test-out/2026-11-30T10-20-07/
         ├── device.log                        # Console transcript
         ├── runner.log                        # Test execution log
         ├── frame_0065_720x240_locked.yuv     # Raw UYVY data
-        └── frame_0065_720x240_locked.png     # Decoded image for visual inspection
+        ├── frame_0065_720x240_locked.png     # Decoded image for visual inspection
+        └── image_check.json                  # Verdict and diagnostics, or a SKIP record
 ```
 
 **Frame naming**: `frame_<seq>_<width>x<height>_<signal>.(yuv|png)`
 - `signal=locked`: Valid video source
 - `signal=blue_screen`: No video source (blue screen pattern)
+
+Place the reference at `imgcheck/imgcheck.png` to enable the reference-image check.
+If `imgcheck/` is missing or empty, the capture case records `verdict: SKIP` in
+`image_check.json`, logs the reason, and still validates the capture and saves the
+YUV and PNG files. If the directory has entries but the configured image is
+missing, the check reports an input error.
+
+The check runs after writing the PNG. The first stage validates the image with
+camera-health check, then the vision-anomaly stage compares it with
+`imgcheck/imgcheck.png`. The final verdict is `PASS`, `FAIL`, `ERROR`, or `SKIP`
+and is stored in `image_check.json` together with the reference-image order,
+detector diagnostics, and timing. A test can produce a PNG and still fail if the image is
+blank, blue-screen-like, or differs from the reference beyond the detector
+threshold. The reference image must be a real camera photograph with visible
+scene texture and detail. A uniformly black, white, gray, or single-colour image
+can fail camera-health because its average brightness, colour balance, or lack of
+contrast is treated as an exposure, colour-cast, or obstruction fault, even when
+the captured image is identical to the reference.
 
 ## Environment Variables
 

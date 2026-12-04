@@ -4,6 +4,7 @@
 
 import base64
 import binascii
+import json
 import os
 import re
 import struct
@@ -261,15 +262,110 @@ def _smooth_frame(width, height, little_endian):
 
 
 def test_camera_frame_over_uart(dut):
+    from sdk_test.image_check import prepare_image_check, run_image_check
+
+    output_dir = Path(os.environ.get("SIFLI_TEST_OUT_DIR", "test-out"))
+    raw_path = output_dir / "camera_frame.rgb565"
+    png_path = output_dir / "camera_frame.png"
+    report_path = output_dir / "image_check.json"
+    references = prepare_image_check((raw_path, png_path, report_path))
     transcript = read_dump(dut)
     width, height, data = parse_dump(transcript)
     little_endian = choose_byte_order(width, height, data)
     print("RGB565 byte order: %s" % ("little-endian" if little_endian
                                      else "big-endian"))
-    output_dir = Path(os.environ.get("SIFLI_TEST_OUT_DIR", "test-out"))
     output_dir.mkdir(parents=True, exist_ok=True)
-    (output_dir / "camera_frame.rgb565").write_bytes(data)
-    png_path = output_dir / "camera_frame.png"
+    raw_path.write_bytes(data)
     png_path.write_bytes(rgb565_png(width, height, data, little_endian))
     assert png_size(png_path) == (width, height), (
         "%s does not describe the %dx%d frame" % (png_path, width, height))
+    if references is not None:
+        result = run_image_check(png_path, references, report_path)
+        if result["verdict"] == "SKIP":
+            print("Skipped reference-image check: %s" % result.get("reason", ""))
+        assert result["verdict"] in ("PASS", "SKIP"), result
+
+
+def test_script_references_override_runner(monkeypatch, tmp_path):
+    from sdk_test.image_check import prepare_image_check
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("SIFLI_TEST_IMAGE_CHECK", raising=False)
+    outputs = (tmp_path / "camera_frame.png", tmp_path / "image_check.json")
+    assert prepare_image_check(outputs) is None
+    reference = Path("ov2640.png")
+    assert prepare_image_check(outputs, reference) == [str(tmp_path / reference)]
+
+    monkeypatch.setenv("SIFLI_TEST_IMAGE_CHECK", json.dumps({"reference_images": ["default.png"]}))
+    assert prepare_image_check(outputs) == [str(tmp_path / "default.png")]
+    paths = [reference, "second.png", reference]
+    assert prepare_image_check(outputs, paths) == [str(tmp_path / path) for path in paths]
+    with pytest.raises(ValueError, match="conflicts with capture output"):
+        prepare_image_check(outputs, [reference, outputs[1]])
+    with pytest.raises(ValueError, match="conflicts with capture output"):
+        prepare_image_check(str(outputs[0]), outputs[0])
+
+
+def test_invalid_references_do_not_disable_checks(monkeypatch, tmp_path):
+    from sdk_test.image_check import prepare_image_check
+
+    outputs = (tmp_path / "camera_frame.png",)
+    monkeypatch.setenv("SIFLI_TEST_IMAGE_CHECK", "invalid JSON")
+    with pytest.raises(ValueError, match="SIFLI_TEST_IMAGE_CHECK"):
+        prepare_image_check(outputs)
+    for invalid in ([], " ", ["reference.png", ""], [None]):
+        with pytest.raises(ValueError, match="reference_images"):
+            prepare_image_check(outputs, invalid)
+
+
+def test_camera_accepts_skipped_image_check(monkeypatch, tmp_path):
+    from sdk_test import image_check
+
+    module = __import__(__name__)
+    width, height = 640, 480
+    data = _smooth_frame(width, height, True)
+    monkeypatch.setattr(module, "read_dump", lambda dut: "")
+    monkeypatch.setattr(module, "parse_dump", lambda text: (width, height, data))
+
+    output_dir = tmp_path / "out"
+    monkeypatch.setenv("SIFLI_TEST_OUT_DIR", str(output_dir))
+    monkeypatch.setenv("SIFLI_TEST_IMAGE_CHECK", json.dumps({
+        "reference_images": [str(tmp_path / "imgcheck" / "imgcheck.png")]
+    }))
+
+    calls = []
+
+    def run_image_check(captured, references, report_path):
+        calls.append((captured, references, report_path))
+        return {"verdict": "SKIP", "reason": "reference images are not provisioned"}
+
+    monkeypatch.setattr(image_check, "run_image_check", run_image_check)
+
+    test_camera_frame_over_uart(None)
+
+    assert calls, "the skipped check still needs a report path"
+    assert calls[0][2] == output_dir / "image_check.json"
+
+
+@pytest.mark.parametrize("filename", ["camera_frame.rgb565", "camera_frame.png", "image_check.json"])
+@pytest.mark.parametrize("alias", ["same_path", "hardlink", "symlink"])
+def test_capture_preserves_reference_on_output_conflict(tmp_path, monkeypatch, filename, alias):
+    out_dir = tmp_path / "output"
+    out_dir.mkdir()
+    output = out_dir / filename
+    reference = output if alias == "same_path" else tmp_path / "reference.png"
+    reference.write_bytes(b"reference data")
+    if alias == "hardlink":
+        os.link(reference, output)
+    elif alias == "symlink":
+        try:
+            output.symlink_to(reference)
+        except OSError as exc:
+            pytest.skip(f"Cannot create symbolic links on this host: {exc}")
+    monkeypatch.setenv("SIFLI_TEST_OUT_DIR", str(out_dir))
+    references = [str(tmp_path / "first.png"), str(reference)]
+    monkeypatch.setenv("SIFLI_TEST_IMAGE_CHECK", json.dumps({"reference_images": references}))
+    with pytest.raises(ValueError, match="conflicts with capture output"):
+        test_camera_frame_over_uart(None)
+    assert reference.read_bytes() == b"reference data"
+    assert list(out_dir.iterdir()) == [output]
