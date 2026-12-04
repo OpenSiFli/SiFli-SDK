@@ -960,7 +960,7 @@ static void lcd_driver_print_error_info(void)
 #endif /* SF32LB55X */
 
             LOG_E(" PTC_MEM4=%x, DMA_TC8=%x", hwp_ptc1->MEM4, hwp_dmac1->CM0AR8);
-
+#ifdef SF32LB55X
             LOG_E("BTIM1 CR=%x, PSC=%x,ARR=%x, EGR=%x", hwp_btim1->CR1, hwp_btim1->PSC, hwp_btim1->ARR, hwp_btim1->EGR);
             LOG_E("BTIM2 CR=%x, PSC=%x,ARR=%x, EGR=%x", hwp_btim2->CR1, hwp_btim2->PSC, hwp_btim2->ARR, hwp_btim2->EGR);
 
@@ -969,11 +969,22 @@ static void lcd_driver_print_error_info(void)
                 LOG_E("ERR: ptc_code[0,24]=%08x, %08x", drv_lcd.hlcdc.ptc_code[0],
                       drv_lcd.hlcdc.ptc_code[24]);
             }
+#endif /* SF32LB55X */
 
 #ifdef hwp_busmon1
-            if ((hwp_busmon1->MIN7 != (uint32_t)(&hwp_ptc1->MEM4)) || (hwp_busmon1->MAX7 != hwp_busmon1->MIN7 + 4))
+            /* Match the RAMLESS BUSMON channel selected by the LCDC HAL. */
+#ifdef SF32LB58X
+            const uint32_t busmon_channel = 4;
+            uint32_t busmon_min = hwp_busmon1->MIN4;
+            uint32_t busmon_max = hwp_busmon1->MAX4;
+#else
+            const uint32_t busmon_channel = 7;
+            uint32_t busmon_min = hwp_busmon1->MIN7;
+            uint32_t busmon_max = hwp_busmon1->MAX7;
+#endif /* SF32LB58X */
+            if ((busmon_min != (uint32_t)(&hwp_ptc1->MEM4)) || (busmon_max != busmon_min + 4))
             {
-                LOG_E("ERR: BUS_MON7=[%x, %x]", hwp_busmon1->MIN7, hwp_busmon1->MAX7);
+                LOG_E("ERR: BUS_MON%d=[%x, %x]", busmon_channel, busmon_min, busmon_max);
             }
 #endif /* hwp_busmon1 */
 
