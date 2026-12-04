@@ -66,6 +66,19 @@ wheels = [
 ]
 
 [[package]]
+name = "camera-health"
+version = "0.1.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy" },
+    { name = "pillow" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/02/bb/5afecabbc597a3ba346fb75f8778e4f84026b1f956c846b5cf8fcae4e24e/camera_health-0.1.0.tar.gz", hash = "sha256:8f1fb7b610ab2df079f98a14a757a573e68d00b54356462be5670329cf522974", size = 44239, upload-time = "2026-10-05T01:04:49.965Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/9d/ab/c534012d53c2b7cb14227eed21efcb718832d7aa454441d7afe52cf31b7b/camera_health-0.1.0-py3-none-any.whl", hash = "sha256:078b90beaae7e71fe7cd2695d6a65084621eacf3fbd5dee7e7fff7c81bbb1a18", size = 37899, upload-time = "2026-10-05T01:04:48.366Z" },
+]
+
+[[package]]
 name = "certifi"
 version = "2026.2.25"
 source = { registry = "https://pypi.org/simple" }
@@ -889,6 +902,7 @@ name = "sifli-sdk-tools-default"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "camera-health" },
     { name = "click" },
     { name = "conan" },
     { name = "construct" },
@@ -921,11 +935,13 @@ dependencies = [
     { name = "simplewebsocketserver" },
     { name = "tomli-w" },
     { name = "tqdm" },
+    { name = "vision-anomaly" },
     { name = "windows-curses", marker = "sys_platform == 'win32'" },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "camera-health" },
     { name = "click" },
     { name = "conan" },
     { name = "construct" },
@@ -958,6 +974,7 @@ requires-dist = [
     { name = "simplewebsocketserver" },
     { name = "tomli-w" },
     { name = "tqdm" },
+    { name = "vision-anomaly" },
     { name = "windows-curses", marker = "sys_platform == 'win32'" },
 ]
 
@@ -1040,6 +1057,19 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/c7/24/5f1b3bdffd70275f6661c76461e25f024d5a38a46f04aaca912426a2b1d3/urllib3-2.6.3.tar.gz", hash = "sha256:1b62b6884944a57dbe321509ab94fd4d3b307075e0c2eae991ac71ee15ad38ed", size = 435556, upload-time = "2026-01-07T16:24:43.925Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/39/08/aaaad47bc4e9dc8c725e68f9d04865dbcb2052843ff09c97b08904852d84/urllib3-2.6.3-py3-none-any.whl", hash = "sha256:bf272323e553dfb2e87d9bfd225ca7b0f467b919d7bbd355436d3fd37cb0acd4", size = 131584, upload-time = "2026-01-07T16:24:42.685Z" },
+]
+
+[[package]]
+name = "vision-anomaly"
+version = "0.1.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy" },
+    { name = "pillow" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/24/9b/38eed435677cd9920add6a5efd2f832c45da800160cf7f28bea33614fd33/vision_anomaly-0.1.0.tar.gz", hash = "sha256:70524892a09d7bd504b7f751a3c97b1803274129c7b70947a363dc4e8d3458d8", size = 56112, upload-time = "2026-10-07T17:31:41.307Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/1c/e2/3c8473132d5de1b1dbca3a924e7fed2138bf3e9aae7d337bdc6f969633eb/vision_anomaly-0.1.0-py3-none-any.whl", hash = "sha256:8f4ea15795951ae43d274a4402de42330b3ead9cfa3e525ebad71c7a1659ce33", size = 44006, upload-time = "2026-10-07T17:31:40.119Z" },
 ]
 
 [[package]]

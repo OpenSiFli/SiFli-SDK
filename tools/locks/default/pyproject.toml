@@ -40,6 +40,10 @@ dependencies = [
   # a suite that brings its own Python.
   "pillow",
   "pytest",
+  # Camera capture cases decode images and run both content detectors.
+  "pillow",
+  "camera-health",
+  "vision-anomaly",
 ]
 
 [build-system]
