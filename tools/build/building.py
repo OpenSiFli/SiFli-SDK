@@ -3884,6 +3884,10 @@ def EndBuilding(target, program = None):
                 _sdk_size_registered = True
                 
                 def run_sdk_size_analysis_at_exit():
+                    # --target (e.g. --target=json) and --no-exec/-n never update
+                    # the artifacts, so there is nothing new to analyze
+                    if GetOption('target') or GetOption('no_exec'):
+                        return
                     # Only run if build was successful
                     if GetBuildFailures():
                         return
