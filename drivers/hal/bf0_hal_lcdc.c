@@ -3569,12 +3569,35 @@ static uint8_t PTC_DMACH0_TC = 0xFF;
 #define  p_extDMA  hwp_extdma
 #define PTC_extDMA_TC PTC_HCPU_EXTDMA_DONE
 
+#ifdef hwp_busmon1
+    #ifdef SF32LB58X
+        /* BUSMON1 channel 4, selector 7 monitors HCPU APB writes. */
+        #define LCDC_BUSMON_CR       (hwp_busmon1->CR4)
+        #define LCDC_BUSMON_MIN      (hwp_busmon1->MIN4)
+        #define LCDC_BUSMON_MAX      (hwp_busmon1->MAX4)
+        #define LCDC_BUSMON_CLR      BUSMON_CCR_CLR4
+        #define LCDC_BUSMON_EN       BUSMON_CER_EN4
+        #define LCDC_BUSMON_TRIGGER  PTC_HCPU_BUSMON1_OF4
+        #define LCDC_BUSMON_SEL      7U
+    #else
+        /* BUSMON1 channel 7, selector 6 monitors HCPU APB writes. */
+        #define LCDC_BUSMON_CR       (hwp_busmon1->CR7)
+        #define LCDC_BUSMON_MIN      (hwp_busmon1->MIN7)
+        #define LCDC_BUSMON_MAX      (hwp_busmon1->MAX7)
+        #define LCDC_BUSMON_CLR      BUSMON_CCR_CLR7
+        #define LCDC_BUSMON_EN       BUSMON_CER_EN7
+        #define LCDC_BUSMON_TRIGGER  PTC_HCPU_BUSMON1_OF7
+        #define LCDC_BUSMON_SEL      6U
+    #endif /* SF32LB58X */
+#endif /* hwp_busmon1 */
+
 
 #define PTC_TABLE_WORD  (8*4)
 #define PTC_TABLE_BYTE  PTC_TABLE_WORD*4
 #define PTC_CODE_PHASE_MAX 16
 #define RAMLESS_STOP_MAGIC_FLAG 0xaabb0000
-#define RAMLESS_WR_MAGIC_FLAG   0xccdd0000
+#define RAMLESS_WR_MAGIC_FLAG         0xccdd0000
+#define RAMLESS_WR_READY_MAGIC_FLAG   (RAMLESS_WR_MAGIC_FLAG | 0x20000)
 #define RAMLESS_RD_START_MAGIC_FLAG        0xDDAA0000
 #define RAMLESS_RD_READY_MAGIC_FLAG        (RAMLESS_RD_START_MAGIC_FLAG | 0x10000)
 #define RAMLESS_DONE_MASK         0x0000FFFF
@@ -3621,28 +3644,78 @@ static uint8_t PTC_DMACH0_TC = 0xFF;
 
 
 
+#ifdef DMA_SUPPORT_DYN_CHANNEL_ALLOC
+    static DMA_HandleTypeDef *ptc_dma_handle;
+#endif /* DMA_SUPPORT_DYN_CHANNEL_ALLOC */
+
 static void DMA_channel_init(LCDC_HandleTypeDef *lcdc)
 {
 #ifdef DMA_SUPPORT_DYN_CHANNEL_ALLOC
+    DMA_HandleTypeDef *hdma = &lcdc->hdma_handle;
+    hdma->Instance = DMA1_Channel5;
+    HAL_StatusTypeDef status = HAL_DMA_Init(hdma);
+    HAL_LCDC_ASSERT(HAL_OK == status);
 
-    /*Dynamic allocation of DMA channels*/
-    lcdc->hdma_handle.Instance = DMA1_Channel5;
-    HAL_DMA_Init(&lcdc->hdma_handle);
-    if (HAL_DMA_AllocChannel(&lcdc->hdma_handle) != HAL_OK)
+#ifdef SF32LB58X
+    /* PTC1 only has completion triggers for DMA1 channels 1, 3, 5 and 7. */
+    static DMA_HandleTypeDef candidates[DMA1_CHANNEL_NUM / 2 + 1];
+    DMA_HandleTypeDef *selected = NULL;
+    uint32_t held_count = 0;
+
+    for (; held_count < sizeof(candidates) / sizeof(candidates[0]); held_count++)
     {
-        HAL_LCDC_ASSERT(0); //DMA channel allocation failed
+        DMA_HandleTypeDef *candidate = &candidates[held_count];
+        *candidate = *hdma;
+        status = HAL_DMA_AllocChannel(candidate);
+        if (HAL_OK != status)
+        {
+            break;
+        }
+
+        if (((candidate->ChannelIndex >> 2) & 1U) == 0U)
+        {
+            selected = candidate;
+            break;
+        }
     }
 
+    while (held_count > 0)
+    {
+        held_count--;
+        status = HAL_DMA_FreeChannel(&candidates[held_count]);
+        HAL_LCDC_ASSERT(HAL_OK == status);
+    }
+    HAL_LCDC_ASSERT(NULL != selected);
 
-    p_DMACH0 = lcdc->hdma_handle.Instance;
-    uint32_t channel_num = (lcdc->hdma_handle.ChannelIndex >> 2) + 1;
-    PTC_DMACH0_TC = PTC_HCPU_DMAC1_DONE1 + (channel_num - 1);
-    /*DMA channel init end*/
+    /* Keep the channel information available to the LCDC diagnostics. */
+    lcdc->hdma_handle = *selected;
+    hdma = selected;
+    uint32_t trigger_offset = hdma->ChannelIndex >> 3;
+#else
+    status = HAL_DMA_AllocChannel(hdma);
+    HAL_LCDC_ASSERT(HAL_OK == status);
+    uint32_t trigger_offset = hdma->ChannelIndex >> 2;
+#endif /* SF32LB58X */
 
+    ptc_dma_handle = hdma;
+    p_DMACH0 = hdma->Instance;
+    PTC_DMACH0_TC = PTC_HCPU_DMAC1_DONE1 + trigger_offset;
 #else
     p_DMACH0 = DMA1_Channel5;
     PTC_DMACH0_TC = PTC_HCPU_DMAC1_DONE5;
-#endif /*DMA_SUPPORT_DYN_CHANNEL_ALLOC*/
+#endif /* DMA_SUPPORT_DYN_CHANNEL_ALLOC */
+}
+
+static void DMA_channel_deinit(LCDC_HandleTypeDef *lcdc)
+{
+#ifdef DMA_SUPPORT_DYN_CHANNEL_ALLOC
+    HAL_StatusTypeDef status = HAL_DMA_DeInit(ptc_dma_handle);
+    HAL_LCDC_ASSERT(HAL_OK == status);
+    lcdc->hdma_handle = *ptc_dma_handle;
+    ptc_dma_handle = NULL;
+#endif /* DMA_SUPPORT_DYN_CHANNEL_ALLOC */
+    p_DMACH0 = NULL;
+    PTC_DMACH0_TC = 0xFF;
 }
 
 static void SPI_AUX_RST_HW_FSM(void)
@@ -3656,6 +3729,7 @@ static void SPI_AUX_RST_HW_FSM(void)
     PTC_btim->CR1 &= ~BTIM_CR1_CEN;
     p_DMACH0->CCR &= ~DMAC_CCR1_EN;
 }
+
 
 static void SPI_AUX_HW_FSM_START(LCDC_HandleTypeDef *lcdc)
 {
@@ -3731,9 +3805,16 @@ static void SPI_AUX_HW_FSM_START(LCDC_HandleTypeDef *lcdc)
     //hwp_ptc1->MEM4 = 0;
     hwp_ptc1->IER = 0;
 
-#if defined(SF32LB56X)||defined(SF32LB58X)
-    HAL_LCDC_ASSERT(0); //TODO: replace 'PTC_CH_REPEAT_CODE_ADDR' in 56x 58x(Can't access to SRAM)
-#endif /* SF32LB56X || SF32LB58X */
+#ifdef hwp_busmon1
+    HAL_RCC_EnableModule(RCC_MOD_BUSMON1);
+
+    uint32_t busmon_cr_cfg = (line_num << BUSMON_CR1_CMP_Pos) | BUSMON_CR1_CMPEN | BUSMON_CR1_AUTOCLR | (BUSMON_OPFLAG_WRITE << BUSMON_CR1_OP_Pos) | LCDC_BUSMON_SEL;
+
+    LCDC_BUSMON_MIN = (uint32_t) & (hwp_ptc1->MEM4);
+    LCDC_BUSMON_MAX = (uint32_t) & (hwp_ptc1->MEM4) + 4;
+    hwp_busmon1->CCR |= LCDC_BUSMON_CLR;
+    hwp_busmon1->CER |= LCDC_BUSMON_EN;
+#endif /* hwp_busmon1 */
 
     ///////////////////////////////////
     // prepare PTC code //
@@ -3778,15 +3859,32 @@ static void SPI_AUX_HW_FSM_START(LCDC_HandleTypeDef *lcdc)
     PTC_CODE(PTC_DMACH0_TC,  &(hwp_ptc1->MEM4),              PTC_OP_WRITE, 0);
     PTC_CODE_DUMMY();
     PTC_CODE_DUMMY();
+#ifdef hwp_busmon1
+    PTC_CODE(PTC_HCPU_PTC1_DONE2, &(hwp_busmon1->CCR), PTC_OP_WRITE, LCDC_BUSMON_CLR);
+    PTC_CODE(PTC_HCPU_PTC1_DONE5, &(LCDC_BUSMON_CR), PTC_OP_WRITE, busmon_cr_cfg);
+    PTC_CODE_SET_NEXT_PHASE(PTC_DMACH0_TC);
+    PTC_CODE_JUMP_PHASE(PTC_HCPU_PTC1_DONE6);
+#else
     PTC_CODE_DUMMY();
     PTC_CODE(PTC_DMACH0_TC,   PTC_CH_REPEAT_CODE_ADDR(4, 5),      PTC_OP_WRITE, line_num);
     PTC_CODE_SET_NEXT_PHASE(PTC_DMACH0_TC);
     PTC_CODE_JUMP_PHASE(PTC_DMACH0_TC);
+#endif /* hwp_busmon1 */
     PTC_PHASE_ENDS(2);
 
 
     //phase 3 for line data
     PTC_PHASE_START(3);
+#ifdef hwp_busmon1
+    PTC_CODE(PTC_DMACH0_TC, &(hwp_lcdc1->SPI_IF_CONF), PTC_OP_AND, ~LCD_IF_SPI_IF_CONF_SPI_CS_AUTO_DIS);
+    PTC_CODE(PTC_HCPU_PTC1_DONE1, &(hwp_lcdc1->LCD_SINGLE), PTC_OP_WRITE, lcdc_single_wr);
+    PTC_CODE_EXT(PTC_HCPU_PTC1_DONE2, cmd_duration_tick, 0, &(hwp_lcdc1->SPI_IF_CONF), PTC_OP_OR, LCD_IF_SPI_IF_CONF_SPI_CS_AUTO_DIS);
+    PTC_CODE(PTC_HCPU_PTC1_DONE3, &(hwp_lcdc1->COMMAND), PTC_OP_WRITE, LCD_IF_COMMAND_START);
+    PTC_CODE(PTC_HCPU_LCDC1_DONE, &(hwp_lcdc1->CANVAS_TL_POS), PTC_OP_ADD, 1 << LCD_IF_CANVAS_TL_POS_Y0_Pos);
+    PTC_CODE(PTC_HCPU_PTC1_DONE5, &(hwp_lcdc1->CANVAS_BR_POS), PTC_OP_ADD, 1 << LCD_IF_CANVAS_BR_POS_Y1_Pos);
+    PTC_CODE_SET_NEXT_PHASE(PTC_HCPU_PTC1_DONE6);
+    PTC_CODE_JUMP_PHASE(PTC_HCPU_PTC1_DONE7);
+#else
     PTC_CODE(PTC_DMACH0_TC,      &(hwp_lcdc1->SPI_IF_CONF),     PTC_OP_AND, ~LCD_IF_SPI_IF_CONF_SPI_CS_AUTO_DIS);    /*hold spi_cs */
     PTC_CODE(PTC_DMACH0_TC,      &(hwp_lcdc1->LCD_SINGLE),      PTC_OP_WRITE, lcdc_single_wr);    /*send command*/
     PTC_CODE_EXT(PTC_DMACH0_TC,  cmd_duration_tick,  0,       &(hwp_lcdc1->SPI_IF_CONF),     PTC_OP_OR, LCD_IF_SPI_IF_CONF_SPI_CS_AUTO_DIS);    /*release spi_cs*/
@@ -3795,9 +3893,22 @@ static void SPI_AUX_HW_FSM_START(LCDC_HandleTypeDef *lcdc)
     PTC_CODE(PTC_HCPU_LCDC1_DONE,     &(hwp_lcdc1->CANVAS_BR_POS),   PTC_OP_ADD, 1 << LCD_IF_CANVAS_BR_POS_Y1_Pos);    //set data address for next line,
     PTC_CODE_SET_NEXT_PHASE(PTC_HCPU_LCDC1_DONE);
     PTC_CODE_JUMP_PHASE(PTC_HCPU_LCDC1_DONE);
+#endif /* hwp_busmon1 */
     PTC_PHASE_ENDS(3);
 
 
+#ifdef hwp_busmon1
+    PTC_PHASE_START(4);
+    PTC_CODE_SET_PHASE(PTC_DMACH0_TC, 3); //default to the next line
+    PTC_CODE_SET_PHASE(LCDC_BUSMON_TRIGGER, 6); //send back porch after the last line
+    PTC_CODE_EXT(PTC_HCPU_PTC1_DONE8, 10, 0, &(LCDC_BUSMON_MAX), PTC_OP_ADD, 0); //wait for the bus monitor
+    PTC_CODE_DELAY_TO_JUMP_PHASE(line_interval_tick, PTC_HCPU_PTC1_DONE3);
+    PTC_CODE_DUMMY();
+    PTC_CODE_DUMMY();
+    PTC_CODE_DUMMY();
+    PTC_CODE(PTC_DMACH0_TC, &(hwp_ptc1->MEM4),              PTC_OP_ADD, 1); //count the completed line
+    PTC_PHASE_ENDS(4);
+#else
     PTC_PHASE_START(4);
     PTC_CODE_SET_PHASE(PTC_DMACH0_TC, 3);//1
     PTC_CODE_DELAY_TO_JUMP_PHASE(line_interval_tick, PTC_HCPU_PTC1_DONE8);//5
@@ -3808,6 +3919,7 @@ static void SPI_AUX_HW_FSM_START(LCDC_HandleTypeDef *lcdc)
     PTC_CODE_DUMMY(); //Dummy code
     PTC_CODE_EXT(PTC_DMACH0_TC, 0, 1, &(hwp_ptc1->MEM4),              PTC_OP_ADD, 1);//4
     PTC_PHASE_ENDS(4);
+#endif /* hwp_busmon1 */
 
 
 
@@ -3901,7 +4013,6 @@ static void SPI_AUX_HW_FSM_START(LCDC_HandleTypeDef *lcdc)
     hwp_ptc1->TCR1 |= PTC_TCR1_SWTRIG;
 
 #endif /* hwp_ptc1 */
-
 }
 
 static HAL_StatusTypeDef WAIT_EXECUTE_CODE_DONE(LCDC_HandleTypeDef *lcdc)
@@ -3922,7 +4033,6 @@ static HAL_StatusTypeDef WAIT_EXECUTE_CODE_DONE(LCDC_HandleTypeDef *lcdc)
 
 static void SPI_AUX_HW_FSM_STOP(LCDC_HandleTypeDef *lcdc)
 {
-//TODO:
 #ifdef hwp_ptc1
 
     PTC_PHASE_INIT();
@@ -3945,6 +4055,10 @@ static void SPI_AUX_HW_FSM_STOP(LCDC_HandleTypeDef *lcdc)
     *p_uint32_t = (uint32_t) PTC_PHASE_ADDR(9);//Start it!
 
     HAL_LCDC_ASSERT(HAL_OK == WAIT_EXECUTE_CODE_DONE(lcdc));
+#ifdef hwp_busmon1
+    hwp_busmon1->CER &= ~LCDC_BUSMON_EN;
+#endif /* hwp_busmon1 */
+    NVIC_DisableIRQ(PTC_IRQ_NUM);
 #endif /* hwp_ptc1 */
 }
 
@@ -4052,14 +4166,29 @@ static HAL_StatusTypeDef RAMLESS_HW_FSM_READ_DATAS_START(LCDC_HandleTypeDef *lcd
     PTC_CODE_SET_SPI_CLK_DIV(prev_clk_div);
     PTC_CODE_DUMMY(); //Dummy code
     PTC_CODE_DUMMY(); //Dummy code
+#ifdef hwp_busmon1
+    PTC_CODE_DUMMY();
+    PTC_CODE_DUMMY();
+#else
     PTC_CODE(PTC_DMACH0_TC,  &(hwp_ptc1->MEM3),    PTC_OP_WRITE, RAMLESS_RD_READY_MAGIC_FLAG); //Read ready
     PTC_CODE(PTC_DMACH0_TC,  &(hwp_ptc1->IER),               PTC_OP_OR, PTC_IER_TCIE4);    //Trigger PTC interrupt
+#endif /* hwp_busmon1 */
     PTC_CODE_SET_NEXT_PHASE(PTC_DMACH0_TC);
     PTC_CODE_JUMP_PHASE(PTC_DMACH0_TC);
     PTC_PHASE_ENDS(12);
 
 
     PTC_PHASE_START(13);
+#ifdef hwp_busmon1
+    PTC_CODE(PTC_DMACH0_TC, &(hwp_lcdc1->SPI_IF_CONF), PTC_OP_AND, ~LCD_IF_SPI_IF_CONF_WR_LEN_Msk);
+    PTC_CODE(PTC_HCPU_PTC1_DONE1, &(hwp_lcdc1->SPI_IF_CONF), PTC_OP_OR, 3 << LCD_IF_SPI_IF_CONF_WR_LEN_Pos);
+    PTC_CODE(PTC_HCPU_PTC1_DONE2, &(hwp_ptc1->MEM3), PTC_OP_WRITE, RAMLESS_RD_READY_MAGIC_FLAG);
+    PTC_CODE(PTC_HCPU_PTC1_DONE7, &(hwp_ptc1->MEM1), PTC_OP_WRITE, 0); //Interrupt on channel 4.
+    PTC_CODE(PTC_HCPU_PTC1_DONE3, &(hwp_ptc1->ICR), PTC_OP_WRITE, PTC_ICR_CTCIF4);
+    PTC_CODE_SET_PHASE(PTC_HCPU_PTC1_DONE5, 14);
+    PTC_CODE(PTC_HCPU_PTC1_DONE6, &(hwp_ptc1->IER), PTC_OP_WRITE, PTC_IER_TCIE4);
+    PTC_CODE_JUMP_PHASE(0); //Resume after the CPU restores phase 8 in SRAM.
+#else
     PTC_CODE_DUMMY(); //Dummy code
     PTC_CODE_DUMMY(); //Dummy code
     PTC_CODE_DUMMY(); //Dummy code
@@ -4068,6 +4197,7 @@ static HAL_StatusTypeDef RAMLESS_HW_FSM_READ_DATAS_START(LCDC_HandleTypeDef *lcd
     PTC_CODE_DUMMY(); //Dummy code
     PTC_CODE_SET_PHASE(PTC_DMACH0_TC, 14);
     PTC_CODE_JUMP_PHASE(PTC_DMACH0_TC);
+#endif /* hwp_busmon1 */
     PTC_PHASE_ENDS(13);
 
     hwp_ptc1->MEM3 = RAMLESS_RD_START_MAGIC_FLAG;
@@ -4155,6 +4285,16 @@ static HAL_StatusTypeDef RAMLESS_HW_FSM_WRITE_DATAS_START(LCDC_HandleTypeDef *lc
 
 
     PTC_PHASE_START(13);
+#ifdef hwp_busmon1
+    PTC_CODE(PTC_DMACH0_TC, &(hwp_lcdc1->SPI_IF_CONF), PTC_OP_AND, ~LCD_IF_SPI_IF_CONF_WR_LEN_Msk);
+    PTC_CODE(PTC_HCPU_PTC1_DONE1, &(hwp_lcdc1->SPI_IF_CONF), PTC_OP_OR, 3 << LCD_IF_SPI_IF_CONF_WR_LEN_Pos);
+    PTC_CODE(PTC_HCPU_PTC1_DONE2, &(hwp_ptc1->MEM3), PTC_OP_WRITE, RAMLESS_WR_READY_MAGIC_FLAG);
+    PTC_CODE(PTC_HCPU_PTC1_DONE7, &(hwp_ptc1->MEM1), PTC_OP_WRITE, 0); //Interrupt on channel 4.
+    PTC_CODE(PTC_HCPU_PTC1_DONE3, &(hwp_ptc1->ICR), PTC_OP_WRITE, PTC_ICR_CTCIF4);
+    PTC_CODE_SET_PHASE(PTC_HCPU_PTC1_DONE5, 14);
+    PTC_CODE(PTC_HCPU_PTC1_DONE6, &(hwp_ptc1->IER), PTC_OP_WRITE, PTC_IER_TCIE4);
+    PTC_CODE_JUMP_PHASE(0); //Resume after the CPU restores phase 8 in SRAM.
+#else
     PTC_CODE(PTC_DMACH0_TC,        &(hwp_lcdc1->SPI_IF_CONF),     PTC_OP_AND, ~LCD_IF_SPI_IF_CONF_WR_LEN_Msk);
     PTC_CODE(PTC_DMACH0_TC,        &(hwp_lcdc1->SPI_IF_CONF),     PTC_OP_OR, 3 << LCD_IF_SPI_IF_CONF_WR_LEN_Pos);
     PTC_CODE_DUMMY(); //Dummy code
@@ -4163,6 +4303,7 @@ static HAL_StatusTypeDef RAMLESS_HW_FSM_WRITE_DATAS_START(LCDC_HandleTypeDef *lc
     PTC_CODE(PTC_DMACH0_TC,   PTC_CH_DATA_CODE_ADDR(8, 7),  PTC_OP_WRITE, PTC_PHASE_ADDR(14));//Restore
     PTC_CODE_SET_PHASE(PTC_DMACH0_TC, 14);
     PTC_CODE_JUMP_PHASE(PTC_DMACH0_TC);
+#endif /* hwp_busmon1 */
     PTC_PHASE_ENDS(13);
 
 
@@ -4406,12 +4547,12 @@ static void DPI_HW_FSM_START(LCDC_HandleTypeDef *lcdc)
 #ifdef hwp_busmon1
     HAL_RCC_EnableModule(RCC_MOD_BUSMON1);
 
-    uint32_t busmon_cr_cfg = ((repeat_count - 1) << BUSMON_CR7_CMP_Pos) | BUSMON_CR7_CMPEN | BUSMON_CR7_AUTOCLR | (0x1 << BUSMON_CR7_OP_Pos) | 6; //select apb write
+    uint32_t busmon_cr_cfg = ((repeat_count - 1) << BUSMON_CR1_CMP_Pos) | BUSMON_CR1_CMPEN | BUSMON_CR1_AUTOCLR | (BUSMON_OPFLAG_WRITE << BUSMON_CR1_OP_Pos) | LCDC_BUSMON_SEL;
 
-    hwp_busmon1->MIN7 = (uint32_t) & (hwp_ptc1->MEM4);
-    hwp_busmon1->MAX7 = (uint32_t) & (hwp_ptc1->MEM4) + 4;
-    hwp_busmon1->CCR |= BUSMON_CCR_CLR7;
-    hwp_busmon1->CER |= BUSMON_CER_EN7; //enable channel 7
+    LCDC_BUSMON_MIN = (uint32_t) & (hwp_ptc1->MEM4);
+    LCDC_BUSMON_MAX = (uint32_t) & (hwp_ptc1->MEM4) + 4;
+    hwp_busmon1->CCR |= LCDC_BUSMON_CLR;
+    hwp_busmon1->CER |= LCDC_BUSMON_EN;
 #endif
 
 
@@ -4475,8 +4616,8 @@ static void DPI_HW_FSM_START(LCDC_HandleTypeDef *lcdc)
     PTC_CODE(PTC_DMACH0_TC,  &(lcdc->Instance->DPI_IF_CONF3),  PTC_OP_WRITE, vah_conf3);
     PTC_CODE(PTC_DMACH0_TC,  &(lcdc->Instance->DPI_IF_CONF1),  PTC_OP_WRITE, vsh0_hsw_cfg1); //Disable vsync
 #ifdef hwp_busmon1
-    PTC_CODE(PTC_DMACH0_TC,  &(hwp_busmon1->CCR),       PTC_OP_WRITE, BUSMON_CCR_CLR7);    //clear busmon
-    PTC_CODE(PTC_DMACH0_TC,  &(hwp_busmon1->CR7),       PTC_OP_WRITE, busmon_cr_cfg);
+    PTC_CODE(PTC_DMACH0_TC,  &(hwp_busmon1->CCR),       PTC_OP_WRITE, LCDC_BUSMON_CLR);    //clear busmon
+    PTC_CODE(PTC_DMACH0_TC,  &(LCDC_BUSMON_CR),       PTC_OP_WRITE, busmon_cr_cfg);
 #else
     PTC_CODE_DUMMY();
     PTC_CODE(PTC_DMACH0_TC,   PTC_CH_REPEAT_CODE_ADDR(5, 5),      PTC_OP_WRITE, repeat_count - 1);
@@ -4513,8 +4654,8 @@ static void DPI_HW_FSM_START(LCDC_HandleTypeDef *lcdc)
 #ifdef hwp_busmon1
     PTC_PHASE_START(5);
     PTC_CODE_SET_PHASE(PTC_DMACH0_TC, 3);//1 set default phase
-    PTC_CODE_SET_PHASE(PTC_HCPU_BUSMON1_OF7, 6); //3.if condition is true, goto phase 6
-    PTC_CODE_EXT(PTC_HCPU_PTC1_DONE8, 10, 0,  &(hwp_busmon1->MAX7), PTC_OP_ADD, 0); //4.Wait 10 cycles for bus monitor, adding 'MAX7' can be replaced by any other operation.
+    PTC_CODE_SET_PHASE(LCDC_BUSMON_TRIGGER, 6); //3.if condition is true, goto phase 6
+    PTC_CODE_EXT(PTC_HCPU_PTC1_DONE8, 10, 0,  &(LCDC_BUSMON_MAX), PTC_OP_ADD, 0); //4.Wait 10 cycles for bus monitor.
     PTC_CODE_JUMP_PHASE(PTC_HCPU_PTC1_DONE3);
     PTC_CODE_DUMMY();
     PTC_CODE_DUMMY();
@@ -4582,7 +4723,7 @@ static void DPI_HW_FSM_START(LCDC_HandleTypeDef *lcdc)
     //////////////////////
     PTC_PHASE_START(9);
 #ifdef hwp_busmon1
-    PTC_CODE(PTC_DMACH0_TC,     &(hwp_busmon1->CER),              PTC_OP_WRITE, 0); //Disable channel 7
+    PTC_CODE(PTC_DMACH0_TC,     &(hwp_busmon1->CER),              PTC_OP_AND, ~LCDC_BUSMON_EN); //Disable the LCDC bus monitor channel
 #else
     PTC_CODE_DUMMY();
 #endif
@@ -4617,31 +4758,9 @@ static void DPI_HW_FSM_STOP(LCDC_HandleTypeDef *lcdc)
     NVIC_DisableIRQ(PTC_IRQ_NUM);
 #endif /* hwp_ptc1 */
 
-
-#ifdef SF32LB58X
-
-#else
 #ifdef DMA_SUPPORT_DYN_CHANNEL_ALLOC
-    memset(&lcdc->hdma_handle, 0, sizeof(lcdc->hdma_handle));
-
-    /* Clear the DMAC configuration channel*/
-    if (p_DMACH0)
-    {
-
-
-        lcdc->hdma_handle.Instance = p_DMACH0;
-        HAL_DMA_DeInit(&lcdc->hdma_handle);
-        if (HAL_DMA_FreeChannel(&lcdc->hdma_handle) != HAL_OK)
-        {
-            HAL_LCDC_ASSERT(0); //DMA channel free failed
-        }
-
-        p_DMACH0 = NULL;
-        PTC_DMACH0_TC = 0xFF;
-    }
-#endif /*DMA_SUPPORT_DYN_CHANNEL_ALLOC*/
-
-#endif /* SF32LB58X */
+    DMA_channel_deinit(lcdc);
+#endif /* DMA_SUPPORT_DYN_CHANNEL_ALLOC */
 }
 
 static void DPI_HW_FSM_UPDATE_LAYER_DATA(LCDC_HandleTypeDef *lcdc)
@@ -5561,6 +5680,9 @@ static void RAMLESS_FSM_STOP(LCDC_HandleTypeDef *lcdc)
     {
         SPI_AUX_HW_FSM_STOP(lcdc);
         SPI_AUX_RST_HW_FSM();
+#if defined(DMA_SUPPORT_DYN_CHANNEL_ALLOC) && !defined(SF32LB55X) && !defined(SF32LB57X)
+        DMA_channel_deinit(lcdc);
+#endif
     }
 #ifdef LCDC_SUPPORT_DPI
     else if (HAL_LCDC_IS_DPI_IF(lcdc->Init.lcd_itf))
@@ -5609,6 +5731,19 @@ static void SPI_AUX_FSM_IRQHandler(LCDC_HandleTypeDef *lcdc)
     half_valid_line_num = (lcdc->roi.y1 - lcdc->roi.y0 + 1) / 2;
 
 #ifdef RAMLESS_RD_READY_MAGIC_FLAG
+#if defined(hwp_busmon1) && !defined(SF32LB55X)
+    uint32_t reg_status = hwp_ptc1->MEM3;
+    if ((RAMLESS_RD_READY_MAGIC_FLAG == reg_status) || (RAMLESS_WR_READY_MAGIC_FLAG == reg_status))
+    {
+        if (RAMLESS_RD_READY_MAGIC_FLAG == reg_status)
+            hwp_ptc1->MEM2 = lcdc->Instance->LCD_RD;
+
+        *PTC_CH_DATA_CODE_ADDR(8, 7) = (uint32_t) PTC_PHASE_ADDR(14);
+        __DMB();
+        hwp_ptc1->TCR8 |= PTC_TCR1_SWTRIG;
+        return;
+    }
+#else
     if (RAMLESS_RD_READY_MAGIC_FLAG == hwp_ptc1->MEM3)
     {
         uint32_t mask = HAL_DisableInterrupt();
@@ -5626,6 +5761,7 @@ static void SPI_AUX_FSM_IRQHandler(LCDC_HandleTypeDef *lcdc)
 
         LCDC_LOG("lcdc->Instance->LCD_RD = %x", hwp_ptc1->MEM2);
     }
+#endif /* hwp_busmon1 && !SF32LB55X */
 #endif /* RAMLESS_RD_READY_MAGIC_FLAG */
 
     if (cur_line >= lcdc->Init.cfg.spi.front_porch + half_valid_line_num - 1)   //half frame interrupt
