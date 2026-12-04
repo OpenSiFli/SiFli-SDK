@@ -79,6 +79,7 @@ ENV_CASE_ID = "SIFLI_TEST_CASE_ID"
 #: This instance's evidence directory for this run; a suite that writes files of
 #: its own puts them here, beside the device log.
 ENV_OUT_DIR = "SIFLI_TEST_OUT_DIR"
+ENV_IMAGE_CHECK = "SIFLI_TEST_IMAGE_CHECK"
 #: Path of the runner-written JSON holding this instance's params and fixture
 #: options. The name is defined in :mod:`sdk_test.params` -- next to the code
 #: that writes the file and the code that reads it -- and imported above so this
@@ -103,6 +104,7 @@ COORDINATE_VARS = (
     ENV_CASE_ID,
     ENV_OUT_DIR,
     ENV_DATA_FILE,
+    ENV_IMAGE_CHECK,
 )
 
 #: Extra wall-clock margin granted to the pytest subprocess over the harness
@@ -166,6 +168,8 @@ def plugin_env(
         env[ENV_DATA_FILE] = context.data_file
     if context.out_dir:
         env[ENV_OUT_DIR] = context.out_dir
+    if instance.image_check:
+        env[ENV_IMAGE_CHECK] = json.dumps(instance.image_check)
     return env
 
 

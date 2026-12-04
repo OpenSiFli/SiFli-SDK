@@ -298,6 +298,8 @@ class TestInstance:
     @property
     def multi_dut(self) -> bool:
         return bool(self.duts)
+    #: Optional host-side image-content validation configuration.
+    image_check: Optional[Dict[str, Any]] = None
 
     def allows_platform(self, platform: str) -> bool:
         """Platform gating: explicit allow/exclude lists win over everything."""

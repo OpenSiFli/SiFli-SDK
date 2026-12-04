@@ -1,5 +1,25 @@
 # SDK 自动化测试框架 — 实现进度与上手
 
+## 摄像头参考图比对
+
+pytest 脚本在写入采集文件前调用 `prepare_image_check(output_paths, reference_images=None)` 检查路径冲突。显式传入的参考图优先，相对路径从当前工作目录解析。省略时使用以下可选 YAML 声明。两处都未指定时返回 `None`，只执行采集断言。保存帧后，将返回的参考图列表传给 `run_image_check`。
+
+在 `testcase.yaml` 中列出一张或多张正常参考图。相对路径从当前 `testcase.yaml` 所在的例程目录解析，也支持绝对路径。
+
+```yaml
+image_check:
+  reference_images:
+    - "imgcheck/imgcheck.jpg"
+```
+
+参考图应来自相同机位、场景和分辨率。更新默认 lock 后执行 `install.ps1 update --profile default`（Linux/macOS 用 `./install.sh update`）刷新 SDK Python 环境，确认该环境可以导入 Pillow、camera-health 和 vision-anomaly，再运行 `camera_framework.capture` 或 `bt656_driver.capture`。
+
+camera-health 使用列表首图检查采集帧。`ok=false` 时结果为 FAIL 并结束检测。`ok=true`（包括警告）时，vision-anomaly 以 sensitivity 3.0 检查采集帧。只指定一张参考图时，用这张图重复六次拟合；指定多张时，按原列表顺序拟合，保留重复条目。检出异常为 FAIL，两级均通过为 PASS。输入缺失、解码失败和检测器异常为 ERROR。采集目录的 `image_check.json` 保存实际参考图顺序、配置条目数（reference_count）、交给第二级的条目数（fit_input_count）、已运行阶段的完整诊断、检测器版本、耗时和最终判定。
+
+检测器返回空结果或结果格式不符时，返回 `ERROR`，并记录出错的检测阶段和字段。创建报告目录或写入报告失败时，调用方会收到 `ERROR`，其中 `report_write_error` 包含报告路径和写入异常。已有的输入或检测错误会一并保留。
+
+`bt656_driver.capture` 和 `camera_framework.capture` 共用 `tests/drivers/camera/bt656/imgcheck/` 中的参考图。该目录缺失或为空时，检测结果为 `SKIP`，原因写入 `image_check.json`（`reason` 字段），两者继续采集、校验并保存原始帧和 PNG。目录已有内容但缺少配置的参考图时，检测会报告输入错误。
+
 这是 `SDK自动化测试.docx` 那套自动化测试框架的 SDK 侧实现。
 
 **设计文档（先读这个）**：[`DESIGN.md`](DESIGN.md)

@@ -160,7 +160,19 @@
           "uniqueItems": true,
           "items": { "type": "string", "minLength": 1 }
         },
-        "params": { "$ref": "#/$defs/paramsDeclaration" }
+        "params": { "$ref": "#/$defs/paramsDeclaration" },
+        "image_check": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["reference_images"],
+          "properties": {
+            "reference_images": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "type": "string", "minLength": 1, "pattern": "\\S" }
+            }
+          }
+        }
       }
     },
     "multiDutEntry": {
@@ -207,6 +219,18 @@
             "type": "object",
             "minProperties": 1,
             "additionalProperties": { "type": "string", "minLength": 1 }
+          }
+        },
+        "image_check": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["reference_images"],
+          "properties": {
+            "reference_images": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "type": "string", "minLength": 1, "pattern": "\\S" }
+            }
           }
         }
       }

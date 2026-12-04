@@ -528,6 +528,23 @@ def _build_instance(
             f'(this test uses "{harness}")'
         )
 
+    image_check = entry.get("image_check")
+    if image_check is not None:
+        if not isinstance(image_check, dict) or set(image_check) != {"reference_images"}:
+            raise DiscoveryError(f'"{test_id}": image_check requires reference_images')
+        if harness != "pytest":
+            raise DiscoveryError(f'"{test_id}": image_check requires the pytest harness')
+        references = image_check["reference_images"]
+        if not isinstance(references, list) or not references or not all(
+            isinstance(path, str) and path.strip() for path in references
+        ):
+            raise DiscoveryError(f'"{test_id}": reference_images needs at least one image path')
+        image_check = {"reference_images": [
+            os.path.abspath(
+                path if os.path.isabs(path) else os.path.join(testcase_dir, path)
+            ) for path in references
+        ]}
+
     instance = TestInstance(
         id=test_id,
         testsuite_root=testsuite_root,
@@ -555,6 +572,7 @@ def _build_instance(
         duts=duts,
         start_order=start_order,
         platform_sets=platform_sets,
+        image_check=image_check,
     )
     return instance
 
