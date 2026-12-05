@@ -238,6 +238,7 @@ uint8_t battery_calculator_get_percent(battery_calculator_t *calculator, uint32_
 
     /* Get the charging status */
     status = battery_get_charging_status();
+    int8_t prev_status = calculator->last_status;
     LOG_D("Current status: %s", (status == BATTERY_CHARGER_STATUS_CHARGING) ? "Charging" : "Discharging");
 
     /* Primary filter: state-based filtering */
@@ -265,7 +266,7 @@ uint8_t battery_calculator_get_percent(battery_calculator_t *calculator, uint32_
     if (calculator->last_percent != 0)
     {
         int percent_diff = abs((int)percent - (int)calculator->last_percent);
-        bool status_changed = (calculator->last_status != (int8_t)status && calculator->last_status != -1);
+        bool status_changed = (prev_status != (int8_t)status && prev_status != -1);
 
         /* Handle status change */
         if (status_changed)
