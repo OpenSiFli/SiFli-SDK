@@ -5,6 +5,7 @@
  */
 
 #include "drv_aes.h"
+#include <rthw.h>
 
 #ifdef HAL_AES_MODULE_ENABLED
 enum
@@ -15,11 +16,18 @@ enum
 };
 
 static pAESCallback done_cb = NULL;
+static struct rt_semaphore aes_sema_obj;
 static rt_sem_t aes_sema = NULL;
 static volatile uint8_t aes_api_mode = 0;
 
+static int AES_Init(void);
+
 static void Lock(void)
 {
+    if (aes_sema == NULL)
+    {
+        AES_Init();
+    }
     RT_ASSERT(aes_sema != NULL);
 
 #ifdef RT_USING_PM
@@ -28,7 +36,7 @@ static void Lock(void)
 #endif  /* RT_USING_PM */
 
     rt_err_t err;
-    err = rt_sem_take(aes_sema, rt_tick_from_millisecond(1000));
+    err = rt_sem_take(aes_sema, rt_tick_from_millisecond(5000));
     RT_ASSERT(RT_EOK == err);
 }
 
@@ -47,6 +55,22 @@ static void Unlock(void)
 
 }
 
+void drv_aes_lock(void)
+{
+    rt_base_t level;
+
+    Lock();
+    level = rt_hw_interrupt_disable();
+    aes_api_mode = POLLING_MODE;
+    NVIC_DisableIRQ(AES_IRQn);
+    rt_hw_interrupt_enable(level);
+}
+
+void drv_aes_unlock(void)
+{
+    Unlock();
+}
+
 void AES_IRQHandler(void)
 {
     /* enter interrupt */
@@ -61,7 +85,7 @@ void AES_IRQHandler(void)
         HAL_AES_IRQHandler();
         HAL_HASH_IRQHandler();
     }
-    if (0 == aes_sema->value)
+    if ((POLLING_MODE != aes_api_mode) && (aes_sema != NULL) && (0 == aes_sema->value))
     {
         /* not locked before as HAL API is used directly */
         Unlock();
@@ -74,9 +98,16 @@ void AES_IRQHandler(void)
 static rt_err_t aes_start(uint8_t api, uint8_t enc, AES_KeyTypeDef *cfg, AES_IOTypeDef *data, pAESCallback cb)
 {
     HAL_StatusTypeDef res;
+    rt_base_t level;
 
     Lock();
+    level = rt_hw_interrupt_disable();
     aes_api_mode = api;
+    if (POLLING_MODE == api)
+    {
+        NVIC_DisableIRQ(AES_IRQn);
+    }
+    rt_hw_interrupt_enable(level);
     if (IRQ_COPY_MODE == api)
         res = HAL_AES_init_ns(cfg->key, cfg->key_size, cfg->iv, cfg->mode);    // Key and IV must be 4 bytes aligned.
     else
@@ -145,11 +176,14 @@ rt_err_t drv_aes_copy_async(AES_IOTypeDef *data, pAESCallback cb)
 
 static int AES_Init(void)
 {
-    if (!aes_sema)
+    rt_enter_critical();
+    if (aes_sema == NULL)
     {
-        aes_sema = rt_sem_create("aes_drv", 1, 0);
-        RT_ASSERT(aes_sema != NULL);
+        rt_err_t err = rt_sem_init(&aes_sema_obj, "aes_drv", 1, RT_IPC_FLAG_FIFO);
+        RT_ASSERT(err == RT_EOK);
+        aes_sema = &aes_sema_obj;
     }
+    rt_exit_critical();
     return 0;
 }
 
