@@ -758,6 +758,14 @@ typedef void (*EPIC_CpltCallback)(EPIC_HandleTypeDef *epic);
  */
 HAL_StatusTypeDef HAL_EPIC_Init(EPIC_HandleTypeDef *epic);
 
+#ifdef EPIC_SUPPORT_L8
+/**
+ * @brief  Return read-only 256-entry linear grayscale ARGB8888 CLUT
+ *         (entry i = 0xFF000000 | (i<<16) | (i<<8) | i).
+ */
+const uint8_t *HAL_EPIC_GetLinearGrayCLUT(void);
+#endif /* EPIC_SUPPORT_L8 */
+
 /**
  * @brief  Init an epic blend struct to default vaules
  *
