@@ -65,34 +65,31 @@ static bool img_cf_can_overwrite_dst(lv_color_format_t cf);
 
 void lv_draw_epic_layer(lv_draw_task_t *draw_task, const lv_draw_image_dsc_t *draw_dsc, const lv_area_t *coords)
 {
-    if (draw_dsc->blend_mode != LV_BLEND_MODE_NORMAL)
+    lv_layer_t *layer_to_draw = (draw_dsc != NULL) ? (lv_layer_t *)draw_dsc->src : NULL;
+
+    if ((layer_to_draw == NULL) || (layer_to_draw->draw_buf == NULL))
     {
-        LV_LOG_WARN("EPIC: Skip layer draw in render-list mode for non-normal blend mode %d", draw_dsc->blend_mode);
         return;
     }
 
-    lv_layer_t *layer_to_draw = (lv_layer_t *)draw_dsc->src;
-
-    if (layer_to_draw->draw_buf == NULL)
+    if (draw_dsc->blend_mode != LV_BLEND_MODE_NORMAL)
     {
+        LV_LOG_WARN("EPIC: Skip layer draw in render-list mode for non-normal blend mode %d", draw_dsc->blend_mode);
+        lv_draw_epic_retire_sub_layer(layer_to_draw);
+        return;
+    }
+
+    lv_draw_buf_t *retained_draw_buf = layer_to_draw->draw_buf;
+    if (!lv_draw_epic_retain_sub_layer(layer_to_draw))
+    {
+        LV_LOG_ERROR("EPIC: Failed to retain layer draw buffer before recording layer draw");
+        lv_draw_epic_retire_sub_layer(layer_to_draw);
         return;
     }
 
     lv_draw_image_dsc_t new_draw_dsc = *draw_dsc;
-    lv_draw_buf_t *retained_draw_buf = layer_to_draw->draw_buf;
-    new_draw_dsc.src = layer_to_draw->draw_buf;
+    new_draw_dsc.src = retained_draw_buf;
     lv_draw_epic_img(draw_task, &new_draw_dsc, coords);
-    if (retained_draw_buf && layer_to_draw->draw_buf == retained_draw_buf)
-    {
-        if (lv_draw_epic_retain_layer_draw_buf(retained_draw_buf))
-        {
-            layer_to_draw->draw_buf = NULL;
-        }
-        else
-        {
-            LV_LOG_ERROR("EPIC: Failed to retain layer draw buffer before LVGL cleanup");
-        }
-    }
 #if LV_USE_LAYER_DEBUG || LV_USE_PARALLEL_DRAW_DEBUG
     lv_area_t area_rot;
     lv_area_copy(&area_rot, coords);
