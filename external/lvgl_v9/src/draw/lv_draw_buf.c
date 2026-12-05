@@ -558,8 +558,10 @@ static void * buf_malloc(size_t size_bytes, lv_color_format_t color_format)
 {
     LV_UNUSED(color_format);
 
-    /*Allocate larger memory to be sure it can be aligned as needed*/
-    size_bytes += LV_DRAW_BUF_ALIGN - 1;
+    /*Allocate larger memory to be sure both start and end can be aligned as needed*/
+#if LV_DRAW_BUF_ALIGN > 1
+    size_bytes = LV_ROUND_UP(size_bytes, LV_DRAW_BUF_ALIGN) + LV_DRAW_BUF_ALIGN - 1;
+#endif
     return lv_malloc(size_bytes);
 }
 

@@ -14,6 +14,15 @@
 #include "lv_conf_kconfig_remap_v9.h"
 #include "lv_conf_kconfig_remap_v8.h"
 
+#if defined(LVGL_V9) && defined(PSRAM_CACHE_WB)
+    /* Cortex-M33 D-Cache lines are 32 bytes. Align LVGL draw buffers so DMA/EPIC
+     * destination invalidation cannot share a cache line with adjacent heap data. */
+    #if !defined(LV_DRAW_BUF_ALIGN) || (LV_DRAW_BUF_ALIGN < 32)
+        #undef LV_DRAW_BUF_ALIGN
+        #define LV_DRAW_BUF_ALIGN 32
+    #endif
+#endif
+
 #if 1//def __RTTHREAD__
 
     #define LV_RTTHREAD_INCLUDE <rtthread.h>
@@ -65,7 +74,16 @@
             #define FB_ALIGNED_HOR_RES  LV_HOR_RES_MAX
         #endif  /* 16 ==LV_COLOR_DEPTH */
     #else
-        #define FB_ALIGN_BYTE       (1)
+        #if defined(LVGL_V9) && defined(PSRAM_CACHE_WB)
+            #if defined(LV_DRAW_BUF_ALIGN) && (LV_DRAW_BUF_ALIGN > 32) && \
+                ((LV_DRAW_BUF_ALIGN & (LV_DRAW_BUF_ALIGN - 1)) == 0)
+                #define FB_ALIGN_BYTE   LV_DRAW_BUF_ALIGN
+            #else
+                #define FB_ALIGN_BYTE   32
+            #endif
+        #else
+            #define FB_ALIGN_BYTE       (1)
+        #endif
         #define FB_ALIGNED_HOR_RES  (LV_HOR_RES_MAX)
     #endif /* LV_FRAME_BUF_ALIGNED_FOR_VGLITE */
 
@@ -142,7 +160,7 @@
     */
     #if (16 == LV_COLOR_DEPTH)
         #define EPIC_YUV420_DITHER_LEVEL_DEFAULT  EPIC_DITHER_LEVEL_MIDDLE
-    #elif (24 == LV_COLOR_DEPTH)
+    #elif (8 == LV_COLOR_DEPTH) || (24 == LV_COLOR_DEPTH) || (32 == LV_COLOR_DEPTH)
         #define EPIC_YUV420_DITHER_LEVEL_DEFAULT  EPIC_DITHER_LEVEL_DISABLE
     #endif /* LV_COLOR_DEPTH */
     /*=======================
@@ -178,7 +196,14 @@
         #define LV_BIG_ENDIAN_SYSTEM 0
     #endif
 
-    #define LV_ATTRIBUTE_MEM_ALIGN ALIGN(4)
+    #if defined(LVGL_V9) && defined(LV_DRAW_BUF_ALIGN) && (LV_DRAW_BUF_ALIGN > 4) && \
+        ((LV_DRAW_BUF_ALIGN & (LV_DRAW_BUF_ALIGN - 1)) == 0)
+        #define LV_ATTRIBUTE_MEM_ALIGN ALIGN(LV_DRAW_BUF_ALIGN)
+    #elif defined(LVGL_V9) && defined(PSRAM_CACHE_WB)
+        #define LV_ATTRIBUTE_MEM_ALIGN ALIGN(32)
+    #else
+        #define LV_ATTRIBUTE_MEM_ALIGN ALIGN(4)
+    #endif
 
     /*==================
     * EXAMPLES

@@ -46,6 +46,9 @@ static float fps;
 static void * app_tiny_ttf_draw_buf_malloc(size_t size, lv_color_format_t color_format)
 {
     LV_UNUSED(color_format);
+#if LV_DRAW_BUF_ALIGN > 1
+    size = LV_ROUND_UP(size, LV_DRAW_BUF_ALIGN) + LV_DRAW_BUF_ALIGN - 1;
+#endif
     return app_tiny_ttf_mem_alloc(size);
 }
 
