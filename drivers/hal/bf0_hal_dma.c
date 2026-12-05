@@ -1458,6 +1458,11 @@ __HAL_ROM_USED HAL_StatusTypeDef HAL_DMA_PollForTransfer(DMA_HandleTypeDef *hdma
         {
             if (((HAL_GetTick() - tickstart) > Timeout) || (Timeout == 0U))
             {
+                /* Stop the channel and clear pending flags before releasing it
+                 * back to the pool so it cannot keep running after timeout. */
+                __HAL_DMA_DISABLE(hdma);
+                hdma->DmaBaseAddress->IFCR = (DMA_ISR_GIF1 << (hdma->ChannelIndex & 0x1cU));
+
                 /* Update error code */
                 hdma->ErrorCode = HAL_DMA_ERROR_TIMEOUT;
 
