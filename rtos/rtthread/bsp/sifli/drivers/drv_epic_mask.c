@@ -11,6 +11,9 @@
 
 #ifdef BSP_USING_EPIC
 #include "string.h"
+#if defined(DRV_EPIC_ALLOC_USE_ANIM_HEAP)
+    #include "app_mem.h"
+#endif
 
 
 /*********************
@@ -179,6 +182,11 @@ void drv_epic_mask_free_param(void *p)
     mutex_unlock(&circle_cache_mutex);
 }
 
+static inline bool is_cached_circle_entry(const drv_epic_mask_radius_circle_dsc_t *c)
+{
+    return (c >= &_circle_cache[0]) && (c < &_circle_cache[DRAW_CIRCLE_CACHE_SIZE]);
+}
+
 void drv_epic_mask_cleanup(void)
 {
     uint8_t i;
@@ -186,7 +194,7 @@ void drv_epic_mask_cleanup(void)
     {
         if (_circle_cache[i].buf)
         {
-            mem_free(_circle_cache[i].buf);
+            rt_free(_circle_cache[i].buf);
         }
         memzero(&(_circle_cache[i]), sizeof(_circle_cache[i]));
     }
@@ -1261,10 +1269,19 @@ static void circ_calc_aa4(drv_epic_mask_radius_circle_dsc_t *c, int32_t radius)
     if (radius == 0) return;
     c->radius = radius;
 
-    /*Allocate buffers*/
-    if (c->buf) mem_free(c->buf);
+    /*Allocate buffers: keep resident cache slots on rt_malloc so temporary
+     * animation heaps can still be detached cleanly when idle.*/
+    if (c->buf)
+    {
+        if (is_cached_circle_entry(c))
+            rt_free(c->buf);
+        else
+            mem_free(c->buf);
+    }
 
-    c->buf = mem_alloc(radius * 6 + 6);  /*Use uint16_t for opa_start_on_y and x_start_on_y*/
+    c->buf = is_cached_circle_entry(c)
+             ? rt_malloc(radius * 6 + 6)
+             : mem_alloc(radius * 6 + 6);  /*Use uint16_t for opa_start_on_y and x_start_on_y*/
     ASSERT_MALLOC(c->buf);
     c->cir_opa = c->buf;
     c->opa_start_on_y = (uint16_t *)(c->buf + 2 * radius + 2);
@@ -1460,6 +1477,22 @@ inline static void area_copy(drv_epic_mask_area_t *dest, const drv_epic_mask_are
     dest->y2 = src->y2;
 }
 
+#if defined(DRV_EPIC_ALLOC_USE_ANIM_HEAP)
+static inline void *mem_alloc(size_t size)
+{
+    return app_anim_alloc(size);
+}
+
+static void *mem_alloc_zeroed(size_t size)
+{
+    return app_anim_calloc(1, size);
+}
+
+static void mem_free(void *data)
+{
+    app_anim_free(data);
+}
+#else
 static inline void *mem_alloc(size_t size)
 {
     void *alloc = rt_malloc(size);
@@ -1478,6 +1511,7 @@ static void mem_free(void *data)
 {
     rt_free(data);
 }
+#endif
 
 static inline void memzero(void *dst, size_t len)
 {

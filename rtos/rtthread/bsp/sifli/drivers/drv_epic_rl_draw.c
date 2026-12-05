@@ -20,6 +20,20 @@
     EPIC_DrvTypeDef *gp_drv_epic = NULL;
 #endif
 
+static inline void normalize_dst_as_bg(EPIC_LayerConfigTypeDef *bg, const EPIC_LayerConfigTypeDef *src_dst)
+{
+    *bg = *src_dst;
+#ifdef EPIC_SUPPORT_GREYSCALE
+    if (EPIC_OUTPUT_GRAY8 == bg->color_mode)
+    {
+        bg->color_mode = EPIC_INPUT_L8;
+        bg->lookup_table = (uint8_t *)HAL_EPIC_GetLinearGrayCLUT();
+        bg->lookup_table_size = EPIC_MAX_LOOKUP_TABLE_CNT;
+        bg->alpha = EPIC_LAYER_OPAQUE;
+    }
+#endif /* EPIC_SUPPORT_GREYSCALE */
+}
+
 static void inline _to_mask_area_type(drv_epic_mask_area_t *dst, const EPIC_AreaTypeDef *src)
 {
     dst->x1 = src->x0;
@@ -297,7 +311,7 @@ static void draw_rect(EPIC_LayerConfigTypeDef *dst, EPIC_LayerConfigTypeDef *p_m
             }
 
 
-            memcpy(&input_layers[0], dst, sizeof(EPIC_LayerConfigTypeDef));
+            normalize_dst_as_bg(&input_layers[0], dst);
             ret =  Call_Hal_Api(HAL_API_BLEND_EX, input_layers, (void *)((uint32_t)3), &output_layer);
         }
 #ifndef SF32LB55X
@@ -319,7 +333,7 @@ static void draw_rect(EPIC_LayerConfigTypeDef *dst, EPIC_LayerConfigTypeDef *p_m
                 input_layers[1].color_en = true;
             }
 
-            memcpy(&input_layers[0], dst, sizeof(EPIC_LayerConfigTypeDef));
+            normalize_dst_as_bg(&input_layers[0], dst);
             ret =  Call_Hal_Api(HAL_API_BLEND_EX, input_layers, (void *)((uint32_t)2), &output_layer);
         }
 #else /* !SF32LB55X */
@@ -643,7 +657,7 @@ static rt_err_t draw_masked_rect(EPIC_LayerConfigTypeDef *dst, EPIC_LayerConfigT
                  * also covers a HAL blend that clips to an empty operation. */
                 if (Call_Hal_Api(HAL_API_ALL_STOP, NULL, NULL, NULL) != HAL_OK)
                     return -RT_ERROR;
-                input_layers[0] = output_layer;
+                normalize_dst_as_bg(&input_layers[0], &output_layer);
                 uint8_t input_layer_num = 3;
                 if (p_rect_desc->fill_bg)
                 {
@@ -677,7 +691,7 @@ static rt_err_t draw_masked_rect(EPIC_LayerConfigTypeDef *dst, EPIC_LayerConfigT
                 }
 
                 clean_software_mask(p_mask_layer);
-                input_layers[0] = output_layer; //Setup bg layer
+                normalize_dst_as_bg(&input_layers[0], &output_layer); //Setup bg layer
                 ret =  Call_Hal_Api(HAL_API_BLEND_EX, input_layers, (void *)((uint32_t)3), &output_layer);
                 DRV_EPIC_ASSERT(HAL_OK == ret);
             }
@@ -2527,7 +2541,7 @@ static void render_image(drv_epic_operation *p_operation, EPIC_LayerConfigTypeDe
 
     uint32_t input_layer_cnt = 2;
 
-    memcpy(&input_layers[0], dst, sizeof(EPIC_LayerConfigTypeDef));
+    normalize_dst_as_bg(&input_layers[0], dst);
     memcpy(&input_layers[1], &p_operation->desc.blend.layer, sizeof(EPIC_LayerConfigTypeDef));
     if (p_operation->mask.data)
     {
