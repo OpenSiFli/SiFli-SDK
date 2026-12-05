@@ -10,6 +10,9 @@
 # tours the diff adds nothing to it.
 # Put the problem paragraph before the resolution paragraph, in separate paragraphs; each must be
 # identifiable from its first sentence without a `Problem:`/`Resolution:` prefix.
+# One logical change per commit: unrelated areas go in separate commits so each can be reverted on
+# its own; areas moved for one reason stay together when a single scope names their sub-system.
+# What the scope cannot name is a second commit.
 # Breaking change: write type(scope)!: ... and add a "BREAKING CHANGE: ..." footer.
 # ---------------------------------------------------------------------------
 

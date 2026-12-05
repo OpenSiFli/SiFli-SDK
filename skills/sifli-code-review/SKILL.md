@@ -254,6 +254,7 @@ Check against the project's `.clang-format` (Allman brace style, 4-space indent)
 - Are there commented-out code blocks left in? They should be removed.
 - Are there leftover debug `LOG_D` / `rt_kprintf` statements?
 - Are there changes that don't relate to the stated purpose of the commit?
+- Can one scope name the diff's sub-system? A diff that cannot belongs in separate commits (Step 5.5).
 - Are there whitespace-only lines added or removed?
 
 ### 2.5 Code Clarity & Comments
@@ -549,6 +550,17 @@ ext-redmine: #id, REDMINE-id
 
 - Does the message account for the change as a whole — is any significant behavior or side-effect left unexplained?
 - If the commit touches several modules, does one connected account of why they change together cover them (not one paragraph per module)? A per-module inventory ("changes X, Y and Z") is the diff recital of 5.2, not completeness.
+
+### 5.5 Atomicity
+
+- **One logical change per commit.** The commit is the unit of review and of revert: unrelated
+  areas belong in separate commits, each revertable on its own. Split a change that spans them.
+- Several modules may move in one commit when they move for the same reason — that is still one
+  logical change, and what separates two changes is the reason, not the module boundary. A rule
+  and the template carrying it are one sub-system; so are a driver and the board file that
+  enables it. 5.4's single connected account, and one scope (5.1) naming that sub-system, must
+  cover the diff; whatever they cannot cover is a second change, and its presence is a 问题.
+- Formatting-only edits and drive-by fixes never ride along (Step 2.4).
 
 ## Step 6: Test Code Review (for test assets)
 
