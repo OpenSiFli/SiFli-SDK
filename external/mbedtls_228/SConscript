@@ -191,7 +191,19 @@ if rtconfig.CROSS_TOOL == 'gcc' or rtconfig.CROSS_TOOL == 'keil' or rtconfig.CRO
 else:
     CPPDEFINES = []
 
+math = []
+if (rtconfig.CROSS_TOOL == 'gcc'
+        and GetDepend(['SOC_SF32LB57X', 'BF0_HCPU', 'OPT_LEVEL_SIZE'])
+        and not GetDepend(['BF0_ACPU'])):
+    math_files = {'bignum.c', 'ecp.c', 'ecp_curves.c', 'ecdsa.c', 'ecdh.c', 'gcm.c'}
+    math = [source for source in src if source.name in math_files]
+    src = [source for source in src if source.name not in math_files]
+
 group = DefineGroup('mbedtls', src, depend = ['PKG_USING_MBEDTLS'], CPPPATH = CPPPATH,
                     LOCAL_CPPPATH = [cwd + '/mbedtls/library'], CPPDEFINES = CPPDEFINES)
+if math:
+    group = list(group) + DefineGroup('mbedtls_handshake_math', math, depend=['PKG_USING_MBEDTLS'],
+                                      CPPPATH=CPPPATH, LOCAL_CPPPATH=[cwd + '/mbedtls/library'],
+                                      CPPDEFINES=CPPDEFINES, LOCAL_CCFLAGS=' -O2')
 
 Return('group')
