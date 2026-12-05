@@ -115,6 +115,17 @@ uint32_t lv_img_2_epic_cf(lv_color_format_t cf)
     return color_mode;
 }
 
+uint32_t lv_disp_cf_2_epic_cf(lv_color_format_t cf)
+{
+#ifdef EPIC_SUPPORT_GREYSCALE
+    if (LV_COLOR_FORMAT_L8 == cf)
+    {
+        return EPIC_OUTPUT_GRAY8;
+    }
+#endif
+    return lv_img_2_epic_cf(cf);
+}
+
 EPIC_ColorDef lv_color_to_epic_color(lv_color_t color, lv_opa_t opa)
 {
     EPIC_ColorDef c;

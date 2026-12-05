@@ -36,6 +36,7 @@ extern "C" {
  * GLOBAL PROTOTYPES
  **********************/
 uint32_t lv_img_2_epic_cf(lv_color_format_t cf);
+uint32_t lv_disp_cf_2_epic_cf(lv_color_format_t cf);
 EPIC_ColorDef lv_color_to_epic_color(lv_color_t color, lv_opa_t opa);
 
 void lv_epic_get_coord_offset(const lv_draw_task_t *draw_task, int32_t *offset_x, int32_t *offset_y, bool *is_sub_layer);

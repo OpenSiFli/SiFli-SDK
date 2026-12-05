@@ -27,7 +27,10 @@ extern const lv_obj_class_t lv_ezipa_class;
 /*********************
  *      DEFINES
  *********************/
-#if(16 == LV_COLOR_DEPTH)
+#if (8 == LV_COLOR_DEPTH)
+#define EZIPA_OUTPUT_CF EZIPA_RGB565
+#define CANVAS_CF      EPIC_OUTPUT_GRAY8
+#elif (16 == LV_COLOR_DEPTH)
 #define EZIPA_OUTPUT_CF EZIPA_RGB565
 #define CANVAS_CF      EPIC_OUTPUT_RGB565
 #elif (24 == LV_COLOR_DEPTH)

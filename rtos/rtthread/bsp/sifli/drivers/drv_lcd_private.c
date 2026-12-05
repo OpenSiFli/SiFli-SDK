@@ -175,6 +175,25 @@ HAL_LCDC_PixelFormat rt_lcd_format_to_hal_lcd_format(uint16_t rt_color_format)
 
 
 
+#ifdef LCDC_SUPPORT_L8
+#define LCDC_GRAY_ENTRY(v) { 0xFFU, (uint8_t)(v), (uint8_t)(v), (uint8_t)(v) }
+#define LCDC_GRAY_ROW16(b) \
+    LCDC_GRAY_ENTRY((b) + 0U),  LCDC_GRAY_ENTRY((b) + 1U),  LCDC_GRAY_ENTRY((b) + 2U),  LCDC_GRAY_ENTRY((b) + 3U), \
+    LCDC_GRAY_ENTRY((b) + 4U),  LCDC_GRAY_ENTRY((b) + 5U),  LCDC_GRAY_ENTRY((b) + 6U),  LCDC_GRAY_ENTRY((b) + 7U), \
+    LCDC_GRAY_ENTRY((b) + 8U),  LCDC_GRAY_ENTRY((b) + 9U),  LCDC_GRAY_ENTRY((b) + 10U), LCDC_GRAY_ENTRY((b) + 11U), \
+    LCDC_GRAY_ENTRY((b) + 12U), LCDC_GRAY_ENTRY((b) + 13U), LCDC_GRAY_ENTRY((b) + 14U), LCDC_GRAY_ENTRY((b) + 15U)
+
+static const LCDC_AColorDef s_lcdc_default_gray8_lut[256] =
+{
+    LCDC_GRAY_ROW16(0x00U), LCDC_GRAY_ROW16(0x10U), LCDC_GRAY_ROW16(0x20U), LCDC_GRAY_ROW16(0x30U),
+    LCDC_GRAY_ROW16(0x40U), LCDC_GRAY_ROW16(0x50U), LCDC_GRAY_ROW16(0x60U), LCDC_GRAY_ROW16(0x70U),
+    LCDC_GRAY_ROW16(0x80U), LCDC_GRAY_ROW16(0x90U), LCDC_GRAY_ROW16(0xA0U), LCDC_GRAY_ROW16(0xB0U),
+    LCDC_GRAY_ROW16(0xC0U), LCDC_GRAY_ROW16(0xD0U), LCDC_GRAY_ROW16(0xE0U), LCDC_GRAY_ROW16(0xF0U),
+};
+#undef LCDC_GRAY_ROW16
+#undef LCDC_GRAY_ENTRY
+#endif /* LCDC_SUPPORT_L8 */
+
 rt_err_t rt_lcd_layer_control(LCD_DrvTypeDef *p_drv_lcd, int cmd, void *args)
 {
     switch (cmd)
@@ -204,10 +223,17 @@ rt_err_t rt_lcd_layer_control(LCD_DrvTypeDef *p_drv_lcd, int cmd, void *args)
         if (args)
         {
             uint16_t new_color_format = *((uint16_t *)args);
+            HAL_LCDC_PixelFormat hal_fmt = rt_lcd_format_to_hal_lcd_format(new_color_format);
 
             p_drv_lcd->buf_format = new_color_format;
-            HAL_LCDC_LayerSetFormat(&p_drv_lcd->hlcdc, p_drv_lcd->select_layer,
-                                    rt_lcd_format_to_hal_lcd_format(new_color_format));
+            HAL_LCDC_LayerSetFormat(&p_drv_lcd->hlcdc, p_drv_lcd->select_layer, hal_fmt);
+#ifdef LCDC_SUPPORT_L8
+            if ((LCDC_PIXEL_FORMAT_L8 == hal_fmt) &&
+                (NULL == p_drv_lcd->hlcdc.Layer[p_drv_lcd->select_layer].lookup_table))
+            {
+                HAL_LCDC_LayerSetLTab(&p_drv_lcd->hlcdc, p_drv_lcd->select_layer, s_lcdc_default_gray8_lut);
+            }
+#endif /* LCDC_SUPPORT_L8 */
         }
         break;
 

@@ -28,7 +28,7 @@
     #include "drv_lcd_fb.h"
 #endif
 
-#if (16 != LV_COLOR_DEPTH) && (24 != LV_COLOR_DEPTH) && (32 != LV_COLOR_DEPTH)
+#if (8 != LV_COLOR_DEPTH) && (16 != LV_COLOR_DEPTH) && (24 != LV_COLOR_DEPTH) && (32 != LV_COLOR_DEPTH)
     #error "Unsupported color depth"
 #endif
 
@@ -80,10 +80,14 @@ static struct rt_device_graphic_info info;
 struct rt_semaphore lcd_sema;
 static lv_display_t *disp;
 
-#if (LV_COLOR_DEPTH == 24)
+#if (LV_COLOR_DEPTH == 8)
+    typedef uint8_t lv_fb_color_t;
+#elif (LV_COLOR_DEPTH == 24)
     typedef lv_color_t lv_fb_color_t;
 #elif (LV_COLOR_DEPTH == 16)
     typedef lv_color16_t lv_fb_color_t;
+#elif (LV_COLOR_DEPTH == 32)
+    typedef lv_color32_t lv_fb_color_t;
 #endif
 
 /**************************************************
@@ -100,7 +104,13 @@ FRAME_BUFFER_BSS_SECT_END
    2. Defination of LCD buffer(s) on PSRAM
 ****************************************************/
 #ifdef LCD_FB_USING_AUTO
-    #if   defined(BSP_USING_RAMLESS_LCD) && defined(DRV_LCD_COMPRESSED_BUF_AVALIABLE)
+    #if (LV_COLOR_DEPTH == 8) || (LV_COLOR_DEPTH == 32)
+        #if defined(BSP_USING_RAMLESS_LCD)
+            #define LCD_FB_USING_TWO_UNCOMPRESSED
+        #else
+            #define LCD_FB_USING_ONE_UNCOMPRESSED
+        #endif
+    #elif defined(BSP_USING_RAMLESS_LCD) && defined(DRV_LCD_COMPRESSED_BUF_AVALIABLE)
         #define LCD_FB_USING_TWO_COMPRESSED
     #elif defined(BSP_USING_RAMLESS_LCD) && !defined(DRV_LCD_COMPRESSED_BUF_AVALIABLE)
         #define LCD_FB_USING_TWO_UNCOMPRESSED
@@ -132,6 +142,8 @@ FRAME_BUFFER_BSS_SECT_END
         #elif (LV_COLOR_DEPTH == 16)
             #define FB_CMPR_RATE 1
             #define FB_LINE_SIZE TARGET_SIZE_TO_CMPR_WORDS(CMPR_1_RGB565_TGT_SIZE(RT_ALIGN(LV_HOR_RES_MAX*2, 4)/4))
+        #else
+            #error "Compressed LCD framebuffer is only supported for 16-bit and 24-bit LV_COLOR_DEPTH"
         #endif
     #endif
 
@@ -168,7 +180,9 @@ static void update_fb(void)
     lcd_fb_desc_t fb_dsc;
     uint16_t cf;
 
-    if (16 == LV_COLOR_DEPTH)
+    if (8 == LV_COLOR_DEPTH)
+        cf = RTGRAPHIC_PIXEL_FORMAT_L8;
+    else if (16 == LV_COLOR_DEPTH)
         cf = RTGRAPHIC_PIXEL_FORMAT_RGB565;
     else if (24 == LV_COLOR_DEPTH)
         cf = RTGRAPHIC_PIXEL_FORMAT_RGB888;
@@ -332,6 +346,22 @@ static rt_err_t lcd_flush_done(rt_device_t dev, void *buffer)
 
 uint8_t drv_gpu_is_cached_ram(uint32_t start, uint32_t len)
 {
+#ifndef FRAME_BUFFER_IN_PSRAM
+    uint32_t buf1_start = (uint32_t)&buf1_1[0];
+    if ((start >= buf1_start) && ((start - buf1_start) <= sizeof(buf1_1)) &&
+        (len <= (sizeof(buf1_1) - (start - buf1_start))))
+    {
+        return 0;
+    }
+#if defined(LV_FB_TWO_NOT_SCREEN_SIZE) || defined(LV_FB_TWO_SCREEN_SIZE)
+    uint32_t buf2_start = (uint32_t)&buf1_2[0];
+    if ((start >= buf2_start) && ((start - buf2_start) <= sizeof(buf1_2)) &&
+        (len <= (sizeof(buf1_2) - (start - buf2_start))))
+    {
+        return 0;
+    }
+#endif
+#endif
 #ifndef LCD_FB_USING_NONE
     uint32_t uncached_start, uncached_end;
 
@@ -474,7 +504,9 @@ void lv_lcd_init(const char *name)
                    info.bits_per_pixel);
     }
 
-    if (16 == LV_COLOR_DEPTH)
+    if (8 == LV_COLOR_DEPTH)
+        cf = RTGRAPHIC_PIXEL_FORMAT_L8;
+    else if (16 == LV_COLOR_DEPTH)
         cf = RTGRAPHIC_PIXEL_FORMAT_RGB565;
     else if (24 == LV_COLOR_DEPTH)
         cf = RTGRAPHIC_PIXEL_FORMAT_RGB888;

@@ -628,11 +628,17 @@ static rt_err_t write_fb_async(LCD_AreaDef *clip_area, LCD_AreaDef *src_area, co
 
     switch (p_fb->fb.format)
     {
+    case RTGRAPHIC_PIXEL_FORMAT_L8:
+        bytes_per_pixel = 1;
+        break;
     case RTGRAPHIC_PIXEL_FORMAT_RGB565:
         bytes_per_pixel  = 2;
         break;
     case RTGRAPHIC_PIXEL_FORMAT_RGB888:
         bytes_per_pixel = 3;
+        break;
+    case RTGRAPHIC_PIXEL_FORMAT_ARGB888:
+        bytes_per_pixel = 4;
         break;
 
     default:
@@ -674,6 +680,25 @@ static rt_err_t write_fb_async(LCD_AreaDef *clip_area, LCD_AreaDef *src_area, co
     use_extdma = 0; //EXTDMA is occupied by LCDC DPI_AUX mode
 #endif
 #endif /* BSP_LCDC_USING_DPI */
+
+    if ((RTGRAPHIC_PIXEL_FORMAT_L8 == p_fb->fb.format) ||
+        (RTGRAPHIC_PIXEL_FORMAT_ARGB888 == p_fb->fb.format))
+    {
+        RT_ASSERT(0 == p_fb->fb.cmpr_rate);
+        use_epic = 0;
+#ifdef HAL_EPICTL_ENABLED
+        use_epictl = 0;
+#endif
+    }
+
+    if ((0 == p_fb->fb.cmpr_rate) && (len <= 4U))
+    {
+        use_extdma = 0;
+    }
+    if (len <= 16U)
+    {
+        use_aes = 0;
+    }
 
     if (p_fb->fb.cmpr_rate != 0)
     {
@@ -941,7 +966,21 @@ static rt_err_t write_fb_async(LCD_AreaDef *clip_area, LCD_AreaDef *src_area, co
         }
         else
         {
-            RT_ASSERT(0);//Copy partial FB with software is not supported now
+            uint32_t src_row = ((uint32_t)src)
+                               + ((uint32_t)(clip_area->y0 - src_area->y0) * src_width
+                                  + (uint32_t)(clip_area->x0 - src_area->x0)) * bytes_per_pixel;
+            uint32_t dst_row = ((uint32_t)p_fb->fb.p_data)
+                               + (uint32_t)(clip_area->y0 - dst_area->y0) * p_fb->fb.line_bytes
+                               + (uint32_t)(clip_area->x0 - dst_area->x0) * bytes_per_pixel;
+            uint32_t row_bytes = width * bytes_per_pixel;
+
+            for (uint32_t r = 0; r < height; r++)
+            {
+                memcpy((uint8_t *)dst_row, (const uint8_t *)src_row, row_bytes);
+                mpu_dcache_clean((uint8_t *)dst_row, row_bytes);
+                src_row += src_width * bytes_per_pixel;
+                dst_row += p_fb->fb.line_bytes;
+            }
         }
         cb();
         err = RT_EOK;

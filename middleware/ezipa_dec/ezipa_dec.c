@@ -84,10 +84,21 @@ typedef struct
 
 #endif /* RT_USING_DFS */
 
-/** canvas pixel size in bits  */
+/** canvas pixel size in bits (0 indicates unsupported canvas format) */
 static const uint8_t ezipa_canvas_pixel_size_tbl[] =
 {
-    16, 24, 24, 32, 8, 8, 4
+    16, /* EPIC_COLOR_RGB565 */
+    24, /* EPIC_COLOR_ARGB8565 */
+    24, /* EPIC_COLOR_RGB888 */
+    32, /* EPIC_COLOR_ARGB8888 */
+    8,  /* EPIC_COLOR_L8 */
+    8,  /* EPIC_COLOR_A8 */
+    4,  /* EPIC_COLOR_A4 */
+    0,  /* EPIC_COLOR_A2 (input only) */
+    0,  /* EPIC_COLOR_MONO (input only) */
+#ifdef EPIC_SUPPORT_GREYSCALE
+    8,  /* EPIC_COLOR_GRAY8 / EPIC_OUTPUT_GRAY8 */
+#endif
 };
 
 #define EZIP_CANVAS_PIXEL_SIZE_TBL_LEN   (sizeof(ezipa_canvas_pixel_size_tbl) / sizeof(ezipa_canvas_pixel_size_tbl[0]))
@@ -96,8 +107,26 @@ static const uint8_t ezipa_canvas_pixel_size_tbl[] =
 static uint8_t ezipa_get_canvas_pixel_size(uint8_t color_fmt)
 {
     RT_ASSERT(color_fmt < EZIP_CANVAS_PIXEL_SIZE_TBL_LEN);
+    RT_ASSERT(0U != ezipa_canvas_pixel_size_tbl[color_fmt]);
 
     return ezipa_canvas_pixel_size_tbl[color_fmt];
+}
+
+static void ezipa_setup_canvas_bg_format(uint32_t *color_mode, uint8_t **lookup_table,
+                                         uint16_t *lookup_table_size, uint8_t canvas_fmt)
+{
+    *color_mode = canvas_fmt;
+#ifdef EPIC_SUPPORT_GREYSCALE
+    if (EPIC_OUTPUT_GRAY8 == canvas_fmt)
+    {
+        *color_mode = EPIC_INPUT_L8;
+        *lookup_table = (uint8_t *)HAL_EPIC_GetLinearGrayCLUT();
+        *lookup_table_size = EPIC_MAX_LOOKUP_TABLE_CNT;
+    }
+#else
+    (void)lookup_table;
+    (void)lookup_table_size;
+#endif
 }
 
 static void epic_cplt_callback(EPIC_HandleTypeDef *epic)
@@ -290,7 +319,8 @@ static int32_t ezipa_draw_disp_op_none(ezipa_obj_t *obj, ezipa_canvas_t *canvas)
     input_layer[1].alpha = EPIC_LAYER_OPAQUE;
 
     input_layer[0].data = (uint8_t *)canvas->buf;
-    input_layer[0].color_mode = canvas->color_fmt;
+    ezipa_setup_canvas_bg_format(&input_layer[0].color_mode, &input_layer[0].lookup_table,
+                                 &input_layer[0].lookup_table_size, canvas->color_fmt);
     input_layer[0].height = canvas->height;
     input_layer[0].x_offset = 0;
     input_layer[0].y_offset = 0;
@@ -442,7 +472,8 @@ static int32_t ezipa_draw_disp_op_bg_prev(ezipa_obj_t *obj, ezipa_canvas_t *canv
         fg.color_en = false;
 
         bg.data = (uint8_t *)canvas->buf;
-        bg.color_mode = canvas->color_fmt;
+        ezipa_setup_canvas_bg_format(&bg.color_mode, &bg.lookup_table,
+                                     &bg.lookup_table_size, canvas->color_fmt);
         bg.height = canvas->height;
         bg.x_offset = 0;
         bg.y_offset = 0;
@@ -942,7 +973,8 @@ static int32_t ezipa_render_curr_frame(ezipa_obj_t *obj, ezipa_canvas_t *canvas)
     fg.color_en = false;
 
     bg.data = (uint8_t *)canvas->buf;
-    bg.color_mode = canvas->color_fmt;
+    ezipa_setup_canvas_bg_format(&bg.color_mode, &bg.lookup_table,
+                                 &bg.lookup_table_size, canvas->color_fmt);
     bg.height = canvas->height;
     bg.x_offset = 0;
     bg.y_offset = 0;
@@ -1227,7 +1259,8 @@ int32_t ezipa_draw(ezipa_obj_t *obj, ezipa_canvas_t *canvas, bool next)
         error = -1;
         goto __EXIT;
     }
-    if (canvas && canvas->color_fmt >= EZIP_CANVAS_PIXEL_SIZE_TBL_LEN)
+    if (canvas && ((canvas->color_fmt >= EZIP_CANVAS_PIXEL_SIZE_TBL_LEN) ||
+                   (0U == ezipa_canvas_pixel_size_tbl[canvas->color_fmt])))
     {
         error = -2;
         goto __EXIT;
@@ -1251,7 +1284,7 @@ int32_t ezipa_draw(ezipa_obj_t *obj, ezipa_canvas_t *canvas, bool next)
 
     if (canvas && IS_DCACHED_RAM((uint32_t)canvas->buf))
     {
-        canvas_size = canvas->width * canvas->height * ezipa_get_canvas_pixel_size(canvas->color_fmt);
+        canvas_size = ((uint32_t)canvas->width * canvas->height * ezipa_get_canvas_pixel_size(canvas->color_fmt) + 7U) >> 3;
         mpu_dcache_clean(canvas->buf, canvas_size);
     }
 

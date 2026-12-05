@@ -357,7 +357,9 @@ int32_t gpu_ezipa_draw(ezipa_obj_t *obj, const lv_area_t *src_area, const lv_lay
     canvas.height = buf_act->header.h;
     canvas.buf    = buf_act->data;
 
-#if(16 == LV_COLOR_DEPTH)
+#if (8 == LV_COLOR_DEPTH)
+    canvas.color_fmt =       EPIC_OUTPUT_GRAY8;
+#elif (16 == LV_COLOR_DEPTH)
     canvas.color_fmt =       EPIC_OUTPUT_RGB565;
 #elif (24 == LV_COLOR_DEPTH)
     canvas.color_fmt =       EPIC_OUTPUT_RGB888;
