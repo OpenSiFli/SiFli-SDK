@@ -126,7 +126,6 @@ static void cache_mapped_image(lv_image_decoder_t *decoder, lv_image_decoder_dsc
 
     lv_draw_buf_t *decoded = (lv_draw_buf_t *)dsc->decoded;
     uint32_t flags = decoded->header.flags;
-    const lv_draw_buf_handlers_t *handlers = decoded->handlers;
     lv_image_cache_data_t key = {0};
     key.src = dsc->src;
     key.src_type = dsc->src_type;
@@ -138,7 +137,6 @@ static void cache_mapped_image(lv_image_decoder_t *decoder, lv_image_decoder_dsc
     if (dsc->cache_entry == NULL)
     {
         decoded->header.flags = flags;
-        decoded->handlers = handlers;
     }
 }
 #endif /* RT_USING_MTD_NOR */
@@ -306,7 +304,11 @@ static lv_result_t decoder_open(lv_image_decoder_t *decoder, lv_image_decoder_ds
             p_decoded->handlers = lv_draw_buf_get_handlers();
             dsc->decoded = p_decoded;
 #if defined(RT_USING_MTD_NOR) && !defined(RT_USING_MTD_NAND)
-            if (use_direct_mapping) cache_mapped_image(decoder, dsc);
+            if (use_direct_mapping)
+            {
+                p_decoded->handlers = &mapped_image_handlers;
+                cache_mapped_image(decoder, dsc);
+            }
 #endif
         }
         else

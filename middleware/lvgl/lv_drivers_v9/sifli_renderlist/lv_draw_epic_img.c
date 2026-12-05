@@ -45,6 +45,272 @@ static void img_draw_transform(lv_draw_task_t *task);
  *  STATIC PROTOTYPES
  **********************/
 
+static bool img_decoder_buf_is_persistent(const lv_image_decoder_dsc_t *dsc, const uint8_t *buf)
+{
+    if ((dsc == NULL) || (dsc->decoded == NULL) || (buf == NULL))
+    {
+        return false;
+    }
+    if ((dsc->src_type == LV_IMAGE_SRC_VARIABLE) && (dsc->src != NULL))
+    {
+        const lv_image_dsc_t *orig = (const lv_image_dsc_t *)dsc->src;
+        return (orig->data == buf);
+    }
+    if ((dsc->src_type == LV_IMAGE_SRC_FILE) && (dsc->user_data == NULL))
+    {
+        /* Direct NOR XIP mappings explicitly bind mapped_image_handlers
+         * (buf_free_cb == NULL); uncached or cached RAM file decoders (such as
+         * LodePNG/bin_decoder) use standard freeable draw_buf handlers. */
+        return (dsc->decoded->handlers != NULL) &&
+               (dsc->decoded->handlers->buf_free_cb == NULL);
+    }
+    return false;
+}
+
+static inline uint8_t img_clamp_u8(int32_t v)
+{
+    return (v < 0) ? 0U : ((v > 255) ? 255U : (uint8_t)v);
+}
+
+static inline void img_yuv_to_rgb(uint8_t y_val, uint8_t u_val, uint8_t v_val,
+                                  uint8_t *r_out, uint8_t *g_out, uint8_t *b_out)
+{
+    int32_t c = (int32_t)y_val - 16;
+    int32_t d = (int32_t)u_val - 128;
+    int32_t e = (int32_t)v_val - 128;
+    if (c < 0) c = 0;
+    *r_out = img_clamp_u8((298 * c + 409 * e + 128) >> 8);
+    *g_out = img_clamp_u8((298 * c - 100 * d - 208 * e + 128) >> 8);
+    *b_out = img_clamp_u8((298 * c + 516 * d + 128) >> 8);
+}
+
+static bool img_can_merge_to_argb8888(lv_color_format_t cf, const lv_color32_t *palette, uint16_t palette_cnt)
+{
+    switch (cf)
+    {
+    case LV_COLOR_FORMAT_ARGB8888:
+    case LV_COLOR_FORMAT_XRGB8888:
+    case LV_COLOR_FORMAT_RGB888:
+    case LV_COLOR_FORMAT_ARGB8565:
+    case LV_COLOR_FORMAT_RGB565:
+    case LV_COLOR_FORMAT_RGB565_SWAPPED:
+    case LV_COLOR_FORMAT_RGB565A8:
+    case LV_COLOR_FORMAT_L8:
+    case LV_COLOR_FORMAT_AL88:
+    case LV_COLOR_FORMAT_A8:
+    case LV_COLOR_FORMAT_A4:
+    case LV_COLOR_FORMAT_A2:
+    case LV_COLOR_FORMAT_A1:
+    case LV_COLOR_FORMAT_I420:
+    case LV_COLOR_FORMAT_YUY2:
+    case LV_COLOR_FORMAT_UYVY:
+        return true;
+    case LV_COLOR_FORMAT_I1:
+    case LV_COLOR_FORMAT_I2:
+    case LV_COLOR_FORMAT_I4:
+    case LV_COLOR_FORMAT_I8:
+        return (palette != NULL) && (palette_cnt > 0U);
+    default:
+        return false;
+    }
+}
+
+static uint8_t *img_merge_to_argb8888_retained(const uint8_t *src_buf, lv_color_format_t cf,
+                                               uint32_t w, uint32_t h, uint32_t stride,
+                                               const lv_color32_t *palette, uint16_t palette_cnt,
+                                               lv_color_t recolor,
+                                               const lv_area_t *img_coords,
+                                               const uint8_t *mask_buf, uint32_t mask_stride,
+                                               const lv_area_t *mask_area)
+{
+    if ((src_buf == NULL) || (w == 0U) || (h == 0U) || !img_can_merge_to_argb8888(cf, palette, palette_cnt))
+    {
+        return NULL;
+    }
+    if (stride == 0U)
+    {
+        uint32_t bpp = lv_color_format_get_bpp(cf);
+        stride = ((w * bpp) + 7U) >> 3;
+    }
+    uint32_t dst_bytes = w * h * 4U;
+    uint8_t *dst_buf = (uint8_t *)lv_malloc(dst_bytes);
+    if (dst_buf == NULL)
+    {
+        return NULL;
+    }
+    if (!lv_draw_epic_retain_glyph_data(dst_buf))
+    {
+        lv_free(dst_buf);
+        return NULL;
+    }
+
+    uint32_t alpha_stride = stride >> 1;
+    const uint8_t *alpha_base = (cf == LV_COLOR_FORMAT_RGB565A8) ? (src_buf + stride * h) : NULL;
+    uint32_t uv_stride = (stride + 1U) >> 1;
+    const uint8_t *u_plane = (cf == LV_COLOR_FORMAT_I420) ? (src_buf + stride * h) : NULL;
+    const uint8_t *v_plane = (cf == LV_COLOR_FORMAT_I420) ? (u_plane + uv_stride * ((h + 1U) >> 1)) : NULL;
+    int32_t mask_w = (mask_area != NULL) ? lv_area_get_width(mask_area) : 0;
+    int32_t mask_h = (mask_area != NULL) ? lv_area_get_height(mask_area) : 0;
+
+    for (uint32_t y = 0; y < h; y++)
+    {
+        const uint8_t *row = src_buf + y * stride;
+        const uint8_t *a_row = (alpha_base != NULL) ? (alpha_base + y * alpha_stride) : NULL;
+        uint8_t *dst_row = dst_buf + y * w * 4U;
+        for (uint32_t x = 0; x < w; x++)
+        {
+            uint8_t b = 0U, g = 0U, r = 0U, a = 0xFFU;
+            if (cf == LV_COLOR_FORMAT_ARGB8888)
+            {
+                b = row[x * 4U + 0U];
+                g = row[x * 4U + 1U];
+                r = row[x * 4U + 2U];
+                a = row[x * 4U + 3U];
+            }
+            else if (cf == LV_COLOR_FORMAT_XRGB8888)
+            {
+                b = row[x * 4U + 0U];
+                g = row[x * 4U + 1U];
+                r = row[x * 4U + 2U];
+            }
+            else if (cf == LV_COLOR_FORMAT_RGB888)
+            {
+                b = row[x * 3U + 0U];
+                g = row[x * 3U + 1U];
+                r = row[x * 3U + 2U];
+            }
+            else if (cf == LV_COLOR_FORMAT_ARGB8565)
+            {
+                uint16_t px = (uint16_t)row[x * 3U + 0U] | ((uint16_t)row[x * 3U + 1U] << 8);
+                uint8_t r5 = (uint8_t)((px >> 11) & 0x1FU);
+                uint8_t g6 = (uint8_t)((px >> 5) & 0x3FU);
+                uint8_t b5 = (uint8_t)(px & 0x1FU);
+                b = (uint8_t)((b5 << 3) | (b5 >> 2));
+                g = (uint8_t)((g6 << 2) | (g6 >> 4));
+                r = (uint8_t)((r5 << 3) | (r5 >> 2));
+                a = row[x * 3U + 2U];
+            }
+            else if ((cf == LV_COLOR_FORMAT_RGB565) || (cf == LV_COLOR_FORMAT_RGB565_SWAPPED) ||
+                     (cf == LV_COLOR_FORMAT_RGB565A8))
+            {
+                uint16_t px = (cf == LV_COLOR_FORMAT_RGB565_SWAPPED)
+                              ? (uint16_t)(((uint16_t)row[x * 2U] << 8) | row[x * 2U + 1U])
+                              : ((const uint16_t *)row)[x];
+                uint8_t r5 = (uint8_t)((px >> 11) & 0x1FU);
+                uint8_t g6 = (uint8_t)((px >> 5) & 0x3FU);
+                uint8_t b5 = (uint8_t)(px & 0x1FU);
+                b = (uint8_t)((b5 << 3) | (b5 >> 2));
+                g = (uint8_t)((g6 << 2) | (g6 >> 4));
+                r = (uint8_t)((r5 << 3) | (r5 >> 2));
+                if (a_row != NULL)
+                {
+                    a = a_row[x];
+                }
+            }
+            else if (cf == LV_COLOR_FORMAT_L8)
+            {
+                b = g = r = row[x];
+            }
+            else if (cf == LV_COLOR_FORMAT_AL88)
+            {
+                b = g = r = row[x * 2U + 0U];
+                a = row[x * 2U + 1U];
+            }
+            else if ((cf == LV_COLOR_FORMAT_A8) || (cf == LV_COLOR_FORMAT_A4) ||
+                     (cf == LV_COLOR_FORMAT_A2) || (cf == LV_COLOR_FORMAT_A1))
+            {
+                b = recolor.blue;
+                g = recolor.green;
+                r = recolor.red;
+                if (cf == LV_COLOR_FORMAT_A8)
+                {
+                    a = row[x];
+                }
+                else if (cf == LV_COLOR_FORMAT_A4)
+                {
+                    uint8_t v = (row[x >> 1] >> (4U - 4U * (x & 1U))) & 0x0FU;
+                    a = (uint8_t)((v << 4) | v);
+                }
+                else if (cf == LV_COLOR_FORMAT_A2)
+                {
+                    uint8_t v = (row[x >> 2] >> (6U - 2U * (x & 3U))) & 0x03U;
+                    a = (uint8_t)(v * 85U);
+                }
+                else
+                {
+                    uint8_t v = (row[x >> 3] >> (7U - (x & 7U))) & 0x01U;
+                    a = v ? 0xFFU : 0x00U;
+                }
+            }
+            else if (LV_COLOR_FORMAT_IS_INDEXED(cf))
+            {
+                uint8_t idx = 0U;
+                if (cf == LV_COLOR_FORMAT_I8)
+                {
+                    idx = row[x];
+                }
+                else if (cf == LV_COLOR_FORMAT_I4)
+                {
+                    idx = (row[x >> 1] >> (4U - 4U * (x & 1U))) & 0x0FU;
+                }
+                else if (cf == LV_COLOR_FORMAT_I2)
+                {
+                    idx = (row[x >> 2] >> (6U - 2U * (x & 3U))) & 0x03U;
+                }
+                else if (cf == LV_COLOR_FORMAT_I1)
+                {
+                    idx = (row[x >> 3] >> (7U - (x & 7U))) & 0x01U;
+                }
+                if (idx < palette_cnt)
+                {
+                    b = palette[idx].blue;
+                    g = palette[idx].green;
+                    r = palette[idx].red;
+                    a = palette[idx].alpha;
+                }
+            }
+            else if (cf == LV_COLOR_FORMAT_I420)
+            {
+                uint8_t yv = row[x];
+                uint8_t uv = u_plane[(y >> 1) * uv_stride + (x >> 1)];
+                uint8_t vv = v_plane[(y >> 1) * uv_stride + (x >> 1)];
+                img_yuv_to_rgb(yv, uv, vv, &r, &g, &b);
+            }
+            else if ((cf == LV_COLOR_FORMAT_YUY2) || (cf == LV_COLOR_FORMAT_UYVY))
+            {
+                const uint8_t *pair = row + (x & ~1U) * 2U;
+                uint8_t yv = (cf == LV_COLOR_FORMAT_YUY2)
+                             ? pair[(x & 1U) ? 2U : 0U]
+                             : pair[(x & 1U) ? 3U : 1U];
+                uint8_t uv = (cf == LV_COLOR_FORMAT_YUY2) ? pair[1U] : pair[0U];
+                uint8_t vv = (cf == LV_COLOR_FORMAT_YUY2) ? pair[3U] : pair[2U];
+                img_yuv_to_rgb(yv, uv, vv, &r, &g, &b);
+            }
+
+            if ((mask_buf != NULL) && (mask_area != NULL) && (img_coords != NULL))
+            {
+                int32_t mx = (img_coords->x1 + (int32_t)x) - mask_area->x1;
+                int32_t my = (img_coords->y1 + (int32_t)y) - mask_area->y1;
+                if ((mx >= 0) && (mx < mask_w) && (my >= 0) && (my < mask_h))
+                {
+                    uint8_t ma = mask_buf[(uint32_t)my * mask_stride + (uint32_t)mx];
+                    a = LV_OPA_MIX2(a, ma);
+                }
+                else
+                {
+                    a = 0U;
+                }
+            }
+
+            dst_row[x * 4U + 0U] = b;
+            dst_row[x * 4U + 1U] = g;
+            dst_row[x * 4U + 2U] = r;
+            dst_row[x * 4U + 3U] = a;
+        }
+    }
+    return dst_buf;
+}
+
 static void img_draw_core(lv_draw_task_t *draw_task, const lv_draw_image_dsc_t *draw_dsc,
                           const lv_image_decoder_dsc_t *decoder_dsc, lv_draw_image_sup_t *sup,
                           const lv_area_t *img_coords, const lv_area_t *clipped_img_area);
@@ -338,6 +604,114 @@ static void img_draw_core(lv_draw_task_t *draw_task, const lv_draw_image_dsc_t *
             return;
         }
 
+        const uint8_t *effective_src = src_buf;
+        uint32_t effective_data_size = decoded->data_size;
+        const uint8_t *effective_palette = (const uint8_t *)decoder_dsc->palette;
+        uint16_t effective_palette_size = (decoder_dsc->palette_size > EPIC_MAX_LOOKUP_TABLE_CNT)
+                                          ? EPIC_MAX_LOOKUP_TABLE_CNT
+                                          : (uint16_t)decoder_dsc->palette_size;
+        bool has_transform = (((draw_dsc->rotation + 3600) % 3600) != 0) ||
+                             (draw_dsc->scale_x != LV_SCALE_NONE) ||
+                             (draw_dsc->scale_y != LV_SCALE_NONE);
+
+#ifdef EPIC_SUPPORT_MASK
+        const uint8_t *ext_mask_buf = NULL;
+        uint32_t ext_mask_stride = 0U;
+        lv_area_t ext_mask_src_area = {0, 0, -1, -1};
+        lv_area_t ext_mask_render_area = {0, 0, -1, -1};
+        if (draw_dsc->bitmap_mask_src != NULL)
+        {
+            lv_image_decoder_dsc_t mask_dec;
+            lv_result_t mres = lv_image_decoder_open(&mask_dec, draw_dsc->bitmap_mask_src, NULL);
+            if ((mres == LV_RESULT_OK) && (mask_dec.decoded != NULL) &&
+                (mask_dec.decoded->data != NULL) &&
+                ((mask_dec.decoded->header.cf == LV_COLOR_FORMAT_A8) ||
+                 (mask_dec.decoded->header.cf == LV_COLOR_FORMAT_L8)))
+            {
+                const lv_draw_buf_t *mdec = mask_dec.decoded;
+                uint32_t mstride = (mdec->header.stride != 0U) ? mdec->header.stride : mdec->header.w;
+                uint32_t mbytes = (mdec->data_size != 0U) ? mdec->data_size : (mstride * mdec->header.h);
+                const uint8_t *mdata = mdec->data;
+
+                const lv_area_t *image_area = (lv_area_get_width(&draw_dsc->image_area) < 0)
+                                              ? img_coords : &draw_dsc->image_area;
+                lv_area_set(&ext_mask_src_area, 0, 0, mdec->header.w - 1, mdec->header.h - 1);
+                lv_area_align(image_area, &ext_mask_src_area, LV_ALIGN_CENTER, 0, 0);
+
+                if (has_transform)
+                {
+                    lv_area_t src_intersect;
+                    if (!lv_area_intersect(&src_intersect, img_coords, &ext_mask_src_area))
+                    {
+                        lv_image_decoder_close(&mask_dec);
+                        return;
+                    }
+                    if (!(decoded->header.flags & (LV_IMAGE_FLAGS_EZIP | LV_IMAGE_FLAGS_JPEG)))
+                    {
+                        uint8_t *merged = img_merge_to_argb8888_retained(
+                            src_buf, cf, decoded->header.w, decoded->header.h, decoded->header.stride,
+                            decoder_dsc->palette, effective_palette_size, draw_dsc->recolor,
+                            img_coords, mdata, mstride, &ext_mask_src_area);
+                        lv_image_decoder_close(&mask_dec);
+                        if (merged == NULL)
+                        {
+                            LV_LOG_ERROR("EPIC: Failed to pre-apply bitmap mask before transform\n");
+                            return;
+                        }
+                        effective_src = merged;
+                        cf = LV_COLOR_FORMAT_ARGB8888;
+                        img_total_width = decoded->header.w;
+                        effective_data_size = (uint32_t)decoded->header.w * decoded->header.h * 4U;
+                    }
+                    else
+                    {
+                        LV_LOG_WARN("EPIC: Hardware compressed EZIP/JPEG image cannot apply bitmap_mask_src with transform\n");
+                        lv_image_decoder_close(&mask_dec);
+                    }
+                }
+                else
+                {
+                    lv_epic_area_to_render_coords(&ext_mask_src_area, coord_offset_x, coord_offset_y, &ext_mask_render_area);
+                    if (!lv_area_intersect(&op_clip_area, &op_clip_area, &ext_mask_render_area))
+                    {
+                        lv_image_decoder_close(&mask_dec);
+                        return;
+                    }
+
+                    if (!img_decoder_buf_is_persistent(&mask_dec, mdata) && (mbytes > 0U))
+                    {
+                        uint8_t *retained_mask = (uint8_t *)lv_malloc(mbytes);
+                        if (retained_mask == NULL)
+                        {
+                            lv_image_decoder_close(&mask_dec);
+                            LV_LOG_ERROR("EPIC: Failed to retain bitmap mask (%u bytes)\n", mbytes);
+                            return;
+                        }
+                        lv_memcpy(retained_mask, mdata, mbytes);
+                        if (!lv_draw_epic_retain_glyph_data(retained_mask))
+                        {
+                            lv_free(retained_mask);
+                            lv_image_decoder_close(&mask_dec);
+                            LV_LOG_ERROR("EPIC: Failed to register retained bitmap mask\n");
+                            return;
+                        }
+                        ext_mask_buf = retained_mask;
+                    }
+                    else
+                    {
+                        ext_mask_buf = mdata;
+                    }
+                    ext_mask_stride = mstride;
+                    lv_image_decoder_close(&mask_dec);
+                }
+            }
+            else if (mres == LV_RESULT_OK)
+            {
+                lv_image_decoder_close(&mask_dec);
+            }
+        }
+#endif /* EPIC_SUPPORT_MASK */
+
         /* Retain decoder-owned EZIP/JPEG input until the render list is done.
          * The 58X decoder retains its RGB draw buffer in decoder_close(). */
         if ((decoded->header.flags & (LV_IMAGE_FLAGS_EZIP | LV_IMAGE_FLAGS_JPEG)) &&
@@ -349,6 +723,69 @@ static void img_draw_core(lv_draw_task_t *draw_task, const lv_draw_image_dsc_t *
                 return;
             }
             ((lv_image_decoder_dsc_t *)decoder_dsc)->user_data = NULL;
+        }
+        else if (!(decoded->header.flags & (LV_IMAGE_FLAGS_EZIP | LV_IMAGE_FLAGS_JPEG)))
+        {
+            if ((cf == LV_COLOR_FORMAT_RGB565A8) && (has_transform || (draw_dsc->bitmap_mask_src != NULL)))
+            {
+                /* EPIC mask layers do not inherit color-layer transforms and have
+                 * a single hardware mask slot; pre-merge RGB565 + A8 into ARGB8888. */
+                uint8_t *merged = img_merge_to_argb8888_retained(
+                    src_buf, cf, decoded->header.w, decoded->header.h, decoded->header.stride,
+                    NULL, 0U, draw_dsc->recolor, NULL, NULL, 0U, NULL);
+                if (merged == NULL)
+                {
+                    LV_LOG_ERROR("EPIC: Failed to merge RGB565A8 buffer\n");
+                    return;
+                }
+                effective_src = merged;
+                cf = LV_COLOR_FORMAT_ARGB8888;
+                img_total_width = decoded->header.w;
+                effective_data_size = (uint32_t)decoded->header.w * decoded->header.h * 4U;
+            }
+            else if (effective_src == src_buf)
+            {
+                bool is_persistent = img_decoder_buf_is_persistent(decoder_dsc, src_buf);
+                if (!is_persistent && decoded->data_size > 0U)
+                {
+                    uint8_t *retained = (uint8_t *)lv_malloc(decoded->data_size);
+                    if (retained == NULL)
+                    {
+                        LV_LOG_ERROR("EPIC: Failed to retain decoded image (%u bytes)\n", decoded->data_size);
+                        return;
+                    }
+                    lv_memcpy(retained, src_buf, decoded->data_size);
+                    if (!lv_draw_epic_retain_glyph_data(retained))
+                    {
+                        lv_free(retained);
+                        LV_LOG_ERROR("EPIC: Failed to register retained decoded image\n");
+                        return;
+                    }
+                    effective_src = retained;
+                }
+            }
+
+            if ((lv_img_2_epic_cf(cf) == EPIC_INPUT_L8) &&
+                (cf != LV_COLOR_FORMAT_L8) &&
+                (decoder_dsc->palette != NULL) &&
+                (effective_palette_size > 0U))
+            {
+                uint32_t pal_bytes = (uint32_t)effective_palette_size * sizeof(lv_color32_t);
+                uint8_t *retained_pal = (uint8_t *)lv_malloc(pal_bytes);
+                if (retained_pal == NULL)
+                {
+                    LV_LOG_ERROR("EPIC: Failed to retain palette (%u bytes)\n", pal_bytes);
+                    return;
+                }
+                lv_memcpy(retained_pal, decoder_dsc->palette, pal_bytes);
+                if (!lv_draw_epic_retain_glyph_data(retained_pal))
+                {
+                    lv_free(retained_pal);
+                    LV_LOG_ERROR("EPIC: Failed to register retained palette\n");
+                    return;
+                }
+                effective_palette = retained_pal;
+            }
         }
 
         drv_epic_operation *op = drv_epic_alloc_op(render_buf);
@@ -378,16 +815,16 @@ static void img_draw_core(lv_draw_task_t *draw_task, const lv_draw_image_dsc_t *
 #ifdef EPIC_SUPPORT_JPEGD
         if (decoded->header.flags & LV_IMAGE_FLAGS_JPEG)
             op->desc.blend.layer.color_mode = EPIC_INPUT_JPEG;
-        else if (decoded->header.flags & LV_IMAGE_FLAGS_USER1)
+        else if (decoded->header.flags & (LV_IMAGE_FLAGS_EZIP | LV_IMAGE_FLAGS_USER1))
 #else
-        if (decoded->header.flags & LV_IMAGE_FLAGS_USER1)
+        if (decoded->header.flags & (LV_IMAGE_FLAGS_EZIP | LV_IMAGE_FLAGS_USER1))
 #endif
             op->desc.blend.layer.color_mode = EPIC_INPUT_EZIP;
         else
             op->desc.blend.layer.color_mode = lv_img_2_epic_cf(cf);
 
-        op->desc.blend.layer.data = (uint8_t *)src_buf;
-        op->desc.blend.layer.data_size = decoded->data_size;
+        op->desc.blend.layer.data = (uint8_t *)effective_src;
+        op->desc.blend.layer.data_size = effective_data_size;
 
         op->desc.blend.layer.width = lv_area_get_width(img_coords);
         op->desc.blend.layer.height = lv_area_get_height(img_coords);
@@ -402,19 +839,78 @@ static void img_draw_core(lv_draw_task_t *draw_task, const lv_draw_image_dsc_t *
         }
         else if (EPIC_INPUT_L8 == op->desc.blend.layer.color_mode)
         {
-            op->desc.blend.layer.lookup_table = (uint8_t *)decoder_dsc->palette;
+#ifdef EPIC_SUPPORT_L8
+            if (LV_COLOR_FORMAT_L8 == cf)
+            {
+                op->desc.blend.layer.lookup_table = (uint8_t *)HAL_EPIC_GetLinearGrayCLUT();
+                op->desc.blend.layer.lookup_table_size = EPIC_MAX_LOOKUP_TABLE_CNT;
+            }
+            else if ((effective_palette != NULL) && (effective_palette_size > 0U))
+            {
+                op->desc.blend.layer.lookup_table = (uint8_t *)effective_palette;
+                op->desc.blend.layer.lookup_table_size = effective_palette_size;
+            }
+            else
+            {
+                op->desc.blend.layer.lookup_table = (uint8_t *)HAL_EPIC_GetLinearGrayCLUT();
+                op->desc.blend.layer.lookup_table_size = EPIC_MAX_LOOKUP_TABLE_CNT;
+            }
+#else
+            op->desc.blend.layer.lookup_table = (uint8_t *)effective_palette;
+            op->desc.blend.layer.lookup_table_size = effective_palette_size;
+#endif
         }
         else
         {
             op->desc.blend.layer.color_en = false;
         }
 
+#ifdef EPIC_SUPPORT_MASK
+        if (LV_COLOR_FORMAT_RGB565A8 == cf)
+        {
+            HAL_EPIC_LayerConfigInit(&op->mask);
+            op->mask.alpha = draw_dsc->opa;
+            op->mask.x_offset = op->desc.blend.layer.x_offset;
+            op->mask.y_offset = op->desc.blend.layer.y_offset;
+            op->mask.color_mode = EPIC_INPUT_A8;
+            op->mask.data = (uint8_t *)effective_src + (uint32_t)decoded->header.stride * decoded->header.h;
+            op->mask.ax_mode = ALPHA_BLEND_OVERWRITE;
+            op->mask.width = op->desc.blend.layer.width;
+            op->mask.height = op->desc.blend.layer.height;
+            op->mask.total_width = decoded->header.stride >> 1;
+            HAL_EPIC_LayerSetDataOffset((EPIC_BlendingDataType *)&op->mask, op->clip_area.x0, op->clip_area.y0);
+            op->mask.x_offset = op->clip_area.x0;
+            op->mask.y_offset = op->clip_area.y0;
+            op->mask.width = HAL_EPIC_AreaWidth(&op->clip_area);
+            op->mask.height = HAL_EPIC_AreaHeight(&op->clip_area);
+        }
+        else if (ext_mask_buf != NULL)
+        {
+            HAL_EPIC_LayerConfigInit(&op->mask);
+            op->mask.alpha = 255;
+            op->mask.x_offset = ext_mask_render_area.x1;
+            op->mask.y_offset = ext_mask_render_area.y1;
+            op->mask.color_mode = EPIC_INPUT_A8;
+            op->mask.data = (uint8_t *)ext_mask_buf;
+            op->mask.ax_mode = ALPHA_BLEND_MASK;
+            op->mask.width = lv_area_get_width(&ext_mask_render_area);
+            op->mask.height = lv_area_get_height(&ext_mask_render_area);
+            op->mask.total_width = ext_mask_stride;
+            HAL_EPIC_LayerSetDataOffset((EPIC_BlendingDataType *)&op->mask, op->clip_area.x0, op->clip_area.y0);
+            op->mask.x_offset = op->clip_area.x0;
+            op->mask.y_offset = op->clip_area.y0;
+            op->mask.width = HAL_EPIC_AreaWidth(&op->clip_area);
+            op->mask.height = HAL_EPIC_AreaHeight(&op->clip_area);
+        }
+#endif /* EPIC_SUPPORT_MASK */
+
         bool no_transform = (op->desc.blend.layer.transform_cfg.angle == 0)
                             && (op->desc.blend.layer.transform_cfg.scale_x == EPIC_INPUT_SCALE_NONE)
                             && (op->desc.blend.layer.transform_cfg.scale_y == EPIC_INPUT_SCALE_NONE);
         bool can_overwrite_dst = no_transform
                                  && (draw_dsc->opa >= LV_OPA_MAX)
-                                 && !(decoded->header.flags & (LV_IMAGE_FLAGS_USER1 | LV_IMAGE_FLAGS_JPEG))
+                                 && !(decoded->header.flags & (LV_IMAGE_FLAGS_EZIP | LV_IMAGE_FLAGS_USER1 | LV_IMAGE_FLAGS_JPEG))
+                                 && (op->mask.data == NULL)
                                  && img_cf_can_overwrite_dst(cf);
         op->desc.blend.use_dest_as_bg = can_overwrite_dst ? EPIC_BLEND_MODE_OVERWRITE : EPIC_BLEND_MODE_NORMAL;
 
@@ -429,6 +925,7 @@ static bool img_cf_can_overwrite_dst(lv_color_format_t cf)
     case LV_COLOR_FORMAT_RGB565:
     case LV_COLOR_FORMAT_RGB888:
     case LV_COLOR_FORMAT_XRGB8888:
+    case LV_COLOR_FORMAT_L8:
         return true;
     default:
         return false;
