@@ -34,7 +34,11 @@ typedef struct {
 } lv_mutex_t;
 
 typedef struct {
+#ifdef RT_USING_EVENT
+    rt_event_t event;
+#else
     rt_sem_t sem;
+#endif
 } lv_thread_sync_t;
 
 /**********************

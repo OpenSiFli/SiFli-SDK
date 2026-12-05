@@ -131,9 +131,70 @@ lv_result_t lv_mutex_delete(lv_mutex_t * mutex)
     }
 }
 
+#ifdef RT_USING_EVENT
+#define LV_RTTHREAD_SYNC_FLAG 0x01U
+
+lv_result_t lv_thread_sync_init(lv_thread_sync_t * sync)
+{
+    sync->event = rt_event_create("lv_sync", RT_IPC_FLAG_PRIO);
+    if(sync->event == RT_NULL) {
+        LV_LOG_WARN("create event failed");
+        return LV_RESULT_INVALID;
+    }
+    else {
+        return LV_RESULT_OK;
+    }
+}
+
+lv_result_t lv_thread_sync_wait(lv_thread_sync_t * sync)
+{
+    rt_err_t ret = rt_event_recv(sync->event, LV_RTTHREAD_SYNC_FLAG,
+                                 RT_EVENT_FLAG_OR | RT_EVENT_FLAG_CLEAR,
+                                 RT_WAITING_FOREVER, RT_NULL);
+    if(ret) {
+        LV_LOG_WARN("Error: %d", (int)ret);
+        return LV_RESULT_INVALID;
+    }
+    else {
+        return LV_RESULT_OK;
+    }
+}
+
+lv_result_t lv_thread_sync_signal(lv_thread_sync_t * sync)
+{
+    rt_err_t ret = rt_event_send(sync->event, LV_RTTHREAD_SYNC_FLAG);
+    if(ret) {
+        LV_LOG_WARN("Error: %d", (int)ret);
+        return LV_RESULT_INVALID;
+    }
+    else {
+        return LV_RESULT_OK;
+    }
+}
+
+lv_result_t lv_thread_sync_delete(lv_thread_sync_t * sync)
+{
+    rt_err_t ret = rt_event_delete(sync->event);
+    if(ret) {
+        LV_LOG_WARN("Error: %d", (int)ret);
+        return LV_RESULT_INVALID;
+    }
+    else {
+        return LV_RESULT_OK;
+    }
+}
+
+lv_result_t lv_thread_sync_signal_isr(lv_thread_sync_t * sync)
+{
+    return lv_thread_sync_signal(sync);
+}
+#else
 lv_result_t lv_thread_sync_init(lv_thread_sync_t * sync)
 {
     sync->sem = rt_sem_create("sem", 0, RT_IPC_FLAG_PRIO);
+    if(sync->sem != RT_NULL) {
+        rt_sem_control(sync->sem, RT_IPC_CMD_SET_VLIMIT, (void *)1);
+    }
     if(sync->sem == RT_NULL) {
         LV_LOG_WARN("create semaphore failed");
         return LV_RESULT_INVALID;
@@ -158,6 +219,9 @@ lv_result_t lv_thread_sync_wait(lv_thread_sync_t * sync)
 lv_result_t lv_thread_sync_signal(lv_thread_sync_t * sync)
 {
     rt_err_t ret = rt_sem_release(sync->sem);
+    if(ret == -RT_EFULL) {
+        return LV_RESULT_OK;
+    }
     if(ret) {
         LV_LOG_WARN("Error: %d", (int)ret);
         return LV_RESULT_INVALID;
@@ -181,9 +245,9 @@ lv_result_t lv_thread_sync_delete(lv_thread_sync_t * sync)
 
 lv_result_t lv_thread_sync_signal_isr(lv_thread_sync_t * sync)
 {
-    LV_UNUSED(sync);
-    return LV_RESULT_INVALID;
+    return lv_thread_sync_signal(sync);
 }
+#endif
 
 uint32_t lv_os_get_idle_percent(void)
 {
