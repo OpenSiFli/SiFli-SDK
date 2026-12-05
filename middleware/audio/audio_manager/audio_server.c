@@ -2137,7 +2137,7 @@ static int hardware_device_open(audio_device_ctrl_t *device, audio_client_t clie
     {
         if (!device->tx_mixed_pool)
         {
-            uint16_t size = TX_DMA_SIZE * 16;
+            uint32_t size = TX_DMA_SIZE * 16;
 #if TWS_MIX_ENABLE
             if (device->device_type == AUDIO_DEVICE_A2DP_SINK)
             {
@@ -3351,6 +3351,62 @@ static inline void client_debug_full(audio_client_t c)
     }
 }
 
+static const uint16_t s_a2dp_q15_gain[16] =
+{
+    0u, 260u, 368u, 519u, 734u, 1036u, 1464u, 2068u,
+    2920u, 4125u, 5827u, 8231u, 11626u, 16423u, 23198u, 32768u
+};
+
+static uint16_t a2dp_volume_q15_gain(uint8_t volume)
+{
+    if (volume == 0u)
+        return 0u;
+    if (volume >= AUDIO_MAX_VOLUME)
+        return 32768u;
+#if AUDIO_MAX_VOLUME == 15
+    return s_a2dp_q15_gain[volume];
+#else
+    uint32_t idx = ((uint32_t)volume * 15u + (AUDIO_MAX_VOLUME / 2u)) / AUDIO_MAX_VOLUME;
+    if (idx > 15u)
+        idx = 15u;
+    return s_a2dp_q15_gain[idx];
+#endif
+}
+
+static uint16_t a2dp_client_q15_gain(audio_client_t client)
+{
+    audio_server_t *server = get_server();
+    if (server->public_is_tx_mute)
+        return 0u;
+
+    uint8_t client_vol = g_tws_volume;
+    if (server->is_server_inited && client && client->audio_type < AUDIO_TYPE_NUMBER)
+    {
+        uint8_t priv = server->private_volume[client->audio_type];
+        if (priv != 0xFFu)
+            client_vol = priv;
+    }
+    if (client_vol > g_tws_volume)
+        client_vol = g_tws_volume;
+    if (client_vol > AUDIO_MAX_VOLUME)
+        client_vol = AUDIO_MAX_VOLUME;
+    if (client_vol == 0u)
+        return 0u;
+
+    if (g_tws_volume_relative)
+        return a2dp_volume_q15_gain(client_vol);
+
+    if (client_vol >= g_tws_volume)
+        return 32768u;
+
+    uint16_t num = a2dp_volume_q15_gain(client_vol);
+    uint16_t den = a2dp_volume_q15_gain(g_tws_volume);
+    if (den == 0u)
+        return 0u;
+    uint32_t rel = ((uint32_t)num * 32768u + (den / 2u)) / den;
+    return (rel > 32768u) ? 32768u : (uint16_t)rel;
+}
+
 #if SOFTWARE_TX_MIX_ENABLE
 
 static void client_callback_to_user(audio_client_t c)
@@ -3508,21 +3564,31 @@ static int audio_write_resample(audio_client_t c, uint8_t *data, uint32_t data_l
     return src_len;
 }
 
+#if defined(__GNUC__) && !defined(__clang__)
+__attribute__((optimize("O2")))
+#endif
 static void client_mix_volume(audio_client_t client, audio_device_ctrl_t *device,
                               int16_t *pcm, uint32_t samples)
 {
-    uint8_t volume = device->device_type == AUDIO_DEVICE_A2DP_SINK ?
-                     (g_tws_volume_relative ? g_tws_volume : AUDIO_MAX_VOLUME) :
-                     audio_server_get_private_volume(client->audio_type);
+    static struct
+    {
+        uint8_t valid;
+        int     target;
+        int     base;
+        int32_t gain;
+    } s_gain_cache[4];
+    static uint8_t s_gain_cache_next = 0u;
+
+    uint8_t volume = audio_server_get_private_volume(client->audio_type);
     int32_t gain = 32768;
-    if (get_server()->public_is_tx_mute
-#if VOLUME_0_MUTE
-            || !volume
-#endif
-       )
+    if (get_server()->public_is_tx_mute)
         gain = 0;
     else if (device->device_type == AUDIO_DEVICE_A2DP_SINK)
-        gain >>= AUDIO_MAX_VOLUME - volume;
+        gain = a2dp_client_q15_gain(client);
+#if VOLUME_0_MUTE
+    else if (!volume)
+        gain = 0;
+#endif
     else
     {
         bool voice = client->audio_type == AUDIO_TYPE_BT_VOICE ||
@@ -3539,8 +3605,28 @@ static void client_mix_volume(audio_client_t client, audio_device_ctrl_t *device
             gain = 0;
         else if (target != base)
         {
-            float scaled_gain = 32768.0f * powf(10.0f, (target - base) / 40.0f);
-            gain = scaled_gain < (float)INT32_MAX ? (int32_t)scaled_gain : INT32_MAX;
+            uint8_t hit = 0u;
+            for (uint8_t k = 0u; k < 4u; k++)
+            {
+                if (s_gain_cache[k].valid &&
+                    s_gain_cache[k].target == target &&
+                    s_gain_cache[k].base == base)
+                {
+                    gain = s_gain_cache[k].gain;
+                    hit = 1u;
+                    break;
+                }
+            }
+            if (!hit)
+            {
+                float scaled_gain = 32768.0f * powf(10.0f, (target - base) / 40.0f);
+                gain = scaled_gain < (float)INT32_MAX ? (int32_t)scaled_gain : INT32_MAX;
+                s_gain_cache[s_gain_cache_next].target = target;
+                s_gain_cache[s_gain_cache_next].base = base;
+                s_gain_cache[s_gain_cache_next].gain = gain;
+                s_gain_cache[s_gain_cache_next].valid = 1u;
+                s_gain_cache_next = (s_gain_cache_next + 1u) & 3u;
+            }
         }
 #if !AUDIO_TX_USING_I2S
         if (volume == AUDIO_MAX_VOLUME)
@@ -3552,10 +3638,17 @@ static void client_mix_volume(audio_client_t client, audio_device_ctrl_t *device
         }
 #endif
     }
-    for (uint32_t i = 0; i < samples; ++i)
+    if (gain == 0)
     {
-        int64_t sample = (int64_t)pcm[i] * gain / 32768;
-        pcm[i] = sample > INT16_MAX ? INT16_MAX : sample < INT16_MIN ? INT16_MIN : (int16_t)sample;
+        memset(pcm, 0, samples * sizeof(int16_t));
+    }
+    else if (gain != 32768)
+    {
+        for (uint32_t i = 0; i < samples; ++i)
+        {
+            int64_t sample = ((int64_t)pcm[i] * gain + 16384) >> 15;
+            pcm[i] = sample > INT16_MAX ? INT16_MAX : sample < INT16_MIN ? INT16_MIN : (int16_t)sample;
+        }
     }
 #if MIX_STEREO_TO_MONO
     if (device->device_type == AUDIO_DEVICE_SPEAKER && device->tx_mix_dst_channel == 2)
@@ -3568,11 +3661,11 @@ static void client_mix_process(audio_client_t c1, audio_client_t c2, audio_devic
 {
     uint8_t ch;
     uint8_t ch_dst;
-    uint16_t len1 = 0, len2 = 0;
+    uint32_t len1 = 0, len2 = 0;
     struct rt_ringbuffer32 *p_mix_rb = &d->tx_mixed_rb;
 
-    int16_t m1[TX_DMA_SIZE / 2];
-    int16_t m2[TX_DMA_SIZE / 2];
+    ALIGN(4) int16_t m1[TX_DMA_SIZE / 2];
+    ALIGN(4) int16_t m2[TX_DMA_SIZE / 2];
 
     if (!c1 || rt_ringbuffer32_space_len(p_mix_rb) < TX_DMA_SIZE) return;
 
@@ -3590,11 +3683,24 @@ static void client_mix_process(audio_client_t c1, audio_client_t c2, audio_devic
             client_mix_volume(c1, d, m1, TX_DMA_SIZE / 2);
             client_mix_volume(c2, d, m2, TX_DMA_SIZE / 2);
 
-            //tws stream average, can use other mix algorithm
+            //tws stream average, use Cortex-M33 DSP SIMD SHADD16 when available
+#if defined(__ARM_FEATURE_DSP) && (__ARM_FEATURE_DSP == 1)
+            uint32_t *w1 = (uint32_t *)m1;
+            const uint32_t *w2 = (const uint32_t *)m2;
+            for (int i = 0; i < (TX_DMA_SIZE / 4); i++)
+            {
+                w1[i] = __SHADD16(w1[i], w2[i]);
+            }
+            for (int i = ((TX_DMA_SIZE / 4) * 2); i < (TX_DMA_SIZE / 2); i++)
+            {
+                m1[i] = (int16_t)(((int32_t)m1[i] + (int32_t)m2[i]) >> 1);
+            }
+#else
             for (int i = 0; i < TX_DMA_SIZE / 2; i++)
             {
-                m1[i] = (m1[i] >> 1) + (m2[i] >> 1);
+                m1[i] = (int16_t)(((int32_t)m1[i] + (int32_t)m2[i]) >> 1);
             }
+#endif
 
             rt_ringbuffer32_put(p_mix_rb, (rt_uint8_t *)m1, TX_DMA_SIZE);
         }
@@ -4177,7 +4283,7 @@ put_raw:
     }
 #if MIX_STEREO_TO_MONO
     /*mix left & right channel for single speaker*/
-    if (handle->parameter.write_channnel_num == 2)
+    if (handle->device_using == AUDIO_DEVICE_SPEAKER && handle->parameter.write_channnel_num == 2)
     {
         int16_t *p = (int16_t *)data;
         int16_t left, right;
@@ -4200,13 +4306,21 @@ put_raw:
     }
 #endif
 
-    if (handle->device_using == AUDIO_DEVICE_A2DP_SINK && g_tws_volume_relative)
+    if (handle->device_using == AUDIO_DEVICE_A2DP_SINK)
     {
-        int16_t *p = (int16_t *)data;
-        uint32_t samples = data_len >> 1;
-        for (uint32_t i = 0; i < samples; i++)
+        uint16_t gain = a2dp_client_q15_gain(handle);
+        if (gain == 0u)
         {
-            p[i] = p[i] >> (AUDIO_MAX_VOLUME - g_tws_volume);
+            memset(data, 0, data_len);
+        }
+        else if (gain < 32768u)
+        {
+            int16_t *p = (int16_t *)data;
+            uint32_t samples = data_len >> 1;
+            for (uint32_t i = 0; i < samples; i++)
+            {
+                p[i] = (int16_t)(((int32_t)p[i] * (int32_t)gain + 16384) >> 15);
+            }
         }
     }
 
@@ -4264,13 +4378,13 @@ AUDIO_API int audio_ioctl(audio_client_t handle, int cmd, void *parameter)
             }
             if (bytes_per_second)
             {
-                *time_ms = cached * 1000 / bytes_per_second;
+                *time_ms = (uint32_t)((uint64_t)cached * 1000u / bytes_per_second);
                 ret = 0;
             }
 #else
             if (bytes_per_second)
             {
-                *time_ms = rt_ringbuffer32_data_len(&handle->ring_buf) * 1000 / bytes_per_second;
+                *time_ms = (uint32_t)((uint64_t)rt_ringbuffer32_data_len(&handle->ring_buf) * 1000u / bytes_per_second);
                 ret = 0;
             }
 #endif
