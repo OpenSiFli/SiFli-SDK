@@ -142,7 +142,12 @@
 #endif
 
 #define FF_LFN_BUF		255
+#if FF_LFN_UNICODE == 2
+/* UTF-8 needs up to three bytes per SFN character; FILINFO adds the NUL. */
+#define FF_SFN_BUF		36
+#else
 #define FF_SFN_BUF		12
+#endif
 /* This set of options defines size of file name members in the FILINFO structure
 /  which is used to read out directory items. These values should be suffcient for
 /  the file names to read. The maximum possible length of the read file name depends
