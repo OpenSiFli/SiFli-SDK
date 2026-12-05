@@ -73,7 +73,7 @@ lv_display_t * lv_display_create(int32_t hor_res, int32_t ver_res)
     disp->physical_ver_res = -1;
     disp->offset_x         = 0;
     disp->offset_y         = 0;
-    disp->antialiasing     = LV_COLOR_DEPTH > 8 ? 1 : 0;
+    disp->antialiasing     = LV_COLOR_DEPTH >= 8 ? 1 : 0;
     disp->dpi              = LV_DPI_DEF;
     disp->color_format = LV_COLOR_FORMAT_NATIVE;
 

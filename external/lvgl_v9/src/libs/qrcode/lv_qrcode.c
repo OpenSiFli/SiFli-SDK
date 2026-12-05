@@ -63,7 +63,11 @@ void lv_qrcode_set_size(lv_obj_t * obj, int32_t size)
     LV_ASSERT_OBJ(obj, MY_CLASS);
 
     lv_draw_buf_t * old_buf = lv_canvas_get_draw_buf(obj);
+#if LV_COLOR_DEPTH == 8
+    lv_draw_buf_t * new_buf = lv_draw_buf_create(size, size, LV_COLOR_FORMAT_L8, LV_STRIDE_AUTO);
+#else
     lv_draw_buf_t * new_buf = lv_draw_buf_create(size, size, LV_COLOR_FORMAT_I1, LV_STRIDE_AUTO);
+#endif
     if(new_buf == NULL) {
         LV_LOG_ERROR("malloc failed for canvas buffer");
         return;
@@ -103,9 +107,23 @@ lv_result_t lv_qrcode_update(lv_obj_t * obj, const void * data, uint32_t data_le
         return LV_RESULT_INVALID;
     }
 
+#if LV_COLOR_DEPTH == 8
+    uint8_t light_l8 = lv_color_luminance(qrcode->light_color);
+    uint8_t dark_l8 = lv_color_luminance(qrcode->dark_color);
+    if(draw_buf->header.cf == LV_COLOR_FORMAT_L8) {
+        lv_memset(draw_buf->data, light_l8, (size_t)draw_buf->header.stride * draw_buf->header.h);
+        lv_draw_buf_flush_cache(draw_buf, NULL);
+    }
+    else {
+        lv_draw_buf_clear(draw_buf, NULL);
+        lv_canvas_set_palette(obj, 0, lv_color_to_32(qrcode->light_color, LV_OPA_COVER));
+        lv_canvas_set_palette(obj, 1, lv_color_to_32(qrcode->dark_color, LV_OPA_COVER));
+    }
+#else
     lv_draw_buf_clear(draw_buf, NULL);
     lv_canvas_set_palette(obj, 0, lv_color_to_32(qrcode->light_color, LV_OPA_COVER));
     lv_canvas_set_palette(obj, 1, lv_color_to_32(qrcode->dark_color, LV_OPA_COVER));
+#endif
     lv_image_cache_drop(draw_buf);
 
     lv_obj_invalidate(obj);
@@ -120,11 +138,15 @@ lv_result_t lv_qrcode_update(lv_obj_t * obj, const void * data, uint32_t data_le
     const int32_t qr_size = qrcodegen_version2size(qr_version);
     if(qr_size <= 0) return LV_RESULT_INVALID;
     const int32_t scale = qrcode->quiet_zone ? quiet_zone_scale : draw_buf->header.w / qr_size;
+    if(scale <= 0) return LV_RESULT_INVALID;
 
     uint8_t * qr0 = lv_malloc(qrcodegen_BUFFER_LEN_FOR_VERSION(qr_version));
-    LV_ASSERT_MALLOC(qr0);
     uint8_t * data_tmp = lv_malloc(qrcodegen_BUFFER_LEN_FOR_VERSION(qr_version));
-    LV_ASSERT_MALLOC(data_tmp);
+    if(qr0 == NULL || data_tmp == NULL) {
+        lv_free(qr0);
+        lv_free(data_tmp);
+        return LV_RESULT_INVALID;
+    }
     lv_memcpy(data_tmp, data, data_len);
 
     bool ok = qrcodegen_encodeBinary(data_tmp, data_len,
@@ -144,60 +166,84 @@ lv_result_t lv_qrcode_update(lv_obj_t * obj, const void * data, uint32_t data_le
     int32_t obj_w = draw_buf->header.w;
     int scaled = qr_size * scale;
     int margin = (obj_w - scaled) / 2;
-    uint8_t * buf_u8 = draw_buf->data + 8;    /*+8 skip the palette*/
-    lv_color_t c = lv_color_hex(1);
-
-    /* Copy the qr code canvas:
-     * A simple `lv_canvas_set_px` would work but it's slow for so many pixels.
-     * So buffer 1 byte (8 px) from the qr code and set it in the canvas image */
     uint32_t row_byte_cnt = draw_buf->header.stride;
-    int y;
-    for(y = margin; y < scaled + margin; y += scale) {
-        uint8_t b = 0;
-        uint8_t p = 0;
-        bool aligned = false;
-        int x;
-        for(x = margin; x < scaled + margin; x++) {
-            bool a = qrcodegen_getModule(qr0, (x - margin) / scale, (y - margin) / scale);
 
-            if(aligned == false && (x & 0x7) == 0) aligned = true;
-
-            if(aligned == false) {
-                if(a) {
-                    lv_canvas_set_px(obj, x, y, c, LV_OPA_COVER);
+#if LV_COLOR_DEPTH == 8
+    if(draw_buf->header.cf == LV_COLOR_FORMAT_L8) {
+        uint8_t * buf_u8 = draw_buf->data;
+        for(int my = 0; my < qr_size; my++) {
+            int y = margin + my * scale;
+            uint8_t * row_ori = buf_u8 + row_byte_cnt * (uint32_t)y;
+            for(int mx = 0; mx < qr_size; mx++) {
+                if(qrcodegen_getModule(qr0, mx, my)) {
+                    lv_memset(row_ori + margin + mx * scale, dark_l8, (size_t)scale);
                 }
             }
-            else {
-                if(!a) b |= (1 << (7 - p));
-                p++;
-                if(p == 8) {
-                    uint32_t px = row_byte_cnt * y + (x >> 3);
-                    buf_u8[px] = ~b;
-                    b = 0;
-                    p = 0;
-                }
+            for(int s = 1; s < scale; s++) {
+                lv_memcpy(buf_u8 + row_byte_cnt * (uint32_t)(y + s), row_ori, row_byte_cnt);
             }
         }
+        lv_draw_buf_flush_cache(draw_buf, NULL);
+    }
+    else
+#endif
+    {
+        uint8_t * buf_u8 = draw_buf->data + 8;    /*+8 skip the palette*/
+        lv_color_t c = lv_color_hex(1);
 
-        /*Process the last byte of the row*/
-        if(p) {
-            /*Make the rest of the bits white*/
-            b |= (1 << (8 - p)) - 1;
+        /* Copy the qr code canvas:
+         * A simple `lv_canvas_set_px` would work but it's slow for so many pixels.
+         * So buffer 1 byte (8 px) from the qr code and set it in the canvas image */
+        int y;
+        for(y = margin; y < scaled + margin; y += scale) {
+            uint8_t b = 0;
+            uint8_t p = 0;
+            bool aligned = false;
+            int x;
+            for(x = margin; x < scaled + margin; x++) {
+                bool a = qrcodegen_getModule(qr0, (x - margin) / scale, (y - margin) / scale);
 
-            uint32_t px = row_byte_cnt * y + (x >> 3);
-            buf_u8[px] = ~b;
+                if(aligned == false && (x & 0x7) == 0) aligned = true;
+
+                if(aligned == false) {
+                    if(a) {
+                        lv_canvas_set_px(obj, x, y, c, LV_OPA_COVER);
+                    }
+                }
+                else {
+                    if(!a) b |= (1 << (7 - p));
+                    p++;
+                    if(p == 8) {
+                        uint32_t px = row_byte_cnt * y + (x >> 3);
+                        buf_u8[px] = ~b;
+                        b = 0;
+                        p = 0;
+                    }
+                }
+            }
+
+            /*Process the last byte of the row*/
+            if(p) {
+                /*Make the rest of the bits white*/
+                b |= (1 << (8 - p)) - 1;
+
+                uint32_t px = row_byte_cnt * y + (x >> 3);
+                buf_u8[px] = ~b;
+            }
+
+            /*The Qr is probably scaled so simply to the repeated rows*/
+            int s;
+            const uint8_t * row_ori = buf_u8 + row_byte_cnt * y;
+            for(s = 1; s < scale; s++) {
+                lv_memcpy((uint8_t *)buf_u8 + row_byte_cnt * (y + s), row_ori, row_byte_cnt);
+            }
         }
-
-        /*The Qr is probably scaled so simply to the repeated rows*/
-        int s;
-        const uint8_t * row_ori = buf_u8 + row_byte_cnt * y;
-        for(s = 1; s < scale; s++) {
-            lv_memcpy((uint8_t *)buf_u8 + row_byte_cnt * (y + s), row_ori, row_byte_cnt);
-        }
+        lv_draw_buf_flush_cache(draw_buf, NULL);
     }
 
     /* invalidate the canvas to refresh it */
     lv_display_enable_invalidation(lv_obj_get_display(obj), true);
+    lv_obj_invalidate(obj);
 
     lv_free(qr0);
     lv_free(data_tmp);

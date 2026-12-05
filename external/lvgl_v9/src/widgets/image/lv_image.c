@@ -696,7 +696,7 @@ static void lv_image_constructor(const lv_obj_class_t * class_p, lv_obj_t * obj)
     img->rotation     = 0;
     img->scale_x      = LV_SCALE_NONE;
     img->scale_y      = LV_SCALE_NONE;
-    img->antialias = LV_COLOR_DEPTH > 8 ? 1 : 0;
+    img->antialias = LV_COLOR_DEPTH >= 8 ? 1 : 0;
     lv_point_set(&img->offset, 0, 0);
     lv_point_set(&img->pivot, LV_PCT(50), LV_PCT(50)); /*Default pivot to image center*/
     img->align     = LV_IMAGE_ALIGN_CENTER;
