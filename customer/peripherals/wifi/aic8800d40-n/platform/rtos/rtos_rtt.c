@@ -1589,13 +1589,33 @@ int aicwf_rtos_timer_start(rtos_timer timer, uint32_t initialTime, uint32_t resc
  *
  * @param timer        Timer handle
  * @param timer_status Output timer status
- * @return Always returns AIC_RTOS_TIMER_STATUS_ACTIVE
+ * @return AIC_RTOS_TIMER_STATUS_ACTIVE or AIC_RTOS_TIMER_STATUS_INACTIVE
  */
 int aicwf_rtos_timer_get_status(rtos_timer timer, rtos_timer_status *timer_status)
 {
-    (void)timer;
-    (void)timer_status;
-    return AIC_RTOS_TIMER_STATUS_ACTIVE;
+    rtos_timer_status status = AIC_RTOS_TIMER_STATUS_INACTIVE;
+    rt_timer_t xTimer = NULL;
+
+    if (timer != NULL)
+    {
+#ifdef CONFIG_RTOS_RESLIST
+        OsResList *p = (OsResList *)timer;
+        xTimer = (rt_timer_t)p->res.ref;
+#else
+        xTimer = (rt_timer_t)timer;
+#endif
+        if (xTimer != NULL && (xTimer->parent.flag & RT_TIMER_FLAG_ACTIVATED))
+        {
+            status = AIC_RTOS_TIMER_STATUS_ACTIVE;
+        }
+    }
+
+    if (timer_status != NULL)
+    {
+        *timer_status = status;
+    }
+
+    return status;
 }
 
 /**
@@ -1620,23 +1640,27 @@ int aicwf_rtos_timer_stop(rtos_timer timer)
     }
     else
     {
-        DBG_OSAL_ERR("%s: invalid timer %s\n", __func__, p->res.name);
-        return -1;
+        /* Lazily created one-shot timer has not been started yet. */
+        return 0;
     }
 #else
     xTimer = (rt_timer_t)timer;
 #endif
 
-    rt_err_t res = RT_EOK;
-    res = rt_timer_stop(xTimer);
+    rt_err_t res = rt_timer_stop(xTimer);
 
+    /* RT-Thread returns -RT_ERROR when the timer is already inactive. */
+    if (res == -RT_ERROR)
+    {
+        return 0;
+    }
     if (res != RT_EOK)
     {
         DBG_OSAL_ERR("%s: stop timer fail\n", __func__);
         return -1;
     }
 
-    return (res != RT_EOK);
+    return 0;
 }
 
 /**
@@ -1662,10 +1686,19 @@ int aicwf_rtos_timer_stop_isr(rtos_timer timer)
     {
         xTimer = (rt_timer_t)p->res.ref;
     }
+    else
+    {
+        return 0;
+    }
+#else
+    xTimer = (rt_timer_t)timer;
 #endif
-    (void)timer;
 
     res = rt_timer_stop(xTimer);
+    if (res == -RT_ERROR)
+    {
+        return 0;
+    }
     return (res != RT_EOK);
 }
 
