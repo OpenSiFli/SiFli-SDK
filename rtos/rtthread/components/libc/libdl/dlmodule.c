@@ -694,10 +694,20 @@ struct rt_dlmodule *dlmodule_load(const char *filename)
             goto __exit;
         }
 
-        if (read(fd, module_ptr, length) != length)
         {
-            rt_kprintf("dlmodule_load: read %d failed!\n", length);
-            goto __exit;
+            int offset = 0;
+            while (offset < length)
+            {
+                int chunk = length - offset;
+                if (chunk > 32768) chunk = 32768;
+                int n = read(fd, module_ptr + offset, chunk);
+                if (n <= 0)
+                {
+                    rt_kprintf("dlmodule_load: read %d/%d failed!\n", offset, length);
+                    goto __exit;
+                }
+                offset += n;
+            }
         }
         /* close file and release fd */
         close(fd);
