@@ -166,7 +166,23 @@ char *fwk_msg_to_name(gui_app_frmmsg_type_t msg)
 static rt_err_t send_msg_to_gui_app_task(gui_app_msg_t *msg)
 {
     rt_err_t err;
-    uint32_t *p_msg;
+    gui_app_msg_t *p_msg;
+
+    if (NULL == msg)
+    {
+        return -RT_EINVAL;
+    }
+
+    //Restore msg to allocated memmory
+    p_msg = (gui_app_msg_t *)rt_malloc(sizeof(*p_msg));
+    if (NULL == p_msg)
+    {
+        LOG_E("Malloc app framework message failed");
+        return -RT_ENOMEM;
+    }
+
+    msg->tick = rt_tick_get();
+    *p_msg = *msg;
 
     //Disable input device in case of mailbox overflow at corner case.
     if (GUI_APP_MSG_MANUAL_GOBACK_ANIM != msg->msg_id)
@@ -174,27 +190,17 @@ static rt_err_t send_msg_to_gui_app_task(gui_app_msg_t *msg)
     else
         gui_app_enable_input_device_except_tp(false);
 
-
-    //Restore msg to allocated memmory
-    p_msg = (uint32_t *) rt_malloc(sizeof(gui_app_msg_t));
-    if (NULL == p_msg)
-    {
-        LOG_I("Malloc msg fail.");
-        RT_ASSERT(0);
-    }
-    else
-    {
-        msg->tick = rt_tick_get();
-        rt_memcpy(p_msg, msg, sizeof(gui_app_msg_t));
-    }
-
     //Send to mailbox
     err = rt_mb_send(&gui_app_mbx, (rt_uint32_t) p_msg);
 
     if (err != RT_EOK)
     {
-        LOG_I("send to gui_app_mbx err:%d", err);
-        RT_ASSERT(0);
+        rt_free(p_msg);
+        if (0 == gui_app_mbx.entry)
+        {
+            gui_app_enable_input_device(true);
+        }
+        LOG_E("send to gui_app_mbx err:%d", err);
     }
     else
     {
