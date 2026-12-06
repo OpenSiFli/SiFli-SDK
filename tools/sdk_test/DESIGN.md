@@ -60,7 +60,7 @@
 | 测试参数与凭据链（P1） | ✅ 完成：`testcase.yaml` 的 `params:`、fixture 类型契约、`params.yaml` 解析/下发/脱敏、`params check` / `binding check`、pytest 的 `params` 与 `dut.fixture_options`；设计见 [`docs/design/test_data_and_secrets.md`](../../docs/design/test_data_and_secrets.md) |
 | 资产链（P2） | ⬜ 设计态：清单 + 内容寻址存储 + `asset()` + `test assets` 均未实现 |
 | agent 侧执行秘密 / agent 认证（P3） | ⬜ 未实现 |
-| 需求 4（多设备） | 🟢 配对（N=2）已实现：testcase 的 `dut:` 列表、binding 的 `pairs:`、协议 4 的组分配与释放、pytest 的 `DutGroup`、报告的 `duts` / `<role>.log`；仪表控制台流同样已完成。i2c 合并用例见下一笔；can 的多 DUT 迁移、N>2 与组内复用未做 |
+| 需求 4（多设备） | 🟢 配对（N=2）已实现并上板：testcase 的 `dut:` 列表、binding 的 `pairs:`、协议 4 的组分配与释放、pytest 的 `DutGroup`、报告的 `duts` / `<role>.log`；仪表控制台流同样已完成。can 的多 DUT 迁移、N>2 与组内复用未做 |
 
 **自测怎么跑**（不需要硬件、不需要 Lab Agent）：
 
@@ -533,7 +533,8 @@ HAL_QSPIEX_WRITE_PAGE       plain:[]   _rom:[]          <- 完全不在表中
   **不代做复位**——只有套件知道一端何时就绪——任一步失败整组释放；`/release {group}` 释放整组，
   按成员 testbed id 释放也释放其所在整组（半对没有名字可以再回收）。pytest 插件按
   `SIFLI_TEST_DUTS_FILE` 提供 `DutGroup`（role → `Dut`，各自 console 与游标，失败消息带 role 前缀），
-  报告写 `duts` 与每个 role 的 `<role>.log`。i2c 的合并用例见下一笔；can 迁移、N>2、组内复用未做。
+  报告写 `duts` 与每个 role 的 `<role>.log`。i2c 的合并用例 `example/hal/i2c/pair` 已在
+  sf32lb52-lcd_52d + sf32lb52-lcd_a128r16 这一对上跑通；can 迁移、N>2、组内复用未做。
 - **I2C 双板**：一块板跑用例，另一块作为对端 fixture。对端板 = 一个 `fixture` + 一个 active driver。
 - **已实现：仪表的控制台流（2026-11）**。第二块板作为**仪表**接入，不是第二个 testbed：binding 的
   `connections[].console` 给出它自己的串口，`connection.options` 原样保留该配置；Lab Agent 的

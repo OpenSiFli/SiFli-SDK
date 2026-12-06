@@ -1,0 +1,41 @@
+# SPDX-FileCopyrightText: 2026 SiFli Technologies(Nanjing) Co., Ltd
+# SPDX-License-Identifier: Apache-2.0
+# One test for the i2c pair: example/hal/i2c/master on one board and
+# example/hal/i2c/slave on the other, wired SCL-SCL and SDA-SDA with a common
+# ground. On the 52x boards the example drives I2C2 on PA41 (SCL) and PA42 (SDA).
+#
+# Both ends are under test in one case: the master's transfer must succeed and
+# the data it reads back must be the slave's preset pattern, and the slave must
+# report the four bytes the master sent. The pair is a hardware fact declared in
+# the lab's binding (`pairs:`), so nothing here names a testbed; each role names
+# the platform it was verified on, and the agent matches those to the pair's
+# members.
+#
+# The i2c master loops its exchange every two seconds and the slave answers each
+# one, so the suite drains and waits for the next exchange rather than relying on
+# a reboot. `start_order` records that the slave's firmware has to be running
+# before the master is flashed; the suite is not told this order and only waits
+# for a repeatable exchange.
+
+tests:
+  - id: i2c_pair.exchange
+    description: exchange data between the i2c master and slave examples on a wired pair
+    harness: pytest
+    tags: [pytest, hal, i2c, pair]
+    timeout: 240
+    dut:
+      - role: master
+        project_dir: ../master/project
+        platform_allow:
+          - sf32lb52-lcd_52d
+          - sf32lb52-lcd_a128r16
+        integration_platforms: [sf32lb52-lcd_52d]
+      - role: slave
+        project_dir: ../slave/project
+        platform_allow:
+          - sf32lb52-lcd_52d
+          - sf32lb52-lcd_a128r16
+        integration_platforms: [sf32lb52-lcd_a128r16]
+    start_order: [slave, master]
+    harness_config:
+      pytest_root: pytest

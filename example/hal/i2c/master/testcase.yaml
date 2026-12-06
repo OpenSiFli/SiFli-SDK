@@ -7,8 +7,8 @@
 # On the 58 boards the example drives I2C6 on PB28 (SCL) and PB29 (SDA), which the DevKit-LCD
 # header exposes as IO3 and IO2; wire those two pins and GND between the two boards.
 # The boot case accepts either transmit result: with no slave on the bus the example prints
-# "Master transmit failed: <code>", which still proves the transfer was attempted. Only the .peer
-# case, which needs the slave board, requires "success".
+# "Master transmit failed: <code>", which still proves the transfer was attempted. The paired
+# case in example/hal/i2c/pair, which drives a real slave, requires "success".
 # Negative check: change one byte of the expected payload (e.g. 0x44 to 0x45), or wire SDA to the
 # wrong pad so the master cannot initialise; either way the record must fail.
 
@@ -49,27 +49,3 @@ tests:
         - '=== I2C Communication Test Start ==='
         - 'Master sending 4 bytes to slave 0x5A: 0x11 0x22 0x33 0x44'
         - 'Master transmit (success!|failed: [0-9]+)'
-
-  - id: i2c_master.peer
-    description: exchange data with the i2c slave example on the peer board
-    harness: console
-    tags: [console, hal, i2c, peer]
-    timeout: 120
-    project_dir: project
-    platform_allow:
-      - sf32lb52-lcd_n16r8
-      - sf32lb58-lcd_n16r32n1_dpi
-      - sf32lb58-lcd_n16r64n4
-      - sf32lb56-lcd_n16r12n1
-      - sf32lb57-lcd_n16r16_dpi
-    integration_platforms: [sf32lb57-lcd_n16r16_dpi]
-    harness_config:
-      record:
-        - 'Start I2C Master Demo!'
-        - 'I2C Master Init Success!'
-        - '=== I2C Communication Test Start ==='
-        - 'Master sending 4 bytes to slave 0x5A: 0x11 0x22 0x33 0x44'
-        - 'Master transmit success!'
-        - 'Master reading 4 bytes from slave 0x5A'
-        - 'Master receive success, data: 0xAA 0xBB 0xCC 0xDD'
-        - '=== I2C Communication Test End ==='
