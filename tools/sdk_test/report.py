@@ -80,7 +80,9 @@ def _instrument_log_stem(spec: str) -> str:
     return safe
 
 
-def instrument_log_names(specs: Iterable[str]) -> Dict[str, str]:
+def instrument_log_names(
+    specs: Iterable[str], taken: Iterable[str] = ()
+) -> Dict[str, str]:
     """One collision-free file name per spec, in the order given.
 
     Collisions are real even though they are rare: ``bt_peer:ble`` and a
@@ -93,9 +95,12 @@ def instrument_log_names(specs: Iterable[str]) -> Dict[str, str]:
     Comparison is case-insensitive, because the filesystem may be (Windows and
     macOS by default): ``Peer1`` and ``peer1`` are two instruments in the log
     format and one file on disk.
+
+    ``taken`` names files already assigned by the caller (a paired run's role
+    transcripts), so an instrument cannot overwrite one of them.
     """
     names: Dict[str, str] = {}
-    used = set()
+    used = {name.lower() for name in taken}
     for spec in specs:
         stem = _instrument_log_stem(spec)
         candidate = f"{stem}.log"
@@ -105,6 +110,35 @@ def instrument_log_names(specs: Iterable[str]) -> Dict[str, str]:
             counter += 1
         used.add(candidate.lower())
         names[spec] = candidate
+    return names
+
+
+def dut_log_names(roles: Iterable[str]) -> Dict[str, str]:
+    """One file name per role transcript, in the order given.
+
+    Same rules as an instrument's: a layer log's name is taken (a role called
+    ``device`` would otherwise overwrite the DUT's own transcript), and a name
+    Windows reserves is prefixed instead of written.
+    """
+    names: Dict[str, str] = {}
+    used = set()
+    layer_names = {name.lower() for name in _RESERVED_LOG_NAMES}
+    for role in roles:
+        safe = "".join(
+            char if char.isalnum() or char in "-_." else "-" for char in role
+        )
+        stem = (
+            f"role-{safe}"
+            if f"{safe}.log".lower() in layer_names or _is_reserved_stem(safe)
+            else safe
+        )
+        candidate = f"{stem}.log"
+        counter = 2
+        while candidate.lower() in used:
+            candidate = f"{stem}-{counter}.log"
+            counter += 1
+        used.add(candidate.lower())
+        names[role] = candidate
     return names
 
 
@@ -154,6 +188,15 @@ class TestResult:
     message: str = ""
     testbed_id: Optional[str] = None
     platform: Optional[str] = None
+    #: Per-role boards of a paired run, keyed by role: ``{"testbed", "platform"}``
+    #: each. A single-DUT run leaves this empty and ``testbed_id``/``platform``
+    #: stay the whole answer. When a pair's roles run on different platforms,
+    #: ``platform`` is empty: there is no single value to claim, and a consumer
+    #: that needs one reads it from here.
+    duts: Dict[str, Dict[str, str]] = field(default_factory=dict)
+    #: Each role's retained transcript, keyed by role, written beside
+    #: ``device.log`` as ``<role>.log``. Empty for a single-DUT run.
+    dut_logs: Dict[str, str] = field(default_factory=dict)
     #: What the harness made of the device's output -- its verdict, and for
     #: pytest the assertion text that says why. This is what the report and the
     #: console inlines, following twister, which inlines ``handler.log`` and
@@ -416,7 +459,8 @@ def instance_log_dir(out_dir: str, platform: str, instance_id: str) -> str:
 
 def write_instance_logs(out_dir: str, transcript: str, runner_log: str,
                         build_output: str = "",
-                        instrument_logs: Optional[Dict[str, str]] = None) -> str:
+                        instrument_logs: Optional[Dict[str, str]] = None,
+                        dut_logs: Optional[Dict[str, str]] = None) -> str:
     """Write this instance's logs; return the directory.
 
     Each file is one layer's own words, verbatim -- no header, no separator --
@@ -425,11 +469,16 @@ def write_instance_logs(out_dir: str, transcript: str, runner_log: str,
         build.log     what the compiler said
         device.log    what the device said
         runner.log    what the harness made of it
+        <role>.log    what one role of a paired run said (see below)
         <fixture>.log what an instrument the test drove said (see below)
 
     ``build.log`` is written only when there is something to write: a test run
     with ``--no-build`` never invoked a compiler, and an empty file would claim
     one ran and said nothing.
+
+    ``dut_logs`` maps a role to its retained console transcript, so a failing
+    pair can be read from both sides without re-running it. A single-DUT run
+    passes none: its transcript is ``device.log``.
 
     ``instrument_logs`` maps a declared fixture spec to its retained console
     transcript. Each becomes ``<fixture>.log`` in the same directory as
@@ -455,8 +504,15 @@ def write_instance_logs(out_dir: str, transcript: str, runner_log: str,
     with open(device_path, "w", encoding="utf-8", errors="replace") as handle:
         handle.write(transcript)
 
+    role_logs = dut_logs or {}
+    role_names = dut_log_names(role_logs)
+    for role, text in role_logs.items():
+        path = os.path.join(out_dir, role_names[role])
+        with open(path, "w", encoding="utf-8", errors="replace") as handle:
+            handle.write(text)
+
     logs = instrument_logs or {}
-    names = instrument_log_names(logs)
+    names = instrument_log_names(logs, taken=set(role_names.values()))
     for spec, text in logs.items():
         path = os.path.join(out_dir, names[spec])
         with open(path, "w", encoding="utf-8", errors="replace") as handle:
@@ -547,6 +603,17 @@ def _suite_to_dict(result: TestResult) -> Dict[str, Any]:
         suite["platform"] = result.platform
     if result.testbed_id:
         suite["testbed"] = result.testbed_id
+    if result.duts:
+        # Which board each role got. The report keeps names and platforms only:
+        # the transcripts live beside device.log, one file per role.
+        suite["duts"] = {
+            role: {
+                "testbed": str(entry.get("testbed", "")),
+                "platform": str(entry.get("platform", "")),
+            }
+            for role, entry in result.duts.items()
+        }
+        suite["dut_logs"] = list(dut_log_names(result.dut_logs).values())
     if result.out_dir:
         suite["out_dir"] = result.out_dir
     if result.stage:
@@ -565,8 +632,12 @@ def _suite_to_dict(result: TestResult) -> Dict[str, Any]:
         # Names only: the transcripts themselves live beside device.log, for the
         # same reason the device's does -- a report should not copy megabytes.
         # The whole set is named together so the report and the writer agree on
-        # a colliding pair.
-        names = instrument_log_names(result.instrument_logs)
+        # a colliding pair, and role transcripts are named first so an
+        # instrument cannot take a role's file.
+        names = instrument_log_names(
+            result.instrument_logs,
+            taken=set(dut_log_names(result.dut_logs).values()),
+        )
         suite["instrument_logs"] = [names[spec] for spec in result.instrument_logs]
 
     # The log is inlined for failures only, following twister: it makes a red
@@ -856,7 +927,17 @@ def format_result(result: TestResult, prefix: str = "") -> str:
     Shared by the end-of-run summary and by the line printed as each test
     finishes, so the two cannot drift into saying the same thing differently.
     """
-    target = f" on {result.testbed_id}" if result.testbed_id else ""
+    if result.testbed_id:
+        target = f" on {result.testbed_id}"
+    elif result.duts:
+        # A paired run occupies several boards; naming them is what lets a
+        # reader match the line to a bench without opening the report.
+        target = " on " + "+".join(
+            f"{role}@{entry.get('testbed', '')}"
+            for role, entry in result.duts.items()
+        )
+    else:
+        target = ""
     # The stage is shown only when something went wrong: on a pass it is always
     # "run" and would be noise on every line. On a failure it is the first thing
     # worth knowing -- a build that never produced a binary and a test that ran

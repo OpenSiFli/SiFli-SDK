@@ -60,7 +60,7 @@
 | 测试参数与凭据链（P1） | ✅ 完成：`testcase.yaml` 的 `params:`、fixture 类型契约、`params.yaml` 解析/下发/脱敏、`params check` / `binding check`、pytest 的 `params` 与 `dut.fixture_options`；设计见 [`docs/design/test_data_and_secrets.md`](../../docs/design/test_data_and_secrets.md) |
 | 资产链（P2） | ⬜ 设计态：清单 + 内容寻址存储 + `asset()` + `test assets` 均未实现 |
 | agent 侧执行秘密 / agent 认证（P3） | ⬜ 未实现 |
-| 需求 4（多设备） | 🟡 仪表控制台流已实现（第二块板作为 fixture，pytest 的 `bt_peer:ble`）；多 DUT 调度（`dut:` / `dut_client:`）未实现 |
+| 需求 4（多设备） | 🟢 配对（N=2）已实现：testcase 的 `dut:` 列表、binding 的 `pairs:`、协议 4 的组分配与释放、pytest 的 `DutGroup`、报告的 `duts` / `<role>.log`；仪表控制台流同样已完成。i2c 合并用例见下一笔；can 的多 DUT 迁移、N>2 与组内复用未做 |
 
 **自测怎么跑**（不需要硬件、不需要 Lab Agent）：
 
@@ -255,7 +255,7 @@ untracked 文件不算 dirty：这个仓库的 checkout 里堆着构建树和下
 |---|---|
 | `cli.py` + `tools/sdk_py_actions/test_ext.py` | 注册 `sdk.py test`（`CommandRegistry`，路径 `test`/`test/run`/`test/list`）。`test_ext.py` 只转发。 |
 | `discovery.py` | 从 `-T/--testsuite-root` 递归找 `testcase.yaml`，按 `common:` + `tests:` 展开为 `TestInstance`，ID = 相对路径 + tests 键（twister 规则）。 |
-| `schema/testcase.schema.json` | jsonschema 校验。字段对齐 twister：`tags / type / depends_on / platform_allow / platform_exclude / integration_platforms / extra_args / extra_configs / filter / build_only / timeout / harness / harness_config / min_flash / min_ram / slow / skip`；多设备另加 `dut:` / `dut_client:`。 |
+| `schema/testcase.schema.json` | jsonschema 校验，schema 是允许键的唯一来源：`id / description / tags / harness / harness_config / timeout / platform_allow / platform_exclude / integration_platforms / depends_on / extra_args / build_only / skip / project_dir / params`；多设备另加 `dut / start_order / platform_sets`（`dut_client` 未实现，见 TODO 表）。`type / min_flash / min_ram / slow / extra_configs / filter` 已移除、不再被接受。 |
 | `model.py` | `TestInstance` / `TestBed` / `FixtureRef` / `RunnerConfig` 数据类。 |
 | `binding.py` | 载入 binding/hardware-map YAML（testbed、console、connections、muxes），校验 fixture 引用存在；`check_fixture_contracts` 拒绝 binding 里出现 params 来源的选项。 |
 | `fixtures.py` | fixture 能力匹配、`fixture:name:param` 后缀解析（twister 语义）。参数化 fixture（契约含 `source: params`）要求 spec 精确相等。 |
@@ -320,7 +320,7 @@ untracked 文件不算 dirty：这个仓库的 checkout 里堆着构建树和下
 | `shell` | 没有 | 按序下发 `{command, regex, ordered, repeat}` 到 msh | 设计 |
 | `pytest` | 可选 | 用例目录自带 `test_*.py`，拿 `dut` fixture 自由编排（多设备/外部仪器）；解析 Unity 时用 `dut.expect_unity_test_output()` | 设计 |
 
-`harness_config` 键名沿用 twister：`fixture`、`record`、`pytest_root`、`pytest_args`、`dut_fixture`、`pytest_dut_client`；`unity` 另有 `prompt`（默认 `msh [^>\n]*>`，两种拼法都收）、`cmd`、`suite`、`autorun`。
+`harness_config` 键名沿用 twister：`fixture`、`record`、`pytest_root`、`pytest_args`；`unity` 另有 `prompt`（默认 `msh [^>\n]*>`，两种拼法都收）、`cmd`、`suite`、`autorun`。`dut_fixture` / `pytest_dut_client` 未实现，schema 不接受。
 
 **unity 为什么不让宿主发命令。** 发命令必须落在正确时刻，而**没有可靠的时刻**：
 `unity_run` 只在 shell 起来之后才有效，可没有任何东西能可靠地宣告那一刻——启动
@@ -520,9 +520,20 @@ HAL_QSPIEX_WRITE_PAGE       plain:[]   _rom:[]          <- 完全不在表中
 
 ---
 
-## 需求 4 的设计（多设备；仪表控制台已实现，多 DUT 调度未实现）
+## 需求 4 的设计（多设备：配对 N=2 已实现，仪表控制台已实现）
 
-- **多 DUT**：`testcase.yaml` 支持 `dut:` / `dut_client:` 列表（twister 语义），每项可带 `platform_allow`；`runner.py` **原子地**一次申请 N 个 testbed（按 testbed id 排序申请，避免死锁）；pytest 插件在 N>1 时把 `dut` 暴露成 list（pytest-embedded 风格）。
+- **多 DUT（已实现，N=2）**：`testcase.yaml` 用 `dut:` 列表声明 role，每个 role 有自己的 `project_dir`、
+  `platform_allow` / `platform_exclude`，`integration_platforms` 恰好一项（成对时它表示"验证过的组合"，
+  不是候选列表）；可选的 `start_order` 和 `platform_sets` 见 autotest guide 第 5 节。**配对的无序成员写在
+  binding 的 `pairs:`**（恰好 2 个、同 runner、`link` 仅记录），因为哪两块板接在一起是实验室的事实。
+  `runner.py` 为每个 role 构建；`BoardBackend.open_group` 在申请硬件之前打包全部镜像，经协议 4 的
+  `/allocate {roles}` 原子拿到整组（响应 `duts` 按 role 键），按 `start_order` 分三个阶段：全部 upload →
+  全部 `prepare(reset=False)` → 全部 `console_open`（不是每块板依次做完三步；reset=auto 的台架上先烧的那块
+  会先运行，而它的 console 要等所有成员烧完才打开，启动期只出现一次的输出可能错过），
+  **不代做复位**——只有套件知道一端何时就绪——任一步失败整组释放；`/release {group}` 释放整组，
+  按成员 testbed id 释放也释放其所在整组（半对没有名字可以再回收）。pytest 插件按
+  `SIFLI_TEST_DUTS_FILE` 提供 `DutGroup`（role → `Dut`，各自 console 与游标，失败消息带 role 前缀），
+  报告写 `duts` 与每个 role 的 `<role>.log`。i2c 的合并用例见下一笔；can 迁移、N>2、组内复用未做。
 - **I2C 双板**：一块板跑用例，另一块作为对端 fixture。对端板 = 一个 `fixture` + 一个 active driver。
 - **已实现：仪表的控制台流（2026-11）**。第二块板作为**仪表**接入，不是第二个 testbed：binding 的
   `connections[].console` 给出它自己的串口，`connection.options` 原样保留该配置；Lab Agent 的
@@ -532,7 +543,7 @@ HAL_QSPIEX_WRITE_PAGE       plain:[]   _rom:[]          <- 完全不在表中
   （`fixture: bt_peer:ble`，BLE 能力经 `bt_peer.ble.*` 暴露）。宿主实现位于
   `tools/sdk_test/instruments/`，与仪表固件之间是 `@info`/`@ok`/`@err`/`@evt` 行协议——
   命令集、规则与宿主 API 见 [`BT_PEER_DESIGN.md`](BT_PEER_DESIGN.md)。仪表不编译、不烧录、不复位——
-  固件由实验室固定。多 DUT 调度（`dut:` / `dut_client:`、一次申请 N 个 testbed）仍未实现。
+  固件由实验室固定。多 DUT 走上面那条配对路径；仪表是固定固件的第二块板，两者不互相替代。
 - **手机**：建模成 fixture（如 `fixture: android_phone:pixel_01`），由 runner 侧 driver 插件驱动（adb / BLE central），手机池化后按能力分配；多台手机＝同名 fixture 多实例，等价性由硬件团队保证。
 - **带外硬约束**（docx 强调两次）：mux/电源/复位**不得**用 MCU 自己的 IO 做控制信号，必须走 runner 的 relay/driver。`transport/relay.py` 与 fixture driver 接口就是为此预留。
 
@@ -628,8 +639,8 @@ HAL_QSPIEX_WRITE_PAGE       plain:[]   _rom:[]          <- 完全不在表中
 | `min_flash` / `min_ram` | twister 用它俩在构建后比对镜像大小，放不下就不调度 | 它需要**构建产物**的大小，所以只能放在构建**之后**——阶段一"构建前过滤"那条路够不着它 |
 | `slow` | twister 的 `--slow`：把慢用例排除在常规轮次之外 | 更自然的表达是加一个 `slow` **tag**（`tags` 已经能做筛选），不必再开一个字段 |
 | `type`（`unit`/`integration`/`functional`） | twister 按它分类筛选 | 分类已经有 `tags`，`type` 是第二个没人用的真相来源。真要加就先定清楚它和 `tags` 的分工 |
-| `dut` / `dut_client` | 多设备：一条用例需要第二块板（对端、仪器） | 设计见上面「需求 4」那节；**在那之前，多设备要走 `pytest` harness 自己编排** |
-| `harness_config.dut_fixture` / `pytest_dut_client` | 同上，pytest harness 侧的两个开关 | 与 `dut`/`dut_client` 一起实现 |
+| `dut_client` | 多设备：pytest harness 侧的第二个开关 | 配对已按 `dut:` 实现（见「需求 4」一节），没有单独的 client 角色；`dut` 本身已作为成对用例的字段回到 schema |
+| `harness_config.dut_fixture` / `pytest_dut_client` | 同上，pytest harness 侧的两个开关 | 未实现；成对用例已由 `dut:` 表达，这两个开关没有对应代码 |
 
 同一次清理还删掉了一个**构建期检查**（它不是配置字段，所以不走上面那张表）：
 `platforms.py` 的 `check_declaration`，连同只服务于它的 `unresolved`、`feature_symbol`

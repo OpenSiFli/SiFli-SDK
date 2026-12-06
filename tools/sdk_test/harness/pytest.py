@@ -53,6 +53,12 @@ ENV_TESTBED_ID = "SIFLI_TEST_TESTBED_ID"
 ENV_PLATFORM = "SIFLI_TEST_PLATFORM"
 #: Directory holding the build outputs, so a test can find artifacts.
 ENV_BUILD_DIR = "SIFLI_TEST_BUILD_DIR"
+#: Path of the runner-written JSON naming the board each role of a paired run
+#: got: ``[{"role", "testbed_id", "platform", "build_dir", "case_id"}, ...]``.
+#: Set instead of the flat coordinates above when the case has several roles;
+#: one file rather than one variable per role, so a role named like a framework
+#: variable cannot collide with it.
+ENV_DUTS_FILE = "SIFLI_TEST_DUTS_FILE"
 #: Directory the testcase.yaml lives in.
 ENV_TESTCASE_DIR = "SIFLI_TEST_TESTCASE_DIR"
 #: The fixture specs this instance declared (comma-separated), so a suite can
@@ -70,6 +76,23 @@ ENV_OUT_DIR = "SIFLI_TEST_OUT_DIR"
 #: module still owns the environment contract. Values travel through the file,
 #: not the environment, so they do not leak into unrelated child processes.
 #: ``ENV_DATA_FILE`` (imported above) is the name used here.
+
+#: Every variable this module sets for the suite. The child process inherits
+#: this process's environment, so they are cleared before this run's values are
+#: applied: a coordinate left by an outer run (a pytest suite that starts
+#: another run) would otherwise point the suite at a board it does not hold.
+COORDINATE_VARS = (
+    ENV_AGENT_URL,
+    ENV_TESTBED_ID,
+    ENV_PLATFORM,
+    ENV_BUILD_DIR,
+    ENV_DUTS_FILE,
+    ENV_TESTCASE_DIR,
+    ENV_FIXTURES,
+    ENV_CASE_ID,
+    ENV_OUT_DIR,
+    ENV_DATA_FILE,
+)
 
 #: Extra wall-clock margin granted to the pytest subprocess over the harness
 #: timeout, so that pytest's own diagnostics survive long enough to be captured.
@@ -115,12 +138,45 @@ def plugin_env(
         env[ENV_TESTBED_ID] = context.testbed_id
     if context.build_dir:
         env[ENV_BUILD_DIR] = context.build_dir
-    if instance.platform or context.platform:
+    if context.duts_file:
+        env[ENV_DUTS_FILE] = context.duts_file
+    # A paired run has no single platform, even when every role happens to sit
+    # on the same one: the coordinates are per role in the DUTS file, and a
+    # flat value here would invite a suite to read one board's for both.
+    if not context.duts_file and (instance.platform or context.platform):
         env[ENV_PLATFORM] = str(instance.platform or context.platform)
     if context.data_file:
         env[ENV_DATA_FILE] = context.data_file
     if context.out_dir:
         env[ENV_OUT_DIR] = context.out_dir
+    return env
+
+
+def child_env(
+    instance: "TestInstance",
+    context: Optional["RunContext"] = None,
+) -> Dict[str, str]:
+    """The complete environment for the pytest subprocess.
+
+    It starts from this process's environment -- the suite still needs PATH and
+    the like -- but every variable this module owns is removed first and then
+    re-set from ``context``. A paired run therefore has no single testbed,
+    platform or build directory in the environment (there is no one value to
+    put there); the roles are in ``SIFLI_TEST_DUTS_FILE``.
+    """
+    env = dict(os.environ)
+    for name in COORDINATE_VARS:
+        env.pop(name, None)
+    env.update(plugin_env(instance, context))
+    # Keep the emitted output stable and free of a user's own pytest settings.
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    # The suite prints the DUT transcript, which carries logs that are not in
+    # the console code page (Chinese text, ANSI reset codes). Pin both sides to
+    # UTF-8: without this, subprocess's reader thread dies with a
+    # UnicodeDecodeError on a GBK Windows console and the harness reports
+    # "pytest exited with 1" with no output at all.
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUTF8"] = "1"
     return env
 
 
@@ -235,17 +291,7 @@ def run(
     ensure_available(interpreter)
 
     command = build_command(instance, root, interpreter)
-    env = dict(os.environ)
-    env.update(plugin_env(instance, context))
-    # Keep the emitted output stable and free of a user's own pytest settings.
-    env["PYTHONDONTWRITEBYTECODE"] = "1"
-    # The suite prints the DUT transcript, which carries logs that are not in
-    # the console code page (Chinese text, ANSI reset codes). Pin both sides to
-    # UTF-8: without this, subprocess's reader thread dies with a
-    # UnicodeDecodeError on a GBK Windows console and the harness reports
-    # "pytest exited with 1" with no output at all.
-    env["PYTHONIOENCODING"] = "utf-8"
-    env["PYTHONUTF8"] = "1"
+    env = child_env(instance, context)
 
     try:
         completed = subprocess.run(

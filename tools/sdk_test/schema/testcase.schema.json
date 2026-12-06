@@ -105,7 +105,33 @@
         "pytest_args": { "$ref": "#/$defs/stringList" }
       }
     },
-    "testEntry": {
+    "dutEntry": {
+      "description": "One role of a multi-DUT test. A paired test builds each role from its own project and runs it on its own board, so the fields that name a project or gate a platform live here rather than on the test entry.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["role"],
+      "properties": {
+        "role": {
+          "description": "The name the suite indexes the group by (`dut[\"master\"]`), unique within one test, and also the name of that role's log file.",
+          "type": "string",
+          "minLength": 1
+        },
+        "project_dir": {
+          "description": "Directory containing the SConstruct to build for this role, relative to the testcase file. Defaults to the same conventions as the single-DUT field.",
+          "type": "string"
+        },
+        "platform_allow": { "$ref": "#/$defs/stringList" },
+        "platform_exclude": { "$ref": "#/$defs/stringList" },
+        "integration_platforms": {
+          "description": "At most one entry: for a paired test this states the combination that was actually verified, not a list of candidates. Naming several would silently turn one test into a cartesian product of boards. Use `platform_sets` to list more than one combination.",
+          "type": "array",
+          "maxItems": 1,
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "singleDutEntry": {
+      "description": "A single-DUT test: one project, one board.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -126,26 +152,81 @@
           "description": "Directory containing the SConstruct to build, relative to the testcase file. Defaults to the testcase directory, or its `project` subdirectory.",
           "type": "string"
         },
-        "params": {
-          "description": "Values this test needs from the runner-side params file. A scalar is a default; an object declares how a supplied value must be treated: {required: true} must be present, {secret: true} must never appear in a log or report. An object must state at least one of `required` or `secret`, and it must be true - an empty mapping, or one whose flags are all false, declares nothing. Fixture options are derived from `harness_config.fixture` and the fixture type contract instead.",
-          "type": "object",
-          "additionalProperties": {
-            "oneOf": [
-              { "type": ["string", "number", "boolean", "null"] },
-              {
-                "description": "How a supplied value must be treated. At least one of `required` or `secret` must be true; an all-false object is rejected by discovery.",
-                "type": "object",
-                "minProperties": 1,
-                "additionalProperties": false,
-                "properties": {
-                  "required": { "type": "boolean" },
-                  "secret": { "type": "boolean" }
-                }
-              }
-            ]
+        "params": { "$ref": "#/$defs/paramsDeclaration" }
+      }
+    },
+    "multiDutEntry": {
+      "description": "A test that needs several physically wired boards. Only the pytest harness can drive more than one device, so the harness field is restricted to it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["dut"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "description": { "type": "string" },
+        "tags": { "$ref": "#/$defs/stringList" },
+        "harness": {
+          "description": "Only `pytest`: the other harnesses take one console and cannot bring up a second device.",
+          "type": "string",
+          "enum": ["pytest"]
+        },
+        "harness_config": { "$ref": "#/$defs/harnessConfig" },
+        "timeout": { "type": "integer", "minimum": 1 },
+        "depends_on": { "$ref": "#/$defs/stringList" },
+        "extra_args": { "$ref": "#/$defs/stringList" },
+        "build_only": { "type": "boolean" },
+        "skip": { "type": "boolean" },
+        "params": { "$ref": "#/$defs/paramsDeclaration" },
+        "dut": {
+          "description": "The roles this test needs. A role names its own project and platforms; the instance-level project/platform fields are not allowed beside it. A pair is two boards, so at most two roles are supported.",
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 2,
+          "items": { "$ref": "#/$defs/dutEntry" }
+        },
+        "start_order": {
+          "description": "Order the suite should bring the roles up in. Every role exactly once; omitted means declaration order.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "platform_sets": {
+          "description": "Explicit role -> platform combinations, one planned run each. Each entry must name every role exactly once. Mutually exclusive with per-role `integration_platforms`.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "minProperties": 1,
+            "additionalProperties": { "type": "string", "minLength": 1 }
           }
         }
       }
+    },
+    "paramsDeclaration": {
+      "description": "Values this test needs from the runner-side params file. A scalar is a default; an object declares how a supplied value must be treated: {required: true} must be present, {secret: true} must never appear in a log or report. An object must state at least one of `required` or `secret`, and it must be true - an empty mapping, or one whose flags are all false, declares nothing. Fixture options are derived from `harness_config.fixture` and the fixture type contract instead.",
+      "type": "object",
+      "additionalProperties": {
+        "oneOf": [
+          { "type": ["string", "number", "boolean", "null"] },
+          {
+            "description": "How a supplied value must be treated. At least one of `required` or `secret` must be true; an all-false object is rejected by discovery.",
+            "type": "object",
+            "minProperties": 1,
+            "additionalProperties": false,
+            "properties": {
+              "required": { "type": "boolean" },
+              "secret": { "type": "boolean" }
+            }
+          }
+        ]
+      }
+    },
+    "testEntry": {
+      "description": "A single-DUT test, or a multi-DUT one. The two are mutually exclusive: a test either names an instance-level project and platforms, or a `dut` list of roles that do.",
+      "oneOf": [
+        { "$ref": "#/$defs/singleDutEntry" },
+        { "$ref": "#/$defs/multiDutEntry" }
+      ]
     },
     "testEntryWithId": {
       "allOf": [

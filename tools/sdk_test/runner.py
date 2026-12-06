@@ -20,10 +20,12 @@ means the runner never needs to know how a build is spelled.
 
 from __future__ import annotations
 
+import json
 import os
 import time
 from dataclasses import dataclass
 from dataclasses import field
+from dataclasses import replace
 from typing import Any
 from typing import Callable
 from typing import Dict
@@ -48,6 +50,8 @@ from .fixtures import unregistered_fixture_types
 from .harness import RunContext
 from .harness import run as run_harness
 from .harness import unity
+from .model import DutPlan
+from .model import DutSpec
 from .model import TestInstance
 from .platforms import load_platform_features
 from .platforms import unsatisfied
@@ -93,6 +97,13 @@ def canonical_board_name(platform: str) -> str:
 def is_project_dir(path: str) -> bool:
     return all(
         os.path.isfile(os.path.join(path, marker)) for marker in _PROJECT_MARKERS
+    )
+
+
+def platforms_key(platforms: Dict[str, str], separator: str) -> str:
+    """``role@platform`` pairs in one string, in the order the roles were declared."""
+    return separator.join(
+        f"{role}@{platform}" for role, platform in platforms.items()
     )
 
 
@@ -198,6 +209,11 @@ class PlannedRun:
     answers it is the Lab Agent's to choose -- at the moment hardware is
     requested, from its own configuration -- so the plan has no testbed to name
     and the runner learns the board's id from the session it opens.
+
+    A paired test resolves to one platform *per role* (:attr:`platforms`) and
+    one build per role (:attr:`duts`). The single-valued fields then describe
+    the single-DUT case; for a pair, :attr:`platform` is the platform every role
+    shares, or empty when they differ -- there is no single value to claim.
     """
 
     instance: TestInstance
@@ -216,10 +232,35 @@ class PlannedRun:
     #: instance, including those whose harness ignores the values, so a missing
     #: required key fails before a build).
     resolved: Optional[params.ResolvedParams] = None
+    #: role -> platform, empty for a single-DUT run.
+    platforms: Dict[str, str] = field(default_factory=dict)
+    #: role -> where that role's firmware is built, empty for a single-DUT run.
+    duts: Dict[str, DutPlan] = field(default_factory=dict)
 
     @property
     def id(self) -> str:
         return self.instance.id
+
+    @property
+    def platform_label(self) -> str:
+        """The platforms this run occupies, for a one-line listing."""
+        if not self.platforms:
+            return self.platform
+        return platforms_key(self.platforms, ", ")
+
+    def build_targets(self) -> List[DutPlan]:
+        """Every build this run needs, in the order it runs them."""
+        if self.duts:
+            return list(self.duts.values())
+        return [
+            DutPlan(
+                role="",
+                platform=self.platform,
+                build_dir=self.build_dir,
+                project_dir=self.project_dir,
+                board=self.board,
+            )
+        ]
 
 
 @dataclass
@@ -317,6 +358,41 @@ class TestRunner:
             return [self.options.platform]
         return list(instance.integration_platforms)
 
+    def planned_combinations(
+        self, instance: TestInstance
+    ) -> List[Dict[str, str]]:
+        """The role -> platform combinations this instance would run.
+
+        ``--platform`` overrides every role, which makes the combination (X, X):
+        the field stays single-valued, and for a paired test it applies to all
+        roles. Otherwise ``platform_sets`` names the combinations that were
+        wired, one run each; without it, the combination is the single
+        ``integration_platforms`` entry each role named, and a role that names
+        none is refused by name rather than guessed at.
+        """
+        roles = [dut.role for dut in instance.duts]
+        if self.options.platform:
+            return [{role: self.options.platform for role in roles}]
+        if instance.platform_sets:
+            return [dict(entry) for entry in instance.platform_sets]
+
+        combination: Dict[str, str] = {}
+        unnamed: List[str] = []
+        for dut in instance.duts:
+            if len(dut.integration_platforms) == 1:
+                combination[dut.role] = dut.integration_platforms[0]
+            else:
+                unnamed.append(dut.role)
+        if unnamed:
+            named = ", ".join(f'"{role}"' for role in unnamed)
+            raise BackendError(
+                f'"{instance.id}": role(s) {named} name no single platform. A '
+                'paired test gives each role exactly one "integration_platforms" '
+                'entry, a "platform_sets" combination, or --platform on the '
+                "command line."
+            )
+        return [combination]
+
     def filter_reason(self, instance: TestInstance, platform: str) -> Optional[str]:
         """Why this instance cannot run on this platform, or ``None``.
 
@@ -351,6 +427,23 @@ class TestRunner:
                     f"(it declares: {declared})")
         return None
 
+    def filter_role_reason(
+        self, instance: TestInstance, dut: DutSpec, platform: str
+    ) -> Optional[str]:
+        """Why one role cannot run on ``platform``, with the role named.
+
+        The allow/exclude rule is the instance's own, applied to the role's
+        lists -- one rule, not a second copy -- and the reason is prefixed so a
+        paired plan says which end was refused.
+        """
+        per_role = replace(
+            instance,
+            platform_allow=list(dut.platform_allow),
+            platform_exclude=list(dut.platform_exclude),
+        )
+        reason = self.filter_reason(per_role, platform)
+        return f'role "{dut.role}": {reason}' if reason else None
+
     def make_planned_run(self, instance: TestInstance, platform: str) -> PlannedRun:
         """Everything needed to build and open one (instance, platform) pair."""
         instance.platform = platform
@@ -383,6 +476,79 @@ class TestRunner:
         self.check_registry(planned)
         return planned
 
+    def make_planned_run_group(
+        self, instance: TestInstance, combination: Dict[str, str]
+    ) -> PlannedRun:
+        """Everything needed to build and open one role -> platform combination."""
+        # The same --backend the single-DUT path honours, checked before any
+        # build: deriving the backend from the platforms would silently run on
+        # hardware after the user asked for a simulator.
+        if self.options.backend and self.options.backend != "board":
+            raise BackendError(
+                f'"{instance.id}": --backend {self.options.backend} was '
+                "requested, but a paired run needs boards through one Lab "
+                "Agent; only the board backend can hold a pair"
+            )
+        platforms = [combination[dut.role] for dut in instance.duts]
+        backends = {select_backend_name(platform) for platform in platforms}
+        if len(backends) != 1:
+            raise BackendError(
+                f'"{instance.id}": its roles run on platforms needing different '
+                f"backends ({', '.join(sorted(backends))}); a paired run stays on "
+                "one kind of target"
+            )
+        backend = backends.pop()
+        if backend != "board":
+            raise BackendError(
+                f'"{instance.id}": a paired run needs boards through one Lab '
+                f'Agent; the "{backend}" backend cannot hold a pair'
+            )
+
+        # Resolved once for the instance, as for a single-DUT run: params and
+        # fixture options are declared per test, not per role.
+        resolved = (
+            params.ResolvedParams()
+            if instance.skip
+            else self.resolve_instance_params(instance, platforms[0])
+        )
+        for warning in resolved.warnings:
+            self._echo(f"[warn]  {instance.id}: {warning}")
+
+        duts: Dict[str, DutPlan] = {}
+        for dut in instance.duts:
+            platform = combination[dut.role]
+            try:
+                project_dir = find_project_dir(
+                    replace(instance, project_dir=dut.project_dir)
+                )
+            except DiscoveryError as exc:
+                raise DiscoveryError(f'role "{dut.role}": {exc}') from exc
+            board = canonical_board_name(platform)
+            duts[dut.role] = DutPlan(
+                role=dut.role,
+                platform=platform,
+                project_dir=project_dir,
+                build_dir=os.path.join(project_dir, f"build_{board}"),
+                board=board,
+            )
+
+        platforms_map = {dut.role: combination[dut.role] for dut in instance.duts}
+        return PlannedRun(
+            instance=instance,
+            # Empty when the roles disagree, which is exactly what the report
+            # rule asks for: there is no single platform to claim.
+            platform=platforms[0] if len(set(platforms)) == 1 else "",
+            backend=backend,
+            project_dir="",
+            build_dir="",
+            out_dir=report.instance_log_dir(
+                self._run_dir, platforms_key(platforms_map, "+"), instance.id
+            ),
+            resolved=resolved,
+            platforms=platforms_map,
+            duts=duts,
+        )
+
     def resolve_instance_params(
         self, instance: TestInstance, platform: str
     ) -> params.ResolvedParams:
@@ -414,6 +580,10 @@ class TestRunner:
         manifest belonging to another board.
         """
         instance = planned.instance
+        if planned.duts:
+            # A paired run is pytest-only (discovery refuses any other harness),
+            # and has one build per role rather than one manifest.
+            return
         if instance.harness != "unity":
             return
 
@@ -476,6 +646,30 @@ class TestRunner:
         is refused by name rather than guessed at.
         """
         self.check_fixture_terms(instance)
+        planned: List[PlannedRun] = []
+        filtered: List[FilteredRun] = []
+
+        if instance.duts:
+            # One run per role -> platform combination, and a combination the
+            # case's own gates refuse is reported, not dropped -- the same rule
+            # as the single-DUT half below.
+            for combination in self.planned_combinations(instance):
+                reasons: List[str] = []
+                refused = ""
+                for dut in instance.duts:
+                    platform = combination[dut.role]
+                    reason = self.filter_role_reason(instance, dut, platform)
+                    if reason:
+                        reasons.append(reason)
+                        refused = refused or platform
+                if reasons:
+                    filtered.append(
+                        FilteredRun(instance, refused, "; ".join(reasons))
+                    )
+                    continue
+                planned.append(self.make_planned_run_group(instance, combination))
+            return planned, filtered
+
         wanted = self.planned_platforms(instance)
         if not wanted:
             raise BackendError(
@@ -484,8 +678,6 @@ class TestRunner:
                 f"command line."
             )
 
-        planned: List[PlannedRun] = []
-        filtered: List[FilteredRun] = []
         for platform in wanted:
             reason = self.filter_reason(instance, platform)
             if reason:
@@ -613,7 +805,15 @@ class TestRunner:
         the harness's own timeout is the window -- but it is a thinner
         guarantee, and it is why a writing harness is refused without it.
         """
-        name = f"{session.testbed_id} ({platform})"
+        # A group has no single testbed to name, and one confirmation has to
+        # say which of its boards is the one waiting for a person.
+        if session.testbed_id:
+            name = f"{session.testbed_id} ({platform})"
+        else:
+            name = getattr(session, "group", None) or "the group"
+        manual_members = getattr(session, "manual_members", None)
+        if manual_members:
+            name = f"{name}: {', '.join(manual_members)}"
 
         if self._confirm is None:
             # Usually there is nothing to do: a UART download ends by booting
@@ -635,7 +835,7 @@ class TestRunner:
             f"[reset] {name} has no probe. Press the board's RESET button if it "
             f"has not already booted, {action}"
         ):
-            self._echo(f"[skip]  {session.testbed_id}: the boot was not confirmed")
+            self._echo(f"[skip]  {name}: the boot was not confirmed")
             return False
 
         return True
@@ -672,7 +872,14 @@ class TestRunner:
         data_file: Optional[str] = None
         try:
             if self.options.build:
-                self._echo(f"[build] {instance.id} for {planned.platform}")
+                if planned.duts:
+                    for target in planned.build_targets():
+                        self._echo(
+                            f"[build] {instance.id} role {target.role} for "
+                            f"{target.platform}"
+                        )
+                else:
+                    self._echo(f"[build] {instance.id} for {planned.platform}")
                 # Set before the call, not after: a stage records how far the
                 # run got, so the one that raises is the one that must stick.
                 result.stage = report.STAGE_BUILD
@@ -691,18 +898,26 @@ class TestRunner:
                 return result
 
             result.stage = report.STAGE_OPEN
+            # A paired run only exists on boards -- the plan refuses any other
+            # backend -- so it always goes through the agent.
+            host = not planned.duts and is_host_platform(planned.platform)
             backend = create_backend(
                 planned.backend,
-                None if is_host_platform(planned.platform) else self._agent(),
+                None if host else self._agent(),
             )
             self._echo(f"[run]   {instance.id} via {backend.name}")
-            session = backend.open(
-                instance,
-                planned.platform,
-                build_dir=planned.build_dir,
-                holder=self._holder(),
-                will_confirm_boot=self._confirm is not None,
-            )
+            if planned.duts:
+                session = backend.open_group(
+                    instance, planned.duts, holder=self._holder()
+                )
+            else:
+                session = backend.open(
+                    instance,
+                    planned.platform,
+                    build_dir=planned.build_dir,
+                    holder=self._holder(),
+                    will_confirm_boot=self._confirm is not None,
+                )
             result.testbed_id = session.testbed_id or result.testbed_id
             result.platform = session.platform or result.platform
             # One run talks to one agent in practice, so the first session that
@@ -711,6 +926,17 @@ class TestRunner:
             if session.agent_revision and not self._agent_revision:
                 self._agent_revision = session.agent_revision
 
+            duts_file: Optional[str] = None
+            if planned.duts:
+                result.duts = {
+                    role: {"testbed": dut.testbed_id, "platform": dut.platform}
+                    for role, dut in session.duts.items()
+                }
+                # Written before the suite starts: it is how the suite learns
+                # which board each role got. The file lives with this instance's
+                # evidence and carries no secret, unlike the params file.
+                duts_file = self._write_duts_file(planned, session)
+
             context = RunContext(
                 python_exe=self.options.python_exe,
                 agent_url=self.options.agent_url,
@@ -718,6 +944,7 @@ class TestRunner:
                 build_dir=planned.build_dir,
                 platform=result.platform,
                 out_dir=planned.out_dir,
+                duts_file=duts_file,
             )
             timeout = float(self.options.timeout or instance.timeout)
 
@@ -787,6 +1014,27 @@ class TestRunner:
         params.redact_outcome(outcome, secrets)
         params.redact_result(result, secrets)
 
+    def _write_duts_file(self, planned: PlannedRun, session: Any) -> str:
+        """Write the per-role coordinates a paired suite reads.
+
+        One JSON file rather than one environment variable per role: a role has
+        a name the testcase chose, and an environment variable per role would
+        let it collide with the framework's own. The path is the instance's
+        evidence directory, so the file stays next to the logs it explains.
+        """
+        entries = [
+            {
+                "role": role,
+                "testbed_id": dut.testbed_id,
+                "platform": dut.platform,
+                "build_dir": planned.duts[role].build_dir,
+                "case_id": planned.instance.id,
+            }
+            for role, dut in session.duts.items()
+        ]
+        path = os.path.join(planned.out_dir, "duts.json")
+        return report.write_text(path, json.dumps(entries, indent=2))
+
     def _capture_transcript(
         self, session: Any, result: TestResult, planned: "PlannedRun"
     ) -> None:
@@ -807,6 +1055,16 @@ class TestRunner:
             return
         result.transcript = getattr(session, "transcript", "") or ""
         result.dropped = int(getattr(session, "dropped", 0) or 0)
+        per_role = getattr(session, "dut_transcripts", None)
+        if per_role is not None:
+            try:
+                result.dut_logs = dict(per_role())
+            except Exception as exc:  # noqa: BLE001 - evidence, not the verdict
+                # The verdict is already settled; a missing per-role log is
+                # recorded rather than allowed to fail the case.
+                result.capture_warnings.append(
+                    f"per-role transcripts unavailable: {exc}"
+                )
         self._capture_instrument_transcripts(session, result, planned)
 
     def _capture_instrument_transcripts(
@@ -862,6 +1120,7 @@ class TestRunner:
                 self._runner_log(planned, result, outcome),
                 build_output=result.build_output,
                 instrument_logs=result.instrument_logs,
+                dut_logs=result.dut_logs,
             )
             result.out_dir = planned.out_dir
         except OSError as exc:
@@ -893,15 +1152,26 @@ class TestRunner:
 
         lines = [
             f"instance:   {result.id}",
-            f"platform:   {result.platform or planned.platform}    board: {planned.board}",
+            f"platform:   {result.platform or planned.platform or '-'}"
+            f"    board: {planned.board or '-'}",
             f"backend:    {planned.backend}",
             f"harness:    {instance.harness}",
             f"status:     {result.status}    stage: {result.stage or '-'}"
             f"    duration: {result.duration:.1f}s",
         ]
-        if result.testbed_id:
+        if planned.duts:
+            for role, dut in planned.duts.items():
+                entry = result.duts.get(role, {})
+                lines.append(
+                    f"role {role}:    {dut.platform}    testbed: "
+                    f"{entry.get('testbed', '-')}    build: {dut.build_dir}"
+                )
+            if instance.start_order:
+                lines.append(f"start order: {', '.join(instance.start_order)}")
+        elif result.testbed_id:
             lines.append(f"testbed:    {result.testbed_id}")
-        lines.append(f"build dir:  {planned.build_dir}")
+        if not planned.duts:
+            lines.append(f"build dir:  {planned.build_dir}")
         lines.append(f"console:    {console}")
         # Named here so a reader of the narrative is not left wondering whether
         # a build ran at all: the file is absent under --no-build, and a build
@@ -959,13 +1229,31 @@ class TestRunner:
         # compile-time injection of one. The variables are removed for the
         # duration of the call so the compiler (and everything it spawns)
         # cannot see them.
-        with params.stripped_param_environment():
-            return self._build_fn(
-                planned.project_dir,
-                planned.board or planned.platform,
-                list(planned.instance.extra_args),
-                self.options.jobs,
-            )
+        outputs: List[str] = []
+        for target in planned.build_targets():
+            if target.role:
+                # Named before the call too: a build that fails must still say
+                # whose project it was.
+                outputs.append(f'role "{target.role}" ({target.platform}):')
+            try:
+                with params.stripped_param_environment():
+                    output = self._build_fn(
+                        target.project_dir,
+                        target.board or target.platform,
+                        list(planned.instance.extra_args),
+                        self.options.jobs,
+                    )
+            except BuildError as exc:
+                # Keep what earlier roles produced and this role's own compiler
+                # output: the runner files this whole string as build.log.
+                if exc.output:
+                    outputs.append(exc.output)
+                detail = (
+                    f'role "{target.role}": {exc}' if target.role else str(exc)
+                )
+                raise BuildError(detail, output="\n".join(outputs)) from exc
+            outputs.append(output)
+        return "\n".join(outputs)
 
     def run(self) -> RunSummary:
         summary = RunSummary(root=self.options.testsuite_root, out_dir=self._run_dir)
@@ -1016,7 +1304,7 @@ class TestRunner:
         ]
         if scheduled:
             self._echo(report.format_manifest([
-                (index, len(scheduled), run.instance.id, run.platform,
+                (index, len(scheduled), run.instance.id, run.platform_label,
                  run.instance.harness)
                 for index, (_instance, run) in enumerate(scheduled, start=1)
             ], turned_away))
@@ -1077,7 +1365,7 @@ class TestRunner:
                 self._echo("")
                 self._echo(report.separator(
                     f"[{done}/{total}] {planned.instance.id}  "
-                    f"({planned.platform}, {planned.instance.harness})"
+                    f"({planned.platform_label}, {planned.instance.harness})"
                 ))
                 result = self.run_one(planned)
                 # And the verdict here, not only in the closing summary: a run

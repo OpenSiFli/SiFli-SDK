@@ -104,12 +104,12 @@ class TestProtocol(SdkTestCase):
         self.assertGreater(version.PROTOCOL, 0)
 
     def test_the_protocol_number_matches_the_current_interface(self):
-        # 3: a parameterized fixture's spec is an identity, not a capability
-        # set. An agent speaking 2 would satisfy a request with a superset spec
-        # and the SDK would resolve the wrong params keys -- wrong results, not
-        # an error. Update this assertion and the comment in version.py when the
-        # number moves.
-        self.assertEqual(version.PROTOCOL, 3)
+        # 4: an allocation is a group -- `/allocate` takes roles and answers
+        # with a per-role `duts` table, and `/release` takes the group name. An
+        # agent speaking 3 answers with a single `testbed_id`, which this side
+        # cannot read as "the board each role got". Update this assertion and
+        # the comment in version.py when the number moves.
+        self.assertEqual(version.PROTOCOL, 4)
 
 
 if __name__ == "__main__":

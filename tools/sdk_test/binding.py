@@ -41,6 +41,14 @@ Shape (see ``examples/binding.local.yaml``)::
             type: relay
             channel_num: 4
 
+    # Two boards wired to each other, for a test that needs both ends. The
+    # members are unordered -- allocation matches them against the test's roles
+    # by trying every permutation -- and `link` is a note for a human.
+    pairs:
+      - id: i2c_pair_01
+        members: [sf32lb52-lcd_52d_01, sf32lb52-lcd_a128r16_01]
+        link: {bus: i2c, signals: [SCL: PB28, SDA: PB29, GND]}
+
 A binding does not state what a board *can do*. That is stated once, by the
 board, in ``customer/boards/<board>/<core>/features.yaml``; a binding states only
 what is wired to it. Two files stating the same fact is what let them disagree.
@@ -64,6 +72,7 @@ from .fixtures import parse_fixture_ref
 from .model import Connection
 from .model import ConsoleConfig
 from .model import Mux
+from .model import PairGroup
 from .model import TestBed
 
 DEFAULT_BAUD = 1000000
@@ -198,6 +207,99 @@ def parse_binding(data: Any, source: str = "<memory>") -> List[TestBed]:
         seen.add(testbed.id)
 
     return testbeds
+
+
+def parse_pairs(
+    data: Any, testbeds: List[TestBed], source: str = "<memory>"
+) -> List[PairGroup]:
+    """Parse the optional top-level ``pairs:`` block.
+
+    A pair is a hardware fact: these boards are wired to each other. It is
+    separate from ``testbed`` for the same reason a connection is: a test case
+    never names one, and the lab is the only side that knows. The rule stated
+    here -- exactly two members, each in at most one group, both on the same
+    runner -- is all the framework can check; electrical compatibility is the
+    lab's business and is recorded in ``link`` for a human, not driven from it.
+    """
+    if not isinstance(data, dict):
+        return []
+    entries = data.get("pairs")
+    if entries is None:
+        return []
+    if not isinstance(entries, list):
+        raise BindingError(f'{source}: "pairs" must be a list')
+
+    known = {testbed.id: testbed for testbed in testbeds}
+    claimed: Dict[str, str] = {}
+    pairs: List[PairGroup] = []
+    seen: set = set()
+
+    for index, entry in enumerate(entries):
+        where = f"pairs[{index}]"
+        mapping = _require_mapping(entry, where)
+        pair_id = mapping.get("id")
+        if not pair_id:
+            raise BindingError(f'{where} needs an "id"')
+        pair_id = str(pair_id)
+        if pair_id in seen:
+            raise BindingError(f'{source}: duplicate pair id "{pair_id}"')
+        if pair_id in known:
+            # `/release {group}` would otherwise be ambiguous: the same string
+            # names one board and one group, and releasing the wrong one is a
+            # silent loss of somebody's bench.
+            raise BindingError(
+                f'{source}: pair id "{pair_id}" is also a testbed id; group and '
+                "testbed names have to be distinct"
+            )
+        seen.add(pair_id)
+
+        members = mapping.get("members")
+        if not isinstance(members, list) or len(members) != 2:
+            raise BindingError(
+                f'{where} ("{pair_id}") needs "members" listing exactly two '
+                "testbed ids; pairing is defined for two boards"
+            )
+        members = [str(member) for member in members]
+        if members[0] == members[1]:
+            raise BindingError(
+                f'{where} ("{pair_id}") lists "{members[0]}" twice; a pair is '
+                "two different boards"
+            )
+
+        runners = set()
+        for member in members:
+            testbed = known.get(member)
+            if testbed is None:
+                raise BindingError(
+                    f'{where} ("{pair_id}") names unknown testbed "{member}" '
+                    f"(known: {', '.join(known) or 'none'})"
+                )
+            owner = claimed.get(member)
+            if owner is not None:
+                raise BindingError(
+                    f'{where} ("{pair_id}") uses testbed "{member}", which is '
+                    f'already a member of "{owner}"; a board can be wired into '
+                    "one pair"
+                )
+            runners.add(testbed.runner)
+
+        if len(runners) > 1:
+            raise BindingError(
+                f'{where} ("{pair_id}") mixes runners '
+                f'({", ".join(sorted(str(runner) for runner in runners))}); a '
+                "pair has to sit on one machine"
+            )
+
+        # Only once the whole pair is valid may it reserve its members; a
+        # rejected pair must not make a later entry look like a conflict.
+        for member in members:
+            claimed[member] = pair_id
+
+        pairs.append(
+            PairGroup(id=pair_id, members=members, link=mapping.get("link"))
+        )
+
+    return pairs
 
 
 @dataclass(frozen=True)

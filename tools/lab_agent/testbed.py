@@ -20,10 +20,12 @@ not lose data that is still inside the retention window.
 
 from __future__ import annotations
 
+import itertools
 import os
 import threading
 import time
 from dataclasses import dataclass
+from dataclasses import field
 from typing import Any
 from typing import Dict
 from typing import List
@@ -33,9 +35,11 @@ from typing import Tuple
 from sdk_test.fixtures import explain_no_match
 from sdk_test.fixtures import parse_fixture_ref
 from sdk_test.fixtures import select_testbeds
+from sdk_test.fixtures import testbed_blockers
 from sdk_test.errors import BindingError
 from sdk_test.model import Connection
 from sdk_test.model import ConsoleConfig
+from sdk_test.model import PairGroup
 from sdk_test.model import TestBed
 from sdk_test.model import TestInstance
 
@@ -285,6 +289,10 @@ class TestBedRuntime:
         self.settings = settings or RunnerSettings()
         self.sdk_root = sdk_root
         self._lock = threading.Lock()
+        #: Serializes releases of this board. Held across the teardown, so a
+        #: retry that arrives while the first release is still cleaning up waits
+        #: for it instead of starting a second teardown on the same hardware.
+        self._release_lock = threading.Lock()
         self._holder: Optional[str] = None
         self._console: Optional[ConsoleStream] = None
         self._jlink: Optional[JLinkTransport] = None
@@ -383,25 +391,45 @@ class TestBedRuntime:
             self._requested_fixtures = list(fixtures or [])
 
     def release(self, holder: Optional[str] = None) -> None:
-        """Drop the claim and return the hardware to a known-idle state."""
-        with self._lock:
-            if self._holder is None:
-                return
-            if holder is not None and holder != self._holder:
-                raise AllocationError(
-                    f'testbed "{self.testbed.id}" is held by "{self._holder}", '
-                    f'not by "{holder}"'
-                )
-            self._holder = None
-            self._releasing = True
+        """Drop the claim and return the hardware to a known-idle state.
 
-        # Teardown happens outside the lock: it can block on hardware, and a
-        # second release from another thread must not be able to deadlock it.
-        # The releasing flag is what keeps a new claim from starting in the
-        # window where the old claim's state is still being cleared.
-        try:
+        A release whose teardown failed leaves the board releasing with no
+        holder. Calling it again retries that teardown instead of reporting an
+        idle board: the flag is the only record that the hardware still needs
+        cleaning, and clearing it without a successful teardown would hand out
+        a dirty board.
+        """
+        # One release at a time per board. Teardown can be slow (a console stop
+        # joins its reader, USB sessions and firmware are cleaned up), and a
+        # client that timed out retries while the first release is still
+        # running. Without this lock the retry would see "releasing, no holder"
+        # and enter a second teardown of the same hardware; whichever finished
+        # first would clear the flag and make the board assignable while the
+        # other was still wiping it.
+        with self._release_lock:
+            with self._lock:
+                retry = self._holder is None and self._releasing
+                if self._holder is None and not retry:
+                    return
+                if not retry:
+                    if holder is not None and holder != self._holder:
+                        raise AllocationError(
+                            f'testbed "{self.testbed.id}" is held by '
+                            f'"{self._holder}", not by "{holder}"'
+                        )
+                    self._holder = None
+                    self._releasing = True
+                # On a retry the holder was already cleared, so there is nothing
+                # to match against; the manager's claim still names who asked.
+
+            # Teardown happens outside the state lock: it can block on hardware.
+            # The releasing flag is what keeps a new claim from starting in the
+            # window where the old claim's state is still being cleared. If the
+            # teardown fails, the flag stays on: the board is not back in a
+            # known state, so it must not be handed to the next run. That is
+            # the whole of the failure policy -- an exception must simply skip
+            # clearing the flag below.
             self._teardown()
-        finally:
             with self._lock:
                 self._releasing = False
 
@@ -980,17 +1008,64 @@ class TestBedRuntime:
 
 
 @dataclass
-class AllocationRequest:
-    """What a client asks for when it does not name a testbed."""
+class RoleRequest:
+    """One role's half of an allocation request.
 
+    ``role`` is the name the client will index the answer by; the agent keeps it
+    only as a key, which is why it is the client that chooses it. The rest has
+    the same meaning it has always had for a single testbed: which platform and
+    which fixtures this end needs, and optionally which board to pin.
+    """
+
+    role: str
     platform: Optional[str] = None
     fixtures: List[str] = None  # type: ignore[assignment]
     testbed_id: Optional[str] = None
-    holder: Optional[str] = None
 
     def __post_init__(self) -> None:
         if self.fixtures is None:
             self.fixtures = []
+
+
+@dataclass
+class AllocationRequest:
+    """What a client asks for: the roles it needs, allocated together.
+
+    A single-DUT test sends one role, and then this is the request it always
+    was. Several roles are only satisfiable from a lab-declared pair; ``pair``
+    may name one, and is otherwise left to the agent.
+    """
+
+    roles: List[RoleRequest] = field(default_factory=list)
+    pair: Optional[str] = None
+    holder: Optional[str] = None
+
+
+@dataclass
+class Allocation:
+    """One claimed group: the name it is released by, and the board per role."""
+
+    group: str
+    duts: Dict[str, "TestBedRuntime"]
+    pair: Optional[str] = None
+
+
+@dataclass
+class _GroupClaim:
+    """What the agent remembers about one allocation, for the release to find.
+
+    The runtimes carry their own holder, but not the fact that they were handed
+    out *together*: releasing a group has to know which boards to give back, and
+    releasing one member has to know the group is no longer whole.
+    """
+
+    group: str
+    holder: str
+    members: Dict[str, str]
+    #: True while a release of this claim is running. Guarded by the manager
+    #: lock; a second release of the same group is refused rather than racing
+    #: the first one's stale member list.
+    releasing: bool = False
 
 
 class LabManager:
@@ -1027,6 +1102,16 @@ class LabManager:
             )
             for testbed in config.testbeds
         }
+        #: Wiring the lab declared: which boards are physically joined. Kept by
+        #: id so a request can name one, and iterated in file order so selection
+        #: is deterministic.
+        self._pairs: Dict[str, PairGroup] = {
+            pair.id: pair for pair in getattr(config, "pairs", [])
+        }
+        #: Which group each live allocation is, keyed by the name it is released
+        #: by. A single testbed's group is named after the testbed, which is what
+        #: makes ``/release {group}`` the one call for both shapes.
+        self._claims: Dict[str, _GroupClaim] = {}
         self._lock = threading.Lock()
 
     # -- queries -------------------------------------------------------------
@@ -1046,54 +1131,384 @@ class LabManager:
     def list(self) -> List[Dict[str, Any]]:
         return [runtime.describe() for runtime in self._runtimes.values()]
 
+    def _reserved(self) -> set:
+        """Testbed ids a live group claim still owns. Call with ``_lock`` held.
+
+        A group being released keeps its claim until every member is clean, and
+        a member released earlier in that pass is physically free while still
+        owned by the group. Letting a new allocation take it would let a later
+        retry of the group release touch a board that request holds.
+        """
+        return {
+            member
+            for claim in self._claims.values()
+            for member in claim.members.values()
+        }
+
     # -- allocation ----------------------------------------------------------
 
-    def _candidates(
-        self, request: AllocationRequest
-    ) -> Tuple[List[TestBed], TestInstance]:
-        instance = TestInstance(
-            id="<allocate>",
+    def _role_instance(self, role: RoleRequest) -> TestInstance:
+        """The single-testbed view of one role, for the shared selection rule."""
+        return TestInstance(
+            id=f"<allocate {role.role}>",
             testsuite_root="",
             testcase_dir="",
             tests_key="<allocate>",
-            platform_allow=[request.platform] if request.platform else [],
-            fixtures=[parse_fixture_ref(spec) for spec in request.fixtures],
+            platform_allow=[role.platform] if role.platform else [],
+            fixtures=[parse_fixture_ref(spec) for spec in role.fixtures],
         )
+
+    def _candidates(
+        self, role: RoleRequest
+    ) -> Tuple[List[TestBed], TestInstance]:
+        instance = self._role_instance(role)
         testbeds = [runtime.testbed for runtime in self._runtimes.values()]
         return select_testbeds(instance, testbeds), instance
 
-    def allocate(self, request: AllocationRequest) -> TestBedRuntime:
-        """Claim a testbed matching ``request``.
+    def allocate(self, request: AllocationRequest) -> Allocation:
+        """Claim the role(s) ``request`` asks for.
 
-        Matching reuses the SDK side's own selection rules, so a testbed the
-        CLI would pick is the same one the agent offers -- the two cannot drift.
+        One role is the single-DUT path and behaves as it always has. Several
+        are matched against a lab-declared pair and claimed all together:
+        either every role gets its board or nothing is held, because a half
+        pair is not a usable bench.
+        """
+        if not request.roles:
+            raise AllocationError('"roles" must name at least one role')
+        if len(request.roles) == 1 and request.pair:
+            # A pair is allocated as its members; one role names one board, and
+            # honouring the pair here would mean silently choosing a member the
+            # caller did not ask for, or ignoring the pair it did ask for.
+            raise AllocationError(
+                f'a request with one role cannot name pair "{request.pair}": '
+                "a pair is allocated as a group of its members"
+            )
+
+        # One lock for the whole decision: the busy check, the pair matching
+        # and every member's claim happen in one critical section. Two requests
+        # therefore cannot each observe the same pair free and then take half
+        # of it, nor can a rollback release a board another request holds.
+        with self._lock:
+            if len(request.roles) == 1:
+                return self._allocate_single(request)
+            return self._allocate_group(request)
+
+    def _allocate_single(self, request: AllocationRequest) -> Allocation:
+        role = request.roles[0]
+        reserved = self._reserved()
+        if role.testbed_id:
+            runtime = self.get(role.testbed_id)
+            if runtime.testbed.id in reserved and not runtime.busy:
+                # Free on the hardware, but a group release still owns it.
+                raise AllocationError(
+                    f'testbed "{runtime.testbed.id}" is still being released as '
+                    "part of its group; finish that release first"
+                )
+            runtime.allocate(request.holder, role.fixtures)
+            return self._record_or_release(
+                runtime.testbed.id,
+                {role.role: runtime},
+                pair=None,
+                holder=request.holder,
+            )
+
+        candidates, instance = self._candidates(role)
+        free = [
+            testbed
+            for testbed in candidates
+            if not self._runtimes[testbed.id].busy and testbed.id not in reserved
+        ]
+        if not free:
+            if not candidates:
+                all_testbeds = [runtime.testbed for runtime in self._runtimes.values()]
+                raise AllocationError(explain_no_match(instance, all_testbeds))
+            busy = ", ".join(
+                f"{testbed.id} ({self._blocked_state(testbed.id, reserved)})"
+                for testbed in candidates
+            )
+            raise AllocationError(
+                f"every testbed matching the request is busy: {busy}"
+            )
+
+        chosen = self._runtimes[free[0].id]
+        chosen.allocate(request.holder, role.fixtures)
+        return self._record_or_release(
+            chosen.testbed.id, {role.role: chosen}, pair=None, holder=request.holder
+        )
+
+    def _allocate_group(self, request: AllocationRequest) -> Allocation:
+        if request.pair:
+            pair = self._pairs.get(request.pair)
+            if pair is None:
+                known = ", ".join(sorted(self._pairs)) or "none"
+                raise AllocationError(
+                    f'unknown pair "{request.pair}" (this lab declares: {known})'
+                )
+            candidates = [pair]
+        else:
+            candidates = list(self._pairs.values())
+            if not candidates:
+                raise AllocationError(
+                    "this lab declares no pairs; a multi-DUT run needs a "
+                    "`pairs:` entry in the runner config"
+                )
+
+        unmatched: List[str] = []
+        busy: List[str] = []
+        reserved = self._reserved()
+        for pair in candidates:
+            assignment = self._match_pair(pair, request.roles)
+            if assignment is None:
+                unmatched.append(self._pair_reason(pair, request.roles))
+                continue
+            held = [
+                (role, runtime)
+                for role, runtime in assignment.items()
+                if runtime.busy or runtime.testbed.id in reserved
+            ]
+            if held:
+                busy.append(self._busy_reason(pair, held, reserved))
+                continue
+
+            try:
+                for role in request.roles:
+                    assignment[role.role].allocate(request.holder, role.fixtures)
+            except Exception:
+                # All-or-nothing: a member claimed before the failure is given
+                # back before the error leaves this method.
+                cleanup_failed = False
+                for runtime in assignment.values():
+                    try:
+                        runtime.release(request.holder)
+                    except Exception:
+                        cleanup_failed = True
+                if cleanup_failed:
+                    # A board that could not be cleaned is not free, and with no
+                    # claim left the pair's name would no longer name it. Keep
+                    # the claim so releasing the pair can retry the cleanup.
+                    # Already under the manager lock: allocate() holds it for
+                    # the whole group decision.
+                    self._claims.setdefault(
+                        pair.id,
+                        _GroupClaim(
+                            group=pair.id,
+                            holder=request.holder or "anonymous",
+                            members={
+                                role: runtime.testbed.id
+                                for role, runtime in assignment.items()
+                            },
+                        ),
+                    )
+                raise
+            return self._record_or_release(
+                pair.id, assignment, pair=pair.id, holder=request.holder
+            )
+
+        if busy:
+            raise AllocationError("; ".join(busy))
+        raise AllocationError(
+            "no pair satisfies the request:\n" + "\n".join(unmatched)
+        )
+
+    def _match_pair(
+        self, pair: PairGroup, roles: List[RoleRequest]
+    ) -> Optional[Dict[str, "TestBedRuntime"]]:
+        """The first member assignment that satisfies every role, or ``None``.
+
+        Every permutation is tried, because a pair is unordered: the binding
+        says these boards are joined, not which one is the master. Whichever
+        order matches the roles' platforms and fixtures is the right one.
+        """
+        if len(roles) != len(pair.members):
+            return None
+        runtimes = [self._runtimes[member] for member in pair.members]
+        for order in itertools.permutations(runtimes):
+            assignment: Dict[str, TestBedRuntime] = {}
+            for role, runtime in zip(roles, order):
+                if role.testbed_id and runtime.testbed.id != role.testbed_id:
+                    break
+                if not select_testbeds(self._role_instance(role), [runtime.testbed]):
+                    break
+                assignment[role.role] = runtime
+            else:
+                return assignment
+        return None
+
+    def _role_blockers(
+        self, role: RoleRequest, runtime: "TestBedRuntime"
+    ) -> List[str]:
+        blockers: List[str] = []
+        if role.testbed_id and runtime.testbed.id != role.testbed_id:
+            blockers.append(f'the request pins testbed "{role.testbed_id}"')
+        blockers.extend(testbed_blockers(self._role_instance(role), runtime.testbed))
+        return blockers
+
+    def _pair_reason(self, pair: PairGroup, roles: List[RoleRequest]) -> str:
+        """Why no assignment of ``pair``'s members satisfies ``roles``."""
+        lines = [f'  pair "{pair.id}":']
+        if len(roles) != len(pair.members):
+            lines.append(
+                f"    the pair has {len(pair.members)} member(s), the test asks "
+                f"for {len(roles)} role(s)"
+            )
+            return "\n".join(lines)
+        members = [self._runtimes[member] for member in pair.members]
+        for role in roles:
+            parts = []
+            for runtime in members:
+                blockers = self._role_blockers(role, runtime)
+                if blockers:
+                    parts.append(f'{runtime.testbed.id} ({"; ".join(blockers)})')
+            unavailable = ", ".join(parts) if parts else "any member"
+            lines.append(f'    role "{role.role}": cannot use {unavailable}')
+        return "\n".join(lines)
+
+    def _blocked_state(self, testbed_id: str, reserved: set) -> str:
+        """Why a testbed cannot be allocated, including a claim still holding it."""
+        runtime = self._runtimes[testbed_id]
+        if runtime.busy:
+            return runtime.describe_state()
+        if testbed_id in reserved:
+            return "still being released as part of its group"
+        return runtime.describe_state()
+
+    def _busy_reason(
+        self,
+        pair: PairGroup,
+        held: List[Tuple[str, "TestBedRuntime"]],
+        reserved: set,
+    ) -> str:
+        parts = [
+            f'role "{role}" needs testbed "{runtime.testbed.id}", which is '
+            f"{self._blocked_state(runtime.testbed.id, reserved)}"
+            for role, runtime in held
+        ]
+        return f'pair "{pair.id}": ' + "; ".join(parts)
+
+    def _record_or_release(
+        self,
+        group: str,
+        duts: Dict[str, "TestBedRuntime"],
+        pair: Optional[str],
+        holder: Optional[str],
+    ) -> Allocation:
+        """Record the claim, giving the boards back if the name is taken.
+
+        The runtimes are already claimed here, so a collision must not leave
+        them busy without a claim: nothing would ever name them again short of
+        shutting the agent down.
+        """
+        try:
+            return self._record(group, duts, pair)
+        except Exception:
+            for runtime in duts.values():
+                try:
+                    runtime.release(holder)
+                except Exception:
+                    pass
+            raise
+
+    def _record(
+        self,
+        group: str,
+        duts: Dict[str, "TestBedRuntime"],
+        pair: Optional[str],
+    ) -> Allocation:
+        if group in self._claims:
+            raise AllocationError(f'group "{group}" is already allocated')
+        holder = next(iter(duts.values())).holder or "anonymous"
+        self._claims[group] = _GroupClaim(
+            group=group,
+            holder=holder,
+            members={role: runtime.testbed.id for role, runtime in duts.items()},
+        )
+        return Allocation(group=group, duts=duts, pair=pair)
+
+    def release_group(self, group: str, holder: Optional[str] = None) -> List[str]:
+        """Give back the whole group a name refers to.
+
+        The name is a pair id or, for a single-DUT run, the testbed's own id --
+        which is what lets one route release both shapes. A *member's* id is
+        accepted too and releases the whole allocation it belongs to: releasing
+        half a pair would leave the other board held with no name left to free
+        it. Releasing a group that is already free is a no-op; one whose release
+        is already running is refused (retry when it finishes); an unknown name
+        is an error, because it means the caller and the lab disagree about
+        what exists.
         """
         with self._lock:
-            if request.testbed_id:
-                runtime = self.get(request.testbed_id)
-                runtime.allocate(request.holder, request.fixtures)
-                return runtime
-
-            candidates, instance = self._candidates(request)
-            free = [testbed for testbed in candidates if not self._runtimes[testbed.id].busy]
-            if not free:
-                if not candidates:
-                    all_testbeds = [runtime.testbed for runtime in self._runtimes.values()]
-                    raise AllocationError(explain_no_match(instance, all_testbeds))
-                busy = ", ".join(
-                    f"{testbed.id} ({self._runtimes[testbed.id].describe_state()})"
-                    for testbed in candidates
+            claim = self._claims.get(group)
+            if claim is None:
+                claim = next(
+                    (
+                        candidate
+                        for candidate in self._claims.values()
+                        if group in candidate.members.values()
+                    ),
+                    None,
                 )
-                raise AllocationError(
-                    f"every testbed matching the request is busy: {busy}"
-                )
+            if claim is not None:
+                if holder is not None and holder != claim.holder:
+                    raise AllocationError(
+                        f'group "{group}" is held by "{claim.holder}", not by '
+                        f'"{holder}"'
+                    )
+                if claim.releasing:
+                    # The other request already owns this claim's member list.
+                    # Letting a second one walk it could touch a board that was
+                    # reallocated after the first deleted the claim.
+                    raise TestbedError(
+                        f'group "{claim.group}" is already being released; '
+                        "retry when that finishes"
+                    )
+                claim.releasing = True
+            elif group not in self._runtimes and group not in self._pairs:
+                known = ", ".join(
+                    sorted(set(self._claims) | set(self._pairs) | set(self._runtimes))
+                ) or "none"
+                raise TestbedError(f'unknown group "{group}" (known: {known})')
 
-            chosen = self._runtimes[free[0].id]
-            chosen.allocate(request.holder, request.fixtures)
-            return chosen
+        if claim is None:
+            # A free board or an already-free pair: nothing is held, so there is
+            # nothing to release. Touching the runtime here would race a new
+            # allocation that took the board between the lock and the call.
+            return []
+
+        members = list(claim.members.values())
+        failures: List[str] = []
+        for testbed_id in members:
+            try:
+                self.get(testbed_id).release(claim.holder)
+            except Exception as exc:
+                # Continue with the other members, but do not report success:
+                # the caller has to know that a board is not clean.
+                failures.append(f"{testbed_id}: {exc}")
+        if failures:
+            # The claim stays. A member that failed is not free, and the group
+            # name is the only handle that can retry it; dropping the claim
+            # here would leave a board that nothing can release.
+            with self._lock:
+                claim.releasing = False
+            raise TestbedError(
+                f'releasing group "{claim.group}" failed for ' + "; ".join(failures)
+            )
+        with self._lock:
+            # Drop the name only once every member is clean. Until then it is
+            # still the handle for a retry, and no one else can take the
+            # members anyway: a releasing board is not free.
+            if self._claims.get(claim.group) is claim:
+                del self._claims[claim.group]
+        return members
 
     def release(self, testbed_id: str, holder: Optional[str] = None) -> None:
-        self.get(testbed_id).release(holder)
+        """Release the allocation that holds this testbed.
+
+        A board that is one member of a pair must be released together with its
+        peer; the group claim decides that, and :meth:`release_group` already
+        accepts a member's id. Kept as the name other code reads, with no state
+        of its own to get out of step.
+        """
+        self.release_group(testbed_id, holder)
 
     def shutdown(self) -> None:
         """Release every testbed. Used on server stop."""
@@ -1102,6 +1517,8 @@ class LabManager:
                 runtime.release()
             except Exception:
                 pass
+        with self._lock:
+            self._claims.clear()
 
 
 def allocate_request_from_mapping(data: Dict[str, Any]) -> AllocationRequest:
@@ -1109,19 +1526,66 @@ def allocate_request_from_mapping(data: Dict[str, Any]) -> AllocationRequest:
     if not isinstance(data, dict):
         raise AllocationError("Request body must be a JSON object")
 
-    def string_list(key: str) -> List[str]:
-        value = data.get(key)
-        if value is None:
-            return []
-        if isinstance(value, str):
-            return [value]
-        if isinstance(value, (list, tuple)):
-            return [str(item) for item in value]
-        raise AllocationError(f'"{key}" must be a string or a list of strings')
+    raw_roles = data.get("roles")
+    if not isinstance(raw_roles, list) or not raw_roles:
+        raise AllocationError(
+            '"roles" is required and must be a non-empty list of '
+            "{role, platform, fixtures}"
+        )
 
-    return AllocationRequest(
-        platform=data.get("platform"),
-        fixtures=string_list("fixtures"),
-        testbed_id=data.get("testbed_id"),
-        holder=data.get("holder"),
-    )
+    roles: List[RoleRequest] = []
+    seen: set = set()
+    for index, entry in enumerate(raw_roles):
+        if not isinstance(entry, dict):
+            raise AllocationError(f'"roles[{index}]" must be an object')
+        name = entry.get("role")
+        if not isinstance(name, str) or not name:
+            # A role names a key in the answer and a board in every message; a
+            # number would come back stringified and no longer match the caller.
+            raise AllocationError(
+                f'"roles[{index}]" needs a non-empty string "role" name'
+            )
+        if name in seen:
+            raise AllocationError(f'duplicate role "{name}" in "roles"')
+        seen.add(name)
+
+        unknown = set(entry) - {"role", "platform", "fixtures", "testbed_id"}
+        if unknown:
+            # A key that is silently ignored is a caller believing it said
+            # something: `fixture` for `fixtures` would otherwise allocate
+            # without the hardware the test asked for.
+            raise AllocationError(
+                f'"roles[{index}]" has unknown key(s) {", ".join(sorted(unknown))} '
+                "(known: role, platform, fixtures, testbed_id)"
+            )
+
+        platform = entry.get("platform")
+        if platform is not None and not isinstance(platform, str):
+            raise AllocationError(f'"roles[{index}].platform" must be a string')
+        testbed_id = entry.get("testbed_id")
+        if testbed_id is not None and not isinstance(testbed_id, str):
+            raise AllocationError(f'"roles[{index}].testbed_id" must be a string')
+
+        roles.append(
+            RoleRequest(
+                role=name,
+                platform=platform,
+                fixtures=_string_list(entry.get("fixtures"), f"roles[{index}].fixtures"),
+                testbed_id=testbed_id,
+            )
+        )
+
+    pair = data.get("pair")
+    if pair is not None and not isinstance(pair, str):
+        raise AllocationError('"pair" must be a string')
+    return AllocationRequest(roles=roles, pair=pair, holder=data.get("holder"))
+
+
+def _string_list(value: Any, field: str) -> List[str]:
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, (list, tuple)):
+        return [str(item) for item in value]
+    raise AllocationError(f'"{field}" must be a string or a list of strings')

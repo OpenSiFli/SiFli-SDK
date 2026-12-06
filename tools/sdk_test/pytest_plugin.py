@@ -23,10 +23,13 @@ import json
 import os
 import re
 import time
+from collections.abc import Mapping
 from typing import Any
 from typing import Dict
+from typing import Iterator
 from typing import List
 from typing import Optional
+from typing import Union
 
 import pytest
 
@@ -40,6 +43,7 @@ from .harness.pytest import ENV_AGENT_URL
 from .harness.pytest import ENV_BUILD_DIR
 from .harness.pytest import ENV_CASE_ID
 from .harness.pytest import ENV_DATA_FILE
+from .harness.pytest import ENV_DUTS_FILE
 from .harness.pytest import ENV_FIXTURES
 from .harness.pytest import ENV_PLATFORM
 from .harness.pytest import ENV_TESTBED_ID
@@ -71,6 +75,7 @@ class Dut:
         platform: Optional[str] = None,
         build_dir: Optional[str] = None,
         case_id: Optional[str] = None,
+        role: Optional[str] = None,
     ) -> None:
         self.console = console
         self._client = client
@@ -78,6 +83,10 @@ class Dut:
         self.platform = platform
         self.build_dir = build_dir
         self.case_id = case_id
+        #: The role this board plays in a paired run, or ``None`` for a
+        #: single-DUT one. It prefixes a failure message, because two device
+        #: transcripts read one after the other otherwise look alike.
+        self.role = role
         self._sent: List[str] = []
         #: Everything read so far, and how much of it earlier expectations have
         #: already accounted for. One buffer for the whole session, walked by a
@@ -171,8 +180,9 @@ class Dut:
                 return match.group(0)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
+                prefix = f"{self.role}: " if self.role else ""
                 raise AssertionError(
-                    f"expected /{pattern}/ within {timeout:.0f}s.\n"
+                    f"{prefix}expected /{pattern}/ within {timeout:.0f}s.\n"
                     f"--- device said ---\n"
                     f"{self._buffer[arriving_from:] or '<nothing>'}\n"
                     "-------------------"
@@ -207,10 +217,14 @@ class Dut:
     # -- control -------------------------------------------------------------
 
     def reset(self) -> None:
-        """Reset the board out-of-band through the Lab Agent.
+        """Ask the Lab Agent to reset the board.
 
-        The console stays open across the reset, so the boot log that follows is
-        captured rather than raced.
+        On a bench with a probe this reboots the board; on an ``auto`` or
+        ``manual`` bench the agent does nothing, and only this side's cursor is
+        advanced to start a fresh observation window. The console stays open
+        either way, so boot output after a probe reset is captured rather than
+        raced -- but a bench without a probe cannot bring back output that was
+        already missed; see the autotest guide.
         """
         if self._client is None or not self.testbed_id:
             raise RuntimeError(
@@ -306,6 +320,107 @@ class Dut:
         return dict(fixtures[spec])
 
 
+class DutGroup(Mapping[str, Dut]):
+    """Every board of a paired run, keyed by role.
+
+    A mapping rather than a list: the role is the name the testcase declared and
+    the suite reads (``dut["master"]``), so an index would be a second
+    vocabulary for the same board. Each :class:`Dut` owns its own console and
+    its own forward-only cursor, so reading one end never consumes what the
+    other has said.
+    """
+
+    def __init__(self, duts: Dict[str, Dut]) -> None:
+        self._duts = dict(duts)
+
+    @property
+    def roles(self) -> List[str]:
+        """The role names, in the order the testcase declared them."""
+        return list(self._duts)
+
+    def __getitem__(self, role: str) -> Dut:
+        return self._duts[role]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._duts)
+
+    def __len__(self) -> int:
+        return len(self._duts)
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return f"DutGroup({', '.join(self._duts)})"
+
+
+def _read_duts_file(path: str) -> List[Dict[str, Any]]:
+    """The per-role coordinates the runner wrote, checked before use.
+
+    A malformed file is a runner bug, not a reason to skip: failing here keeps
+    the mistake at the seam instead of surfacing as a ``KeyError`` in the first
+    test that asks for a role.
+    """
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except OSError as exc:
+        raise RuntimeError(f"cannot read {ENV_DUTS_FILE} ({path}): {exc}") from exc
+    except ValueError as exc:
+        raise RuntimeError(
+            f"{ENV_DUTS_FILE} ({path}) is not valid JSON: {exc}"
+        ) from exc
+    if not isinstance(data, list) or not data:
+        raise RuntimeError(
+            f"{ENV_DUTS_FILE} ({path}) must be a non-empty JSON array of roles"
+        )
+
+    entries: List[Dict[str, Any]] = []
+    seen: set = set()
+    for index, entry in enumerate(data):
+        if not isinstance(entry, dict):
+            raise RuntimeError(
+                f"{ENV_DUTS_FILE} ({path}) entry {index} is not an object"
+            )
+        role = str(entry.get("role") or "")
+        testbed_id = str(entry.get("testbed_id") or "")
+        if not role or not testbed_id:
+            raise RuntimeError(
+                f'{ENV_DUTS_FILE} ({path}) entry {index} needs "role" and '
+                '"testbed_id"'
+            )
+        if role in seen:
+            raise RuntimeError(
+                f'{ENV_DUTS_FILE} ({path}) names role "{role}" twice'
+            )
+        seen.add(role)
+        entries.append(entry)
+    return entries
+
+
+def _dut_group(path: str) -> DutGroup:
+    """One :class:`Dut` per role, all on the agent that allocated the group.
+
+    One ``LabAgentClient`` is shared on purpose: it is a stateless HTTP wrapper
+    and a console is addressed by testbed id with a cursor the caller owns, so
+    there is no per-console session on the client to open or close. Each role
+    still gets its own :class:`RemoteConsole` and cursor.
+    """
+    entries = _read_duts_file(path)
+    client = LabAgentClient(_require(ENV_AGENT_URL))
+    duts: Dict[str, Dut] = {}
+    for entry in entries:
+        role = str(entry["role"])
+        testbed_id = str(entry["testbed_id"])
+        duts[role] = Dut(
+            console=client.console_for(testbed_id),
+            client=client,
+            testbed_id=testbed_id,
+            platform=str(entry.get("platform") or "") or None,
+            build_dir=str(entry.get("build_dir") or "") or None,
+            case_id=str(entry.get("case_id") or "") or None,
+            role=role,
+        )
+    return DutGroup(duts)
+
+
 def _require(name: str) -> str:
     value = os.environ.get(name)
     if not value:
@@ -318,7 +433,7 @@ def _require(name: str) -> str:
 
 
 @pytest.fixture(scope="session")
-def dut() -> Dut:
+def dut() -> Union[Dut, DutGroup]:
     """The allocated device under test, one for the whole suite.
 
     Session-scoped so that the console -- and the forward-only cursor over what
@@ -326,7 +441,15 @@ def dut() -> Dut:
     would put every test back at the start of the session's output, where a
     ``expect`` can be satisfied by something the device said before that test
     began: a pass that proves nothing about the test that just ran.
+
+    A single-DUT case gets one :class:`Dut`. A paired case gets a
+    :class:`DutGroup` keyed by the roles its testcase declared, each board with
+    its own console and cursor.
     """
+    duts_file = os.environ.get(ENV_DUTS_FILE)
+    if duts_file:
+        return _dut_group(duts_file)
+
     agent_url = _require(ENV_AGENT_URL)
     testbed_id = _require(ENV_TESTBED_ID)
 
@@ -342,13 +465,21 @@ def dut() -> Dut:
 
 
 @pytest.fixture(scope="session")
-def console(dut: Dut) -> RemoteConsole:
+def console(dut: Union[Dut, DutGroup]) -> RemoteConsole:
     """The raw console, for suites that want to do their own buffering.
 
     Session-scoped to match ``dut``: a narrower fixture may not depend on a
     wider one, and it would be the wrong shape anyway -- two tests sharing one
     device must share one view of what it has said.
+
+    Only a single-DUT run has "the" console; a paired run reads each board
+    through ``dut["<role>"].console``.
     """
+    if isinstance(dut, DutGroup):
+        raise RuntimeError(
+            "this is a paired run, so there is no single console; read each "
+            'board through dut["<role>"].console'
+        )
     return dut.console
 
 
@@ -403,6 +534,11 @@ def usb_host(dut: Dut) -> UsbHost:
     be a false pass; the global fix for that is a TODO, and this fixture does
     not wait for it (see ``docs/design/usb-host-observation.md``).
     """
+    if isinstance(dut, DutGroup):
+        raise UsbHostUnavailable(
+            "usb_host belongs to one testbed, and a paired run has several; "
+            "ask the role whose board the port is plugged into"
+        )
     declared = [
         spec
         for spec in _declared_fixtures()
@@ -479,6 +615,11 @@ def _make_instrument_fixture(name: str, factory):
     """
 
     def _fixture(dut: Dut):
+        if isinstance(dut, DutGroup):
+            pytest.fail(
+                f"the {name} instrument belongs to one testbed, and a paired "
+                "run has several"
+            )
         declared = [
             spec
             for spec in _declared_fixtures()

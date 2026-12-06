@@ -160,6 +160,68 @@ class TestBed:
         return self.raw.get(key, default)
 
 
+@dataclass(frozen=True)
+class DutSpec:
+    """One role of a multi-DUT test, as ``testcase.yaml`` declares it.
+
+    A paired test needs several boards, each built from its own project and each
+    restricted to the platforms it was actually wired against. ``role`` is the
+    name the suite indexes the group by (``dut["master"]``) and the prefix its
+    log file gets, so it is unique within one test.
+    """
+
+    role: str
+    project_dir: Optional[str] = None
+    platform_allow: List[str] = field(default_factory=list)
+    platform_exclude: List[str] = field(default_factory=list)
+    #: At most one entry: for a paired test this field states the combination
+    #: that was verified, not a list of candidates. A role that names none is
+    #: planned from ``platform_sets`` or the command line.
+    integration_platforms: List[str] = field(default_factory=list)
+
+    def allows_platform(self, platform: str) -> bool:
+        """Platform gating for this role; same rule as :class:`TestInstance`."""
+        if self.platform_exclude and platform in self.platform_exclude:
+            return False
+        if self.platform_allow:
+            return platform in self.platform_allow
+        return True
+
+
+@dataclass(frozen=True)
+class DutPlan:
+    """One role of a planned multi-DUT run: where its firmware is built.
+
+    The planned counterpart of :class:`DutSpec`: the spec says what the test
+    asked for, this says where the build landed and which platform it is for.
+    """
+
+    role: str
+    platform: str
+    build_dir: str
+    project_dir: str = ""
+    #: Canonical board name, which carries the core suffix; see
+    #: ``runner.canonical_board_name``.
+    board: str = ""
+
+
+@dataclass
+class PairGroup:
+    """A set of testbeds wired to each other, from the binding's ``pairs:``.
+
+    The group is a hardware fact: the lab owns it, and a test case never names
+    one. It is unordered -- allocation matches its members against the request's
+    roles by trying every permutation -- so a binding does not need to know
+    anything about master/slave.
+    """
+
+    id: str
+    members: List[str]
+    #: The wiring as written (``bus``, ``signals``, ...). Recorded and shown;
+    #: nothing in the framework drives hardware from it.
+    link: Any = None
+
+
 @dataclass
 class TestInstance:
     """One ``tests:`` entry, resolved to a runnable identity."""
@@ -192,6 +254,21 @@ class TestInstance:
     #: here: their keys are derived from the requested spec and the fixture type
     #: contract, see :mod:`sdk_test.params`.
     params: Dict[str, Any] = field(default_factory=dict)
+    #: The roles a paired test needs. Empty means a single-DUT test, which runs
+    #: from the instance-level fields above exactly as it always has.
+    duts: List[DutSpec] = field(default_factory=list)
+    #: Order the suite should bring the roles up in; empty means declaration
+    #: order. Only the test can know when one end is ready for the other, so the
+    #: framework records the order and leaves the timing to the suite.
+    start_order: List[str] = field(default_factory=list)
+    #: Explicit role -> platform combinations, one run each. Only meaningful
+    #: together with :attr:`duts`, and mutually exclusive with per-role
+    #: ``integration_platforms``.
+    platform_sets: List[Dict[str, str]] = field(default_factory=list)
+
+    @property
+    def multi_dut(self) -> bool:
+        return bool(self.duts)
 
     def allows_platform(self, platform: str) -> bool:
         """Platform gating: explicit allow/exclude lists win over everything."""

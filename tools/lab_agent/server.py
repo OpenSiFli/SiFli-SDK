@@ -17,8 +17,8 @@ Routes::
 
     GET  /health
     GET  /testbeds
-    POST /allocate                     {platform, fixtures, testbed_id, holder}
-    POST /release                      {testbed_id, holder}
+    POST /allocate                     {roles: [{role, platform, fixtures}], pair, holder}
+    POST /release                      {group, holder}
     POST /testbed/{id}/firmware        body = a firmware package (tar)
     POST /testbed/{id}/prepare         {firmware, reset}
     POST /testbed/{id}/reset
@@ -279,20 +279,36 @@ class _Handler(BaseHTTPRequestHandler):
             if method != "POST":
                 return 405, {"error": "POST only"}
             request = allocate_request_from_mapping(self._read_body())
-            runtime = self.manager.allocate(request)
+            allocation = self.manager.allocate(request)
             self.logger.info(
-                "Allocated %s to %s", runtime.testbed.id, runtime.holder
+                "Allocated group %s (%s) to %s",
+                allocation.group,
+                ", ".join(
+                    f"{role}={runtime.testbed.id}"
+                    for role, runtime in allocation.duts.items()
+                ),
+                next(iter(allocation.duts.values())).holder,
             )
             return 200, {
-                "testbed_id": runtime.testbed.id,
-                "platform": runtime.testbed.platform,
-                "holder": runtime.holder,
-                "console": runtime.describe()["console"],
-                # Carried on the allocation, not on the later /reset call,
-                # because the caller has to know before it flashes: a manual
-                # reset only works for a harness that never writes to the
-                # console, and that is worth refusing before a flash, not after.
-                "reset": runtime.describe()["reset"],
+                "group": allocation.group,
+                # Keyed by the role names the caller sent, so a suite reads the
+                # board it asked for by the name it gave it. One role means one
+                # key, which is what keeps a single-DUT run the same shape.
+                "duts": {
+                    role: {
+                        "testbed": runtime.testbed.id,
+                        "platform": runtime.testbed.platform,
+                        # Carried on the allocation, not on the later /reset
+                        # call, because the caller has to know before it
+                        # flashes: a manual reset only works for a harness that
+                        # never writes to the console, and that is worth
+                        # refusing before a flash, not after.
+                        "reset": runtime.describe()["reset"],
+                    }
+                    for role, runtime in allocation.duts.items()
+                },
+                "pair": allocation.pair,
+                "holder": next(iter(allocation.duts.values())).holder,
                 # Repeating /health's two answers here because this is the one
                 # call every hardware run makes, and the revision has to reach
                 # that run's report.
@@ -304,12 +320,16 @@ class _Handler(BaseHTTPRequestHandler):
             if method != "POST":
                 return 405, {"error": "POST only"}
             body = self._read_body()
-            testbed_id = body.get("testbed_id")
-            if not testbed_id:
-                return 400, {"error": '"testbed_id" is required'}
-            self.manager.release(str(testbed_id), body.get("holder"))
-            self.logger.info("Released %s", testbed_id)
-            return 200, {"released": True, "testbed_id": str(testbed_id)}
+            group = body.get("group")
+            if not group:
+                return 400, {"error": '"group" is required'}
+            testbeds = self.manager.release_group(str(group), body.get("holder"))
+            self.logger.info("Released group %s (%s)", group, ", ".join(testbeds))
+            return 200, {
+                "released": True,
+                "group": str(group),
+                "testbeds": testbeds,
+            }
 
         if head == "testbed" and len(segments) >= 3:
             return self._dispatch_testbed(method, segments[1], segments[2:], query)

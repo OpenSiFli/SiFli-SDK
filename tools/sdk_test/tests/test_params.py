@@ -660,6 +660,7 @@ class TestRedaction(SdkTestCase):
             transcript=f"device said {secret}",
             build_output="",
             instrument_logs={"bt_peer:ble": f"peer saw {secret}"},
+            dut_logs={"master": f"role saw {secret}"},
             capture_warnings=[f"capture failed on {secret}"],
             cases=[
                 report.CaseResult(
@@ -681,6 +682,7 @@ class TestRedaction(SdkTestCase):
             result.log,
             result.transcript,
             result.instrument_logs["bt_peer:ble"],
+            result.dut_logs["master"],
             result.capture_warnings[0],
             result.cases[0].message,
             outcome.log,
@@ -688,6 +690,20 @@ class TestRedaction(SdkTestCase):
         ):
             self.assertNotIn(secret, text)
             self.assertIn(params.REDACTED, text)
+
+    def test_a_per_role_log_is_redacted_before_it_is_written(self):
+        # A paired run writes one file per role; a secret the device printed
+        # would otherwise land in <role>.log in clear text.
+        secret = "psk-hunter2"
+        result = report.TestResult(
+            id="suite/pair",
+            status=report.PASSED,
+            dut_logs={"master": f"role saw {secret}", "slave": "nothing"},
+        )
+        params.redact_result(result, [secret])
+        self.assertNotIn(secret, result.dut_logs["master"])
+        self.assertIn(params.REDACTED, result.dut_logs["master"])
+        self.assertEqual(result.dut_logs["slave"], "nothing")
 
     def test_the_serialised_report_contains_no_secret(self):
         secret = "psk-hunter2"

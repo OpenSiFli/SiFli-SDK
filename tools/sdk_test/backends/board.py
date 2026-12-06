@@ -18,25 +18,39 @@ If step 4 came after step 5, the earliest lines of the boot log would race the
 serial port being opened, and a ``console`` harness asserting on the banner would
 fail intermittently for a reason that has nothing to do with the firmware. That
 race is the classic reason an embedded test suite is called flaky.
+
+:meth:`BoardBackend.open_group` follows the same order for a pair of wired
+boards, with one deliberate difference: it never resets anything. Which end of a
+paired test must be ready first is the test's own knowledge, so the suite brings
+the roles up through ``Dut.reset()`` and the framework only guarantees that
+every console was open before the suite saw it.
 """
 
 from __future__ import annotations
 
 import os
+from typing import Dict
+from typing import List
 from typing import Optional
 
 from ..agent_client import LabAgentClient
 from ..agent_client import RemoteConsole
-from ..agent_client import require_testbed
+from ..agent_client import require_duts
+from ..agent_client import require_group
 from ..errors import BackendError
 from ..errors import LabAgentError
 from ..firmware import build_package
+from ..model import DutPlan
 from ..model import TestInstance
 from ..platforms import jlink_device
 from ..version import package_root
 from ..version import revision
 from .base import Backend
 from .base import Session
+
+#: The role name a single-DUT allocation uses. It is a name for the one board,
+#: not a concept the test declares: the suite still receives a plain ``Dut``.
+SINGLE_ROLE = "dut"
 
 
 class BoardSession:
@@ -51,9 +65,13 @@ class BoardSession:
         holder: Optional[str],
         manual_reset: bool = False,
         agent_revision: str = "",
+        group: Optional[str] = None,
     ) -> None:
         self._client = client
         self.testbed_id = testbed_id
+        #: The allocation this board was handed out in. For a single-DUT run it
+        #: is the testbed's own name, which is what one release call covers both.
+        self.group = group or testbed_id
         self.console = console
         self.platform = platform
         self.holder = holder
@@ -62,7 +80,10 @@ class BoardSession:
         #: What the agent says it was built from. Carried on the session so the
         #: run's report can say which two revisions produced the result.
         self.agent_revision = agent_revision
-        self._closed = False
+        #: Set only once the group release has succeeded. Until then a caller
+        #: may call :meth:`close` again: the agent keeps a group whose member
+        #: failed to clean up, and a retry is the only way to free it.
+        self._released = False
         self._transcript: Optional[str] = None
         self._dropped = 0
 
@@ -127,11 +148,11 @@ class BoardSession:
         """Close the console and give the testbed back.
 
         Both steps are attempted even if the first fails: a stuck console must
-        not also cost the lab a board.
+        not also cost the lab a board. The session counts as closed only once
+        the release succeeded, so a caller that saw it fail can retry.
         """
-        if self._closed:
+        if self._released:
             return
-        self._closed = True
 
         try:
             self._client.console_close(self.testbed_id)
@@ -139,7 +160,148 @@ class BoardSession:
             # Best effort -- `release` below tears the console down anyway.
             pass
 
-        self._client.release(self.testbed_id, self.holder)
+        self._client.release(self.group, self.holder)
+        self._released = True
+
+
+class DutHandle:
+    """One board of a group, and the console that reaches it."""
+
+    def __init__(
+        self,
+        role: str,
+        testbed_id: str,
+        platform: str,
+        reset: str,
+        console: RemoteConsole,
+    ) -> None:
+        self.role = role
+        self.testbed_id = testbed_id
+        self.platform = platform
+        #: How this board is reset: ``jlink``, ``auto`` or ``manual``. The suite
+        #: acts on it; the framework only reports what the lab said.
+        self.reset = reset
+        self.console = console
+
+
+class GroupBoardSession:
+    """Several wired boards held together for the duration of one test.
+
+    The :class:`Session` contract has room for one console, so :attr:`console`
+    is the first role's (``start_order``'s first, which is the end a paired test
+    usually brings up first). Each board's own stream is in :attr:`duts`, keyed
+    by role, with its own cursor; a suite that needs both reads them there.
+
+    Closing releases the whole group: a single released member would leave the
+    other board held by a run nobody can see any more.
+    """
+
+    def __init__(
+        self,
+        client: LabAgentClient,
+        group: str,
+        duts: Dict[str, DutHandle],
+        start_order: List[str],
+        holder: Optional[str],
+        agent_revision: str = "",
+    ) -> None:
+        self._client = client
+        self.group = group
+        self.duts = duts
+        self.start_order = list(start_order)
+        self.holder = holder
+        #: No single board to name: the group is what was allocated.
+        self.testbed_id: Optional[str] = None
+        platforms = {dut.platform for dut in duts.values()}
+        #: The platform every role shares, or empty when they differ -- the same
+        #: rule the report uses, because there is no single value to claim.
+        self.platform = platforms.pop() if len(platforms) == 1 else ""
+        self.agent_revision = agent_revision
+        self.manual_reset = any(dut.reset == "manual" for dut in duts.values())
+        #: Roles whose board may need a person to press its reset button, named
+        #: so the one confirmation the runner asks for can say which board.
+        self.manual_members = [
+            f"{dut.role} ({dut.testbed_id})"
+            for dut in duts.values()
+            if dut.reset == "manual"
+        ]
+        #: Set only once the group release has succeeded; a retry after a member
+        #: failed to clean up has to be able to send the request again.
+        self._released = False
+        self._transcripts: Optional[Dict[str, str]] = None
+        self._dropped = 0
+
+    @property
+    def console(self) -> RemoteConsole:
+        """The first role's console; every role's own stream is in ``duts``."""
+        first = self.start_order[0] if self.start_order else next(iter(self.duts))
+        return self.duts[first].console
+
+    @property
+    def transcript(self) -> str:
+        """Every role's transcript, each under a header naming its board.
+
+        Read once and cached, while the consoles are still open -- the agent
+        drops a stream on ``console_close``. Concatenated rather than kept
+        apart so ``device.log`` holds the whole conversation in one place.
+        """
+        return "".join(
+            f"===== role {role}: {self.duts[role].testbed_id} "
+            f"({self.duts[role].platform}) =====\n{text}"
+            for role, text in self._read_transcripts().items()
+        )
+
+    def dut_transcripts(self) -> Dict[str, str]:
+        """One transcript per role, for the per-role log files.
+
+        The same reads :attr:`transcript` uses, returned unheaded: each file is
+        that board's own words, verbatim.
+        """
+        return dict(self._read_transcripts())
+
+    def _read_transcripts(self) -> Dict[str, str]:
+        if self._transcripts is None:
+            transcripts: Dict[str, str] = {}
+            dropped = 0
+            for role, dut in self.duts.items():
+                try:
+                    data, end = dut.console.read_from(0, 0.0)
+                except Exception:
+                    # No transcript is a degraded result, not a failed test.
+                    data, end = "", 0
+                transcripts[role] = data
+                dropped += max(0, int(end) - len(data))
+            self._transcripts = transcripts
+            self._dropped = dropped
+        return self._transcripts
+
+    @property
+    def dropped(self) -> int:
+        """Bytes the agents' buffer caps trimmed; see transcript."""
+        if self._transcripts is None:
+            _ = self.transcript
+        return self._dropped
+
+    def close(self) -> None:
+        """Close every console and give the whole group back.
+
+        Both steps are attempted even if one fails: a stuck console must not
+        also cost the lab a pair. The session counts as closed only once the
+        release succeeded, so a retry can free a group whose member failed to
+        clean up.
+        """
+        if self._released:
+            return
+
+        for dut in self.duts.values():
+            try:
+                self._client.console_close(dut.testbed_id)
+            except Exception:
+                # Best effort -- `release` below tears the console down anyway.
+                pass
+
+        self._client.release(self.group, self.holder)
+        self._released = True
 
 
 class BoardBackend(Backend):
@@ -195,13 +357,27 @@ class BoardBackend(Backend):
         package = self._package(instance, platform, build_dir)
 
         allocation = self.client.allocate(
-            platform=platform,
-            fixtures=fixtures,
-            testbed_id=None,
+            [{"role": SINGLE_ROLE, "platform": platform, "fixtures": fixtures}],
             holder=holder,
         )
-        testbed_id = require_testbed(allocation)
-        resolved_platform = str(allocation.get("platform") or platform)
+        group = ""
+        try:
+            group = require_group(allocation)
+            entry = require_duts(allocation, [SINGLE_ROLE])[SINGLE_ROLE]
+        except Exception as exc:
+            # An answer this side cannot read is still an answer that may have
+            # claimed a board; give back what can be named.
+            if group:
+                try:
+                    self.client.release(group, holder)
+                except Exception:
+                    pass
+            raise BackendError(
+                f'"{instance.id}": the allocation was unusable: {exc}'
+            ) from exc
+
+        testbed_id = str(entry["testbed"])
+        resolved_platform = str(entry.get("platform") or platform)
         # How the board will be booted, as the agent reported it while handing
         # the testbed over. Read here rather than after the reset, because the
         # one thing that makes a manual reset unusable is a property of the
@@ -212,7 +388,7 @@ class BoardBackend(Backend):
         # so it needs no gate and no prompt, and asking the caller to vouch for
         # it per run was always the wrong place for a fact the lab's own config
         # already states.
-        manual_reset = str(allocation.get("reset", "jlink")).lower() == "manual"
+        manual_reset = str(entry.get("reset", "jlink")).lower() == "manual"
         # A harness that writes before it reads is the one a hand-booted board
         # cannot be gated by. `autorun` takes unity out of that set: the firmware
         # reports by itself, so there is no command to lose.
@@ -272,14 +448,14 @@ class BoardBackend(Backend):
         except BackendError:
             # Already says what is wrong; just give the board back untouched.
             try:
-                self.client.release(testbed_id, holder)
+                self.client.release(group, holder)
             except Exception:
                 pass
             raise
         except Exception as exc:
             # Never leave a testbed allocated behind a failed preparation.
             try:
-                self.client.release(testbed_id, holder)
+                self.client.release(group, holder)
             except Exception:
                 pass
             raise BackendError(
@@ -293,5 +469,122 @@ class BoardBackend(Backend):
             platform=resolved_platform,
             holder=holder,
             manual_reset=manual_reset,
+            agent_revision=str(allocation.get("revision") or ""),
+            group=group,
+        )
+
+    def open_group(
+        self,
+        instance: TestInstance,
+        duts: Dict[str, DutPlan],
+        holder: Optional[str] = None,
+    ) -> GroupBoardSession:
+        """Prepare every role's board as one allocation. No reset, on purpose.
+
+        Every package is built before hardware is claimed, for the same reason
+        the single-board path gives: a broken build is a local mistake, and
+        discovering it while holding a pair costs the bench. The boards are then
+        uploaded, flashed and given a console in ``start_order``. Nothing is
+        reset here, because the order a paired test needs -- one end ready
+        before the other speaks -- is known only to the suite.
+
+        The order matters even at this stage on a bench whose reset is the
+        download itself: the first board flashed starts running immediately,
+        and flashing its peer afterwards can leave it mid-transfer. Bringing up
+        the end that must be ready first keeps that from happening.
+        """
+        roles = [dut.role for dut in instance.duts]
+        if not roles or set(roles) != set(duts):
+            raise BackendError(
+                f'"{instance.id}": the multi-DUT plan and the testcase disagree '
+                f'on roles ({", ".join(roles)} vs {", ".join(duts)})'
+            )
+        order = list(instance.start_order or roles)
+        if sorted(order) != sorted(roles):
+            raise BackendError(
+                f'"{instance.id}": start_order {order} does not order the roles '
+                f'{roles}; every role has to appear exactly once'
+            )
+        fixtures = [fixture.spec for fixture in instance.fixtures]
+
+        packages = {
+            role: self._package(instance, duts[role].platform, duts[role].build_dir)
+            for role in roles
+        }
+
+        allocation = self.client.allocate(
+            [
+                {
+                    "role": role,
+                    "platform": duts[role].platform,
+                    "fixtures": fixtures,
+                }
+                for role in roles
+            ],
+            holder=holder,
+        )
+        group = ""
+        role: Optional[str] = None
+        try:
+            group = require_group(allocation)
+            table = require_duts(allocation, roles)
+            # The key set is all the protocol promises, not the platforms: an
+            # agent that answered with the two boards swapped would otherwise
+            # be flashed as if it were right, and a pair whose ends are
+            # symmetric could then pass while testing the wrong board.
+            for role in roles:
+                reported = table[role].get("platform")
+                if reported is not None and str(reported) != duts[role].platform:
+                    raise BackendError(
+                        f'The Lab Agent put role "{role}" on platform '
+                        f'"{reported}", but the plan built it for '
+                        f'"{duts[role].platform}"'
+                    )
+
+            tokens: Dict[str, str] = {}
+            for role in order:
+                testbed_id = str(table[role]["testbed"])
+                tokens[role] = str(
+                    self.client.upload_firmware(testbed_id, packages[role])["token"]
+                )
+            for role in order:
+                self.client.prepare(
+                    str(table[role]["testbed"]), firmware=tokens[role], reset=False
+                )
+            for role in order:
+                self.client.console_open(str(table[role]["testbed"]))
+
+            # Inside the same guard: building a console handle can fail too, and
+            # the group is already claimed by this point.
+            handles: Dict[str, DutHandle] = {}
+            for role in roles:
+                handles[role] = DutHandle(
+                    role=role,
+                    testbed_id=str(table[role]["testbed"]),
+                    platform=str(
+                        table[role].get("platform") or duts[role].platform
+                    ),
+                    reset=str(table[role].get("reset") or "jlink").lower(),
+                    console=self.client.console_for(str(table[role]["testbed"])),
+                )
+        except Exception as exc:
+            # All or nothing: a half-prepared pair is given back whole before
+            # the error leaves this method.
+            if group:
+                try:
+                    self.client.release(group, holder)
+                except Exception:
+                    pass
+            where = f'role "{role}" of group ' if role else "group "
+            raise BackendError(
+                f'"{instance.id}": preparing {where}{group or "?"} failed: {exc}'
+            ) from exc
+
+        return GroupBoardSession(
+            client=self.client,
+            group=group,
+            duts=handles,
+            start_order=list(order),
+            holder=holder,
             agent_revision=str(allocation.get("revision") or ""),
         )

@@ -410,7 +410,8 @@ tests:
 | `platform_allow` / `platform_exclude` | 生效；显式给了 `--platform` 时也仍然生效。 |
 | `extra_args` | 生效，但透传给的是 **scons 构建**，不是运行。 |
 | `build_only` / `skip` | 生效。`skip` 在**构建之前**判断，所以能省掉一次构建。 |
-| `min_flash` / `min_ram` / `slow` / `type` / `dut` / `dut_client` | **已移除**：schema 不再接受，写了会被直接拒绝。它们曾经是"被解析、但没有代码读"的字段。删掉的理由、以及它们原本要做什么（资源上限、慢用例标记、多设备），记在 `tools/sdk_test/DESIGN.md` 的 TODO 一节 |
+| `dut` / `start_order` / `platform_sets` | 对测用例生效：一条用例声明多个 role，各自有自己的工程与平台。只允许 `harness: pytest`，见下文「成对用例」。 |
+| `min_flash` / `min_ram` / `slow` / `type` / `dut_client` | **已移除**：schema 不再接受，写了会被直接拒绝。它们曾经是"被解析、但没有代码读"的字段。删掉的理由、以及它们原本要做什么（资源上限、慢用例标记），记在 `tools/sdk_test/DESIGN.md` 的 TODO 一节 |
 | `harness: shell` | schema 合法但**未实现**，选中会报错，不会静默通过。 |
 
 ### `project_dir`：testcase 与工程不在同一层
@@ -423,6 +424,70 @@ tests:
 ```yaml
     project_dir: ../project     # example/get-started/hello_world/rtt/pytest/ 用这个
 ```
+
+### 成对用例：一条用例、两块互连的板
+
+有些特性只在**两块板之间**存在——i2c 主从、can 收发。用 `dut:` 列表代替单实例字段来表达；
+用例只说自己每一端需要什么，**哪两块板接在一起是实验室的事实、写在 binding 的 `pairs:` 里**
+（第 8 节），因为用例不能点名它无从知道的硬件。
+
+```yaml
+tests:
+  - id: i2c_pair.exchange
+    harness: pytest            # 唯一能驱动多块设备的 harness
+    timeout: 240
+    dut:
+      - role: master
+        project_dir: ../master/project
+        platform_allow: [sf32lb52-lcd_52d, sf32lb52-lcd_a128r16]
+        integration_platforms: [sf32lb52-lcd_52d]
+      - role: slave
+        project_dir: ../slave/project
+        platform_allow: [sf32lb52-lcd_52d, sf32lb52-lcd_a128r16]
+        integration_platforms: [sf32lb52-lcd_a128r16]
+    start_order: [slave, master]
+    harness_config:
+      pytest_root: pytest
+```
+
+- `role` 是套件取用的键（`dut["master"]`），用例内唯一，同时也是这一端日志文件的名字。
+- 每个 role 的 `integration_platforms` **恰好一项**，表示这条用例验证过的组合；只有用例没有 `platform_sets` 时才
+  使用它，`-p` 会覆盖两者之一。要覆盖多个组合，就把**所有** role 的 `integration_platforms` **替换**成
+  `platform_sets:`——两处同时写会被 discovery 拒绝，因为不能两处都声称"验证过哪些组合"。每行必须写全所有 role、
+  且平台要落在该 role 的允许范围内；上面的用例因此变成：
+
+  ```yaml
+      dut:
+        - role: master
+          project_dir: ../master/project
+          platform_allow: [sf32lb52-lcd_52d, sf32lb57-lcd_n16r16_dpi]
+        - role: slave
+          project_dir: ../slave/project
+          platform_allow: [sf32lb52-lcd_a128r16, sf32lb52-lcd_n16r8]
+      platform_sets:
+        - {master: sf32lb52-lcd_52d, slave: sf32lb52-lcd_a128r16}
+        - {master: sf32lb57-lcd_n16r16_dpi, slave: sf32lb52-lcd_n16r8}
+  ```
+
+- `start_order` 分**三个阶段**给 role 排序：backend 先上传全部 role，再烧录全部 role（`prepare(reset=False)`），
+  最后打开全部 role 的 console——不是"做完一端的上传、烧录、开 console 再轮到下一端"。每个 role 恰好一次；
+  不写就按声明顺序。框架对所有 role 都不做复位，也**不会**把这个顺序告诉套件——哪一端就绪由套件自己判断：
+  从设备自己重复输出的内容，或在有探针的台架上调 `dut["slave"].reset()`；`auto`/`manual` 台架上该调用是
+  空操作（只把这端的游标推到新的观察窗口），所以套件改为等下一次会重复出现的输出。在 reset 是下载
+  （`reset: {method: auto}`）的台架上，先烧的那块会立刻运行，而它的 console 要等最后一个 role 烧完才打开，
+  只在启动期出现一次的输出可能错过——请等设备会重复输出的内容；`Dut.reset()` 找不回这些输出，因为只有探针
+  复位（`jlink`）才会真正复位，`auto`/`manual` 台架需要带外的断电重启。
+- 成对用例不能声明仪表 fixture：`harness_config.fixture`（包括从 `common:` 继承）会被 discovery 拒绝——
+  同一份 fixture 列表会发给每个 role，而 role 还不能各自挂仪表。需要仪表的用例请用单 DUT 用例。
+- `-p` 的语义不变（覆盖用例自己的平台），对**所有** role 生效；因此需要两块不同板的成对用例不加 `-p` 运行。
+- 单实例字段（`project_dir`、`platform_allow`、`platform_exclude`、`integration_platforms`）不能与
+  `dut:` 同时出现。`common:` 可以带 `dut` 列表，让多条用例共用一份声明。
+
+套件里 `dut` 是 role 到设备的映射：每一端有自己的 console 和只前进的游标，失败消息带 role 前缀
+（`slave: expected ...`）。每一端的 transcript 落在 `device.log` 旁边（`master.log`、`slave.log`），
+报告里的 `duts` 是 role → `{testbed, platform}`。单板的那组平坦变量（`SIFLI_TEST_TESTBED_ID`、
+`SIFLI_TEST_PLATFORM`、`SIFLI_TEST_BUILD_DIR`）在配对运行中**不会设置**：它们没有唯一的值可填，
+每个 role 的坐标放在 `SIFLI_TEST_DUTS_FILE` 里；外层运行遗留的值也会在套件启动前被清掉。
 
 ---
 
@@ -1233,6 +1298,18 @@ testbed:
         console: {port: COM9, baud: 1000000}
 ```
 
+**两块互相接线的板写在顶层 `pairs:` 列表里。** 配对是硬件事实，所以写在这里而不是 testcase；它无序——
+agent 按平台把成员匹配到用例的 role——`link` 只是给人看的记录（没有代码据此驱动硬件）：
+
+```yaml
+pairs:
+  - id: i2c_pair_01
+    members: [sf32lb52-lcd_52d_01, sf32lb52-lcd_a128r16_01]
+    link: {bus: i2c, signals: [SCL: PA41, SDA: PA42, GND]}
+```
+
+一个组恰好两个成员，必须在同一台 runner 上，一块板只能属于一个组。
+
 **板子能做什么不写在这里。** `depends_on` 匹配的是**板子自己的声明**——
 `customer/boards/<board>/<core>/features.yaml`，那里写这块板有哪些总线实例
 （`spi1`、`i2c2`；空列表也是合法声明，QEMU 载体就是空的）。binding 只说
@@ -1287,6 +1364,7 @@ Lab Agent 自己的设置（探针序列号、烧录方式）也写在这个文�
 | `testbed[].muxes[]` | agent（仅 `id`） | 带外开关（relay 等）的声明。只有 `id` 被读（供 `connections[].mux` 引用）；`type` / `channel_num` / `runner` 目前没有代码读，留给以后驱动 relay 的 fixture driver |
 | `testbed[].runner` | agent（仅上报） | 这个 testbed 由哪台 Lab Agent 持有。会在 `/testbeds` 里报出去，**但不参与分配决策** |
 | `testbed[].jlink` / `flash` / `reset` | **只有 agent** | 探针、烧录、复位。SDK 侧根本看不到这个文件——**所以 binding 里出现探针序列号不是失误**，它就是 agent 自己的配置 |
+| `pairs[]` | **agent** | `{id, members, link}`。恰好两个成员，都必须在 `testbed:` 里声明、在同一台 runner 上；一块板只能属于一个组。`link` 只记录；分配时把成员匹配到成对用例的 role |
 | `runner:`（顶层） | **只有 agent** | 机器级设置（监听地址、轮询间隔、缓冲上限、探针路径）。**SDK 侧从不读它们** |
 
 > **一份文件一个读者**：`python tools/lab_agent/runner.py -c <f>` 读它的全部——
@@ -1460,7 +1538,8 @@ testbed:
 
 把 `ssid`/`psk` 写进 binding 会被 `binding check` 判为错误；契约没提到的 driver 私有键只会告警。
 参数化 fixture 的 **spec 是身份**：用例请求 `wifi_ap:5g` 时，binding 的连接 spec 必须与它完全相等，
-不做能力子集匹配。协议已 bump 到 `PROTOCOL = 3`——新旧 SDK/agent 混跑时分配请求会被拒绝。
+不做能力子集匹配。协议已 bump 到 `PROTOCOL = 4`：`/allocate` 收 `roles`、返回按 role 键的 `duts`，
+`/release` 收组名——新旧 SDK/agent 混跑时分配请求会被拒绝。
 
 **最小示例**：
 

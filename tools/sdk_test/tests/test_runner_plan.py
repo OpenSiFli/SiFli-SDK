@@ -381,5 +381,201 @@ class RegistryCheckTest(SdkTestCase):
         make_runner().check_registry(self.planned(suite="lz4", harness="console"))
 
 
+class MultiDutPlanTest(SdkTestCase):
+    """A paired test resolves to one platform and one build per role."""
+
+    def suite(self, yaml_text: str) -> str:
+        self.write("pair/testcase.yaml", yaml_text)
+        for role in ("master", "slave"):
+            self.write(f"pair/{role}/SConstruct", "# project\n")
+            self.write(f"pair/{role}/proj.conf", "CONFIG_X=y\n")
+        return self.root
+
+    def paired(self, duts: str, extra: str = "") -> str:
+        return self.suite(f"""
+            tests:
+              - id: pair
+                harness: pytest
+                dut:
+{duts}
+{extra}
+        """)
+
+    def test_each_role_gets_its_own_platform_and_build(self):
+        suite = self.paired(
+            """                  - role: master
+                    project_dir: master
+                    platform_allow: [board_a]
+                    integration_platforms: [board_a]
+                  - role: slave
+                    project_dir: slave
+                    platform_allow: [board_b]
+                    integration_platforms: [board_b]""",
+            "                start_order: [slave, master]",
+        )
+        runs = make_runner(testsuite_root=suite).plan()
+
+        self.assertEqual(1, len(runs))
+        run = runs[0]
+        self.assertEqual(run.platforms, {"master": "board_a", "slave": "board_b"})
+        # Roles on different platforms: there is no single platform to claim.
+        self.assertEqual(run.platform, "")
+        self.assertEqual(run.duts["master"].platform, "board_a")
+        self.assertTrue(
+            run.duts["master"].build_dir.endswith("build_board_a_hcpu")
+        )
+        self.assertEqual(
+            [target.role for target in run.build_targets()], ["master", "slave"]
+        )
+        self.assertIn("master@board_a", run.platform_label)
+        self.assertIn("slave@board_b", run.platform_label)
+        self.assertIn("master@board_a", run.out_dir)
+
+    def test_roles_on_one_platform_share_it(self):
+        suite = self.paired(
+            """                  - role: master
+                    project_dir: master
+                    platform_allow: [board_a]
+                    integration_platforms: [board_a]
+                  - role: slave
+                    project_dir: slave
+                    platform_allow: [board_a]
+                    integration_platforms: [board_a]"""
+        )
+        run = make_runner(testsuite_root=suite).plan()[0]
+        self.assertEqual(run.platform, "board_a")
+        self.assertEqual(run.platform_label, "master@board_a, slave@board_a")
+
+    def test_platform_sets_produce_one_run_each(self):
+        suite = self.paired(
+            """                  - role: master
+                    project_dir: master
+                    platform_allow: [board_a, board_c]
+                  - role: slave
+                    project_dir: slave
+                    platform_allow: [board_b, board_d]""",
+            """                platform_sets:
+                  - {master: board_a, slave: board_b}
+                  - {master: board_c, slave: board_d}""",
+        )
+        runs = make_runner(testsuite_root=suite).plan()
+
+        self.assertEqual(2, len(runs))
+        self.assertEqual(
+            [run.platforms for run in runs],
+            [
+                {"master": "board_a", "slave": "board_b"},
+                {"master": "board_c", "slave": "board_d"},
+            ],
+        )
+        # One id, two runs: the log directories must not collide.
+        self.assertEqual(len({run.out_dir for run in runs}), 2)
+        self.assertIn("master@board_a", runs[0].out_dir)
+        self.assertIn("slave@board_b", runs[0].out_dir)
+
+    def test_the_platform_override_applies_to_every_role(self):
+        suite = self.paired(
+            """                  - role: master
+                    project_dir: master
+                    platform_allow: [board_a]
+                  - role: slave
+                    project_dir: slave
+                    platform_allow: [board_a]"""
+        )
+        runs = make_runner(testsuite_root=suite, platform="board_a").plan()
+
+        self.assertEqual(1, len(runs))
+        self.assertEqual(
+            runs[0].platforms, {"master": "board_a", "slave": "board_a"}
+        )
+
+    def test_the_platform_override_wins_over_platform_sets(self):
+        suite = self.paired(
+            """                  - role: master
+                    project_dir: master
+                    platform_allow: [board_a, board_c]
+                  - role: slave
+                    project_dir: slave
+                    platform_allow: [board_a, board_b]""",
+            """                platform_sets:
+                  - {master: board_c, slave: board_b}""",
+        )
+        runs = make_runner(testsuite_root=suite, platform="board_a").plan()
+
+        self.assertEqual(1, len(runs))
+        self.assertEqual(
+            runs[0].platforms, {"master": "board_a", "slave": "board_a"}
+        )
+
+    def test_a_role_that_names_no_single_platform_is_refused_by_name(self):
+        suite = self.paired(
+            """                  - role: master
+                    project_dir: master
+                    platform_allow: [board_a]
+                  - role: slave
+                    project_dir: slave
+                    platform_allow: [board_b]"""
+        )
+        with self.assertRaises(BackendError) as caught:
+            make_runner(testsuite_root=suite).plan()
+        message = str(caught.exception)
+        self.assertIn('"master"', message)
+        self.assertIn("integration_platforms", message)
+
+    def test_a_role_the_case_gate_refuses_is_reported_with_its_name(self):
+        suite = self.paired(
+            """                  - role: master
+                    project_dir: master
+                    platform_allow: [board_a]
+                  - role: slave
+                    project_dir: slave
+                    platform_allow: [board_b]"""
+        )
+        runner = make_runner(testsuite_root=suite, platform="board_a")
+
+        planned, turned_away = runner.plan_with_filtered()
+
+        self.assertEqual([], planned)
+        self.assertEqual(1, len(turned_away))
+        self.assertIn('role "slave"', turned_away[0].reason)
+        self.assertIn("not allowed", turned_away[0].reason)
+
+    def test_a_paired_run_needs_boards(self):
+        # Two QEMU carriers cannot be a pair: there is no Lab Agent to allocate
+        # them from and no wiring to allocate.
+        suite = self.paired(
+            """                  - role: master
+                    project_dir: master
+                    platform_allow: [qemu_sf32lb52x]
+                    integration_platforms: [qemu_sf32lb52x]
+                  - role: slave
+                    project_dir: slave
+                    platform_allow: [qemu_sf32lb55x]
+                    integration_platforms: [qemu_sf32lb55x]"""
+        )
+        with self.assertRaises(BackendError) as caught:
+            make_runner(testsuite_root=suite).plan()
+        self.assertIn("Lab Agent", str(caught.exception))
+
+    def test_an_explicit_non_board_backend_is_refused(self):
+        # --backend is honoured by the single-DUT path; a paired run must not
+        # silently flash hardware when the user asked for a simulator.
+        suite = self.paired(
+            """                  - role: master
+                    project_dir: master
+                    platform_allow: [board_a]
+                    integration_platforms: [board_a]
+                  - role: slave
+                    project_dir: slave
+                    platform_allow: [board_a]
+                    integration_platforms: [board_a]"""
+        )
+        with self.assertRaises(BackendError) as caught:
+            make_runner(testsuite_root=suite, backend="qemu").plan()
+        message = str(caught.exception)
+        self.assertIn("qemu", message)
+        self.assertIn("board backend", message)
+
+
 if __name__ == "__main__":
     unittest.main()

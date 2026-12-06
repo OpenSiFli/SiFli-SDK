@@ -28,7 +28,9 @@ from typing import Tuple
 
 from sdk_test.binding import fixture_contract_issues
 from sdk_test.binding import parse_binding
+from sdk_test.binding import parse_pairs
 from sdk_test.fixtures import wiring_problems
+from sdk_test.model import PairGroup
 from sdk_test.model import TestBed
 from sdk_test.platforms import REPOSITORY_ROOT
 from sdk_test.platforms import declared_features
@@ -128,6 +130,9 @@ class RunnerConfig:
 
     settings: RunnerSettings = field(default_factory=RunnerSettings)
     testbeds: List[TestBed] = field(default_factory=list)
+    #: Testbeds wired to each other, from the config's ``pairs:`` block. Only
+    #: pairs whose members are all in service are kept; see ``parse_runner_config``.
+    pairs: List[PairGroup] = field(default_factory=list)
     path: Optional[str] = None
     #: Testbeds taken out of service at load time because a connection carries
     #: an option that comes from params, with the reasons, one entry per testbed.
@@ -320,12 +325,15 @@ def parse_runner_config(
     settings = RunnerSettings.from_mapping(data.get("runner"))
     # Duplicate testbed ids are already rejected by the shared binding parser.
     testbeds = parse_binding(data, source=source)
+    # Pairs are checked against everything the file declares, before any of it
+    # is taken out of service: a structural mistake in the pairing is the
+    # file's own problem and must not be hidden behind a disabled testbed.
+    pairs = parse_pairs(data, testbeds, source=source)
     _resolve_testbed_serial_ports(testbeds, source)
 
     # USB host options are validated before the wiring check, so a typo in a
     # ``usb:`` block is reported as itself rather than as a fixture mismatch.
     validate_usb_host_connections(testbeds, source)
-
 
     # A connection that sets an option the fixture contract sources from params
     # has a credential committed in the binding. The testbed is taken out of
@@ -366,14 +374,30 @@ def parse_runner_config(
         )
         raise ConfigError(f"{exc} (also {disabled})") from exc
 
+    contract_warnings = [
+        issue.message for issue in issues if issue.severity == "warning"
+    ]
+    # A pair whose member is out of service is not a group any more. Dropping it
+    # keeps the remaining bench usable, and saying so at startup is what stops
+    # a paired test from later failing to allocate for an unreadable reason.
+    kept_pairs: List[PairGroup] = []
+    for pair in pairs:
+        disabled = [member for member in pair.members if member in errors_by_testbed]
+        if disabled:
+            contract_warnings.append(
+                f'pair "{pair.id}" is out of service: member(s) '
+                f'{", ".join(disabled)} disabled'
+            )
+        else:
+            kept_pairs.append(pair)
+
     return RunnerConfig(
         settings=settings,
         testbeds=kept,
+        pairs=kept_pairs,
         path=path,
         rejected=rejected,
-        contract_warnings=[
-            issue.message for issue in issues if issue.severity == "warning"
-        ],
+        contract_warnings=contract_warnings,
     )
 
 

@@ -252,5 +252,122 @@ class TestRunnerOwnedKeys(SdkTestCase):
         self.assertEqual(connection.options["console"]["baud"], 1000000)
 
 
+class TestPairs(SdkTestCase):
+    """The ``pairs:`` block: boards wired to each other, declared by the lab."""
+
+    PAIRED = {
+        "testbed": [
+            {"id": "tb_a", "platform": "board_a", "runner": "local"},
+            {"id": "tb_b", "platform": "board_b", "runner": "local"},
+            {"id": "tb_c", "platform": "board_a", "runner": "local"},
+        ],
+        "pairs": [
+            {
+                "id": "pair_ab",
+                "members": ["tb_a", "tb_b"],
+                "link": {"bus": "i2c", "signals": ["SCL: PA41", "SDA: PA42"]},
+            }
+        ],
+    }
+
+    def parse(self, document=None):
+        document = document if document is not None else self.PAIRED
+        testbeds = binding.parse_binding(document)
+        return binding.parse_pairs(document, testbeds, source="b.yaml")
+
+    def test_a_pair_is_parsed_with_its_link_verbatim(self):
+        pairs = self.parse()
+        self.assertEqual([pair.id for pair in pairs], ["pair_ab"])
+        self.assertEqual(pairs[0].members, ["tb_a", "tb_b"])
+        self.assertEqual(
+            pairs[0].link, {"bus": "i2c", "signals": ["SCL: PA41", "SDA: PA42"]}
+        )
+
+    def test_a_binding_without_pairs_has_none(self):
+        document = {"testbed": [{"id": "tb", "platform": "p"}]}
+        self.assertEqual(binding.parse_pairs(document, binding.parse_binding(document)), [])
+
+    def test_a_bare_list_has_no_pairs(self):
+        testbeds = binding.parse_binding([{"id": "tb", "platform": "p"}])
+        self.assertEqual(binding.parse_pairs([{"id": "tb", "platform": "p"}], testbeds), [])
+
+    def test_pairs_must_be_a_list(self):
+        document = dict(self.PAIRED, pairs={"id": "x"})
+        with self.assertRaises(BindingError):
+            self.parse(document)
+
+    def test_an_unknown_member_lists_what_exists(self):
+        document = dict(self.PAIRED)
+        document["pairs"] = [{"id": "p", "members": ["tb_a", "tb_x"]}]
+        with self.assertRaises(BindingError) as caught:
+            self.parse(document)
+        message = str(caught.exception)
+        self.assertIn("tb_x", message)
+        self.assertIn("tb_a", message)  # says what the file does declare
+
+    def test_a_pair_has_exactly_two_members(self):
+        for members in (["tb_a"], ["tb_a", "tb_b", "tb_c"]):
+            with self.subTest(members=members):
+                document = dict(self.PAIRED)
+                document["pairs"] = [{"id": "p", "members": members}]
+                with self.assertRaises(BindingError) as caught:
+                    self.parse(document)
+                self.assertIn("exactly two", str(caught.exception))
+
+    def test_a_board_cannot_be_paired_with_itself(self):
+        document = dict(self.PAIRED)
+        document["pairs"] = [{"id": "p", "members": ["tb_a", "tb_a"]}]
+        with self.assertRaises(BindingError) as caught:
+            self.parse(document)
+        self.assertIn("twice", str(caught.exception))
+
+    def test_a_board_cannot_belong_to_two_pairs(self):
+        document = dict(self.PAIRED)
+        document["pairs"] = [
+            {"id": "p1", "members": ["tb_a", "tb_b"]},
+            {"id": "p2", "members": ["tb_a", "tb_c"]},
+        ]
+        with self.assertRaises(BindingError) as caught:
+            self.parse(document)
+        message = str(caught.exception)
+        self.assertIn("tb_a", message)
+        self.assertIn("p1", message)
+
+    def test_members_have_to_share_a_runner(self):
+        document = {
+            "testbed": [
+                {"id": "tb_a", "platform": "board_a", "runner": "local"},
+                {"id": "tb_b", "platform": "board_b", "runner": "lab2"},
+            ],
+            "pairs": [{"id": "p", "members": ["tb_a", "tb_b"]}],
+        }
+        with self.assertRaises(BindingError) as caught:
+            self.parse(document)
+        message = str(caught.exception)
+        self.assertIn("lab2", message)
+        self.assertIn("local", message)
+
+    def test_duplicate_pair_ids_are_rejected(self):
+        document = dict(self.PAIRED)
+        document["pairs"] = [
+            {"id": "p", "members": ["tb_a", "tb_b"]},
+            {"id": "p", "members": ["tb_c", "tb_b"]},
+        ]
+        with self.assertRaises(BindingError) as caught:
+            self.parse(document)
+        self.assertIn("duplicate pair id", str(caught.exception))
+
+    def test_a_pair_id_must_not_reuse_a_testbed_id(self):
+        # `/release {group}` would otherwise be ambiguous between one board and
+        # one group, and releasing the wrong one loses somebody's bench.
+        document = dict(self.PAIRED)
+        document["pairs"] = [{"id": "tb_a", "members": ["tb_b", "tb_c"]}]
+        with self.assertRaises(BindingError) as caught:
+            self.parse(document)
+        message = str(caught.exception)
+        self.assertIn("tb_a", message)
+        self.assertIn("distinct", message)
+
+
 if __name__ == "__main__":
     unittest.main()

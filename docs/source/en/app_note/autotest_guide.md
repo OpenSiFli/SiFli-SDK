@@ -428,7 +428,8 @@ Other usable fields: `platform_allow` / `platform_exclude` / `integration_platfo
 | `platform_allow` / `platform_exclude` | Work; they still apply when `--platform` is given explicitly. |
 | `extra_args` | Works, but what it is passed through to is the **scons build**, not the run. |
 | `build_only` / `skip` | Work. `skip` is decided **before the build**, so it saves you a build. |
-| `min_flash` / `min_ram` / `slow` / `type` / `dut` / `dut_client` | **Removed**: the schema no longer accepts them, so writing one is rejected outright. They used to be parsed and read by nothing. Why they went, and what they were for (resource limits, marking slow cases, multi-device), is recorded in the TODO section of `tools/sdk_test/DESIGN.md`. |
+| `dut` / `start_order` / `platform_sets` | Work for a paired test: several roles, each with its own project and platforms. Requires `harness: pytest`; see "Pairs: one test case, two wired boards" below. |
+| `min_flash` / `min_ram` / `slow` / `type` / `dut_client` | **Removed**: the schema no longer accepts them, so writing one is rejected outright. They used to be parsed and read by nothing. Why they went, and what they were for (resource limits, marking slow cases), is recorded in the TODO section of `tools/sdk_test/DESIGN.md`. |
 | `harness: shell` | Legal in the schema but **not implemented**; selecting it raises an error rather than passing silently. |
 
 ### `project_dir`: the test case and the project are not at the same level
@@ -441,6 +442,76 @@ To point elsewhere, write `project_dir` (relative to the testcase file):
 ```yaml
     project_dir: ../project     # used by example/get-started/hello_world/rtt/pytest/
 ```
+
+### Pairs: one test case, two wired boards
+
+Some features only exist *between* two boards — i2c master/slave, can rx/tx. Express that with a `dut:` list instead of
+the single-instance fields. The testcase says what each end needs; **which boards are wired together is the lab's fact
+and lives in the binding's `pairs:`** (section 8), because a test case must not name hardware it cannot know.
+
+```yaml
+tests:
+  - id: i2c_pair.exchange
+    harness: pytest            # the only harness that can drive several devices
+    timeout: 240
+    dut:
+      - role: master
+        project_dir: ../master/project
+        platform_allow: [sf32lb52-lcd_52d, sf32lb52-lcd_a128r16]
+        integration_platforms: [sf32lb52-lcd_52d]
+      - role: slave
+        project_dir: ../slave/project
+        platform_allow: [sf32lb52-lcd_52d, sf32lb52-lcd_a128r16]
+        integration_platforms: [sf32lb52-lcd_a128r16]
+    start_order: [slave, master]
+    harness_config:
+      pytest_root: pytest
+```
+
+- `role` is the key the suite indexes (`dut["master"]`), unique within the case, and also the name of that role's log file.
+- Each role's `integration_platforms` holds **exactly one** platform and names the combination this case was verified
+  on; it is used only when the case has no `platform_sets`, and `-p` overrides either. To cover more than one
+  combination, **replace** every role's `integration_platforms` with `platform_sets:` — discovery refuses a case that
+  has both, because two places cannot both say which combinations were verified. Each line names every role, with a
+  platform that role is allowed to run on; the case above therefore becomes:
+
+  ```yaml
+      dut:
+        - role: master
+          project_dir: ../master/project
+          platform_allow: [sf32lb52-lcd_52d, sf32lb57-lcd_n16r16_dpi]
+        - role: slave
+          project_dir: ../slave/project
+          platform_allow: [sf32lb52-lcd_a128r16, sf32lb52-lcd_n16r8]
+      platform_sets:
+        - {master: sf32lb52-lcd_52d, slave: sf32lb52-lcd_a128r16}
+        - {master: sf32lb57-lcd_n16r16_dpi, slave: sf32lb52-lcd_n16r8}
+  ```
+
+- `start_order` orders the roles in **three passes**: the backend uploads every role, then flashes every role
+  (`prepare(reset=False)`), then opens every role's console -- it does not upload, flash and open one role before
+  starting the next. Every role exactly once, declaration order if omitted. The backend never resets a role, and it
+  does not tell the suite this order: which end is ready is the suite's own knowledge, established from the device's
+  own repeated output, or with `dut["slave"].reset()` on a bench with a probe; on an `auto`/`manual` bench that call
+  is a no-op (it only advances this side's cursor to a fresh observation window), so the suite has to wait for the
+  next repeatable line instead. On a bench whose reset is the download (`reset: {method: auto}`) a board flashed
+  early starts running at once, while its console is opened only after the last role is flashed -- boot output that
+  appears once can be missed; wait for something the board repeats. `Dut.reset()` cannot bring it back, because only
+  a probe reset (`jlink`) actually resets the board, and an `auto`/`manual` bench needs an out-of-band power cycle.
+- A paired case cannot use instrument fixtures: `harness_config.fixture` -- also when inherited from `common:` -- is
+  refused by discovery, because one fixture list is requested for every role and a role cannot hold its own
+  instrument yet. A test that needs one is a single-DUT case.
+- `-p` keeps its meaning ("override the case's platforms") and applies to **all** roles, so a case that needs two
+  different boards is run without `-p`.
+- The single-instance fields (`project_dir`, `platform_allow`, `platform_exclude`, `integration_platforms`) are not
+  allowed beside `dut:`. `common:` may carry the `dut` list so several cases share one declaration.
+
+In the suite, `dut` is a mapping of role to device: each end has its own console and its own forward-only cursor, and a
+failure names the role it came from (`slave: expected ...`). Each role's transcript is written beside `device.log`
+(`master.log`, `slave.log`), and the report lists `duts` as role → `{testbed, platform}`. The flat variables for a
+single board (`SIFLI_TEST_TESTBED_ID`, `SIFLI_TEST_PLATFORM`, `SIFLI_TEST_BUILD_DIR`) are **not set** for a paired run:
+there is no single value to put in them, so each role's coordinates travel in `SIFLI_TEST_DUTS_FILE` instead, and a
+value inherited from an outer run is cleared before the suite starts.
 
 ---
 
@@ -1308,6 +1379,19 @@ testbed:
         console: {port: COM9, baud: 1000000}
 ```
 
+**Two boards wired to each other are declared in a top-level `pairs:` list.** The pair is a hardware fact, so it lives
+here and not in the testcase; it is unordered — the agent matches its members to the case's roles by platform — and
+`link` is a note for a human (no code drives hardware from it):
+
+```yaml
+pairs:
+  - id: i2c_pair_01
+    members: [sf32lb52-lcd_52d_01, sf32lb52-lcd_a128r16_01]
+    link: {bus: i2c, signals: [SCL: PA41, SDA: PA42, GND]}
+```
+
+A pair has exactly two members, both on the same runner, and a board may belong to only one pair.
+
 **What a board can do is not written here.** `depends_on` matches **the board's own declaration** —
 `customer/boards/<board>/<core>/features.yaml`, which says which bus instances this board has
 (`spi1`, `i2c2`; an empty list is a legal declaration too, which is what the QEMU carrier has). The binding only says
@@ -1362,6 +1446,7 @@ table marks which, so copying it will not go wrong.
 | `testbed[].muxes[]` | agent (`id` only) | Declares out-of-band switches (a relay and the like). Only `id` is read (for `connections[].mux` to reference); `type` / `channel_num` / `runner` are read by no code yet, and are kept for the fixture driver that will drive a relay later |
 | `testbed[].runner` | agent (reporting only) | Which Lab Agent holds this testbed. It is reported in `/testbeds`, **but takes no part in the allocation decision** |
 | `testbed[].jlink` / `flash` / `reset` | **agent only** | Probe, flashing, reset. The SDK side never sees this file — **so a probe serial number in it is not a mistake**; it is the agent's own configuration |
+| `pairs[]` | **agent** | `{id, members, link}`. Exactly two members, both declared in `testbed:`, both on the same runner; a board may be in one pair. `link` is recorded only. Allocation matches the members to a paired case's roles |
 | `runner:` (top level) | **agent only** | Machine-level settings (listen address, poll interval, buffer cap, probe path). **The SDK side never reads them** |
 
 > **One file, one reader**: `python tools/lab_agent/runner.py -c <f>` reads all of it — both the `testbed:`
@@ -1543,8 +1628,9 @@ testbed:
 Putting `ssid`/`psk` in a binding makes `binding check` fail; driver-private keys the contract does not
 mention only warn. For a parameterized fixture, **the spec is an identity**: when a test asks for
 `wifi_ap:5g`, the binding's connection spec must equal it exactly -- capability-subset matching is not used.
-The protocol is now `PROTOCOL = 3`, so mixing a new SDK with an old agent (or the reverse) gets the
-allocation request refused.
+The protocol is now `PROTOCOL = 4`: `/allocate` takes `roles` and answers with `duts` keyed by role, and
+`/release` takes the group name. Mixing a new SDK with an old agent (or the reverse) gets the allocation
+request refused.
 
 **Minimal example**:
 

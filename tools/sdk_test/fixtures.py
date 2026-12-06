@@ -300,6 +300,29 @@ def select_testbeds(
     return selected
 
 
+def testbed_blockers(instance: TestInstance, testbed: TestBed) -> List[str]:
+    """Why ``testbed`` cannot host ``instance``, in the words a plan reports.
+
+    Empty when it can. One place, because the reason a plan turns a pair away
+    and the reason allocation refuses it must be the same reason -- a paired
+    allocation reports this per role and per member.
+    """
+    blockers: List[str] = []
+    if not instance.allows_platform(testbed.platform):
+        blockers.append(
+            f"platform {testbed.platform} not allowed "
+            f"(allow={instance.platform_allow or 'any'}, "
+            f"exclude={instance.platform_exclude or 'none'})"
+        )
+    missing = [
+        fixture.spec for fixture in instance.fixtures if not testbed.offers(fixture)
+    ]
+    if missing:
+        have = ", ".join(fixture.spec for fixture in testbed.fixtures) or "none"
+        blockers.append(f"missing fixture(s) {missing} (testbed offers: {have})")
+    return blockers
+
+
 def explain_no_match(instance: TestInstance, testbeds: Iterable[TestBed]) -> str:
     """Build a human-readable reason why nothing matched.
 
@@ -312,20 +335,12 @@ def explain_no_match(instance: TestInstance, testbeds: Iterable[TestBed]) -> str
 
     reasons: List[str] = []
     for testbed in testbeds:
-        blockers: List[str] = []
-        if not instance.allows_platform(testbed.platform):
-            blockers.append(
-                f"platform {testbed.platform} not allowed "
-                f"(allow={instance.platform_allow or 'any'}, "
-                f"exclude={instance.platform_exclude or 'none'})"
-            )
-        missing = [
-            fixture.spec for fixture in instance.fixtures if not testbed.offers(fixture)
-        ]
-        if missing:
-            have = ", ".join(fixture.spec for fixture in testbed.fixtures) or "none"
-            blockers.append(f"missing fixture(s) {missing} (testbed offers: {have})")
-        reasons.append(f"  - {testbed.id}: " + "; ".join(blockers) if blockers else f"  - {testbed.id}: unknown")
+        blockers = testbed_blockers(instance, testbed)
+        reasons.append(
+            f"  - {testbed.id}: " + "; ".join(blockers)
+            if blockers
+            else f"  - {testbed.id}: unknown"
+        )
 
     return "no testbed satisfies the test:\n" + "\n".join(reasons)
 

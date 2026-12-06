@@ -86,6 +86,27 @@ class ServerTestCase(LabTestCase):
         self.assertEqual(status, 200, payload)
         return payload["token"]
 
+    @staticmethod
+    def board_of(payload, role: str = "dut") -> str:
+        """The board one role got, out of an allocation response."""
+        return payload["duts"][role]["testbed"]
+
+    def allocate(self, **fields):
+        """Allocate a single role named ``dut`` and return the response body.
+
+        ``holder`` is a property of the allocation, not of a role, and is moved
+        to where the protocol expects it.
+        """
+        holder = fields.pop("holder", None)
+        body = {"role": "dut"}
+        body.update(fields)
+        request = {"roles": [body]}
+        if holder is not None:
+            request["holder"] = holder
+        status, payload = self.request("POST", "/allocate", request)
+        self.assertEqual(status, 200, payload)
+        return payload
+
 
 class TestHealth(ServerTestCase):
     def test_health_names_the_runner_and_its_testbed_count(self):
@@ -125,41 +146,61 @@ class TestTestbeds(ServerTestCase):
 class TestAllocation(ServerTestCase):
     def test_allocate_then_release_round_trips(self):
         status, payload = self.request(
-            "POST", "/allocate", {"fixtures": ["i2c_sensor"], "holder": "job-1"}
+            "POST",
+            "/allocate",
+            {
+                "roles": [{"role": "dut", "fixtures": ["i2c_sensor"]}],
+                "holder": "job-1",
+            },
         )
         self.assertEqual(status, 200)
-        self.assertEqual(payload["testbed_id"], "tb_01")
+        self.assertEqual(self.board_of(payload), "tb_01")
         self.assertEqual(payload["holder"], "job-1")
-        self.assertEqual(payload["console"]["port"], "COM13")
+        # A single-DUT allocation is a group of one, named after its testbed.
+        self.assertEqual(payload["group"], "tb_01")
+        self.assertEqual(payload["pair"], None)
+        self.assertEqual(
+            payload["duts"]["dut"]["platform"], "sf32lb52-lcd_n16r8"
+        )
 
         status, payload = self.request(
-            "POST", "/release", {"testbed_id": "tb_01", "holder": "job-1"}
+            "POST", "/release", {"group": "tb_01", "holder": "job-1"}
         )
         self.assertEqual(status, 200)
         self.assertTrue(payload["released"])
+        self.assertEqual(payload["testbeds"], ["tb_01"])
 
         status, payload = self.request("GET", "/testbeds")
         self.assertFalse(payload["testbeds"][0]["busy"])
 
     def test_a_second_allocation_of_the_same_testbed_is_a_409(self):
-        self.request("POST", "/allocate", {"testbed_id": "tb_01", "holder": "job-1"})
+        self.allocate(testbed_id="tb_01", holder="job-1")
         status, payload = self.request(
-            "POST", "/allocate", {"testbed_id": "tb_01", "holder": "job-2"}
+            "POST",
+            "/allocate",
+            {"roles": [{"role": "dut", "testbed_id": "tb_01"}], "holder": "job-2"},
         )
         self.assertEqual(status, 409)
         self.assertIn("job-1", payload["error"])
 
     def test_an_unsatisfiable_request_is_a_409_that_explains_itself(self):
         status, payload = self.request(
-            "POST", "/allocate", {"fixtures": ["i2c_sensor", "no_such_fixture"]}
+            "POST",
+            "/allocate",
+            {"roles": [{"role": "dut", "fixtures": ["i2c_sensor", "no_such_fixture"]}]},
         )
         self.assertEqual(status, 409)
         self.assertIn("no_such_fixture", payload["error"])
 
-    def test_release_without_a_testbed_id_is_a_400(self):
+    def test_release_without_a_group_is_a_400(self):
         status, payload = self.request("POST", "/release", {})
         self.assertEqual(status, 400)
-        self.assertIn("testbed_id", payload["error"])
+        self.assertIn("group", payload["error"])
+
+    def test_release_of_an_unknown_group_is_an_error(self):
+        status, payload = self.request("POST", "/release", {"group": "nope"})
+        self.assertEqual(status, 409)
+        self.assertIn("tb_01", payload["error"])
 
     def test_an_unknown_testbed_is_a_404(self):
         status, payload = self.request("POST", "/testbed/nope/reset")
@@ -258,11 +299,9 @@ class TestInstrumentConsoleOverHttp(ServerTestCase):
     fixture_script = "msh />\r\n"
 
     def allocate_peer(self):
-        status, payload = self.request(
-            "POST", "/allocate", {"testbed_id": "tb_peer", "fixtures": ["ble_peer"]}
+        return self.board_of(
+            self.allocate(testbed_id="tb_peer", fixtures=["ble_peer"])
         )
-        self.assertEqual(status, 200)
-        return payload["testbed_id"]
 
     def test_the_instrument_stream_is_independent_of_the_dut_stream(self):
         testbed = self.allocate_peer()
@@ -298,11 +337,7 @@ class TestInstrumentConsoleOverHttp(ServerTestCase):
         self.assertEqual(self.manager.fixture_transports["ble_peer"].closed, 1)
 
     def test_an_instrument_the_allocation_did_not_ask_for_is_refused(self):
-        status, payload = self.request(
-            "POST", "/allocate", {"testbed_id": "tb_peer"}
-        )
-        self.assertEqual(status, 200)
-        testbed = payload["testbed_id"]
+        testbed = self.board_of(self.allocate(testbed_id="tb_peer"))
 
         status, payload = self.request(
             "POST", f"/testbed/{testbed}/console/open?stream=ble_peer"
@@ -332,14 +367,24 @@ class TestInstrumentConsoleOverHttp(ServerTestCase):
         status, payload = self.request(
             "POST",
             "/allocate",
-            {"platform": "sf32lb52-lcd_n16r8", "fixtures": [":bogus"]},
+            {
+                "roles": [
+                    {
+                        "role": "dut",
+                        "platform": "sf32lb52-lcd_n16r8",
+                        "fixtures": [":bogus"],
+                    }
+                ]
+            },
         )
         self.assertEqual(status, 400)
         self.assertIn("bogus", payload["error"])
 
     def test_a_malformed_requested_fixture_reaches_open_as_a_400(self):
         status, _ = self.request(
-            "POST", "/allocate", {"testbed_id": "tb_peer", "fixtures": [":bogus"]}
+            "POST",
+            "/allocate",
+            {"roles": [{"role": "dut", "testbed_id": "tb_peer", "fixtures": [":bogus"]}]},
         )
         self.assertEqual(status, 200)
         status, payload = self.request(
@@ -445,9 +490,9 @@ class TestFirmwareUpload(ServerTestCase):
     def test_releasing_the_testbed_takes_its_firmware_with_it(self):
         # "Uploaded" must never come to mean "uploaded by the run before this
         # one": the next caller uploads its own, and the disk does not grow.
-        self.request("POST", "/allocate", {"testbed_id": "tb_01"})
+        self.allocate(testbed_id="tb_01")
         token = self.stage("tb_01")
-        status, _ = self.request("POST", "/release", {"testbed_id": "tb_01"})
+        status, _ = self.request("POST", "/release", {"group": "tb_01"})
         self.assertEqual(status, 200)
 
         status, _ = self.request("POST", "/testbed/tb_01/flash", {"firmware": token})
@@ -480,9 +525,8 @@ class TestResetModeOverHttp(ServerTestCase):
     """
 
     def test_the_allocation_carries_the_reset_mode(self):
-        status, payload = self.request("POST", "/allocate", {})
-        self.assertEqual(status, 200)
-        self.assertEqual(payload["reset"], "jlink")
+        payload = self.allocate()
+        self.assertEqual(payload["duts"]["dut"]["reset"], "jlink")
 
     def test_the_listing_reports_the_mode(self):
         status, payload = self.request("GET", "/testbeds")
@@ -500,9 +544,8 @@ class TestManualResetOverHttp(ServerTestCase):
     config_yaml = MANUAL_CONFIG
 
     def test_the_allocation_carries_the_reset_mode(self):
-        status, payload = self.request("POST", "/allocate", {})
-        self.assertEqual(status, 200)
-        self.assertEqual(payload["reset"], "manual")
+        payload = self.allocate()
+        self.assertEqual(payload["duts"]["dut"]["reset"], "manual")
 
     def test_the_listing_reports_the_mode(self):
         status, payload = self.request("GET", "/testbeds")
@@ -544,9 +587,8 @@ class TestAutoResetOverHttp(ServerTestCase):
     config_yaml = AUTO_CONFIG
 
     def test_the_allocation_carries_the_reset_mode(self):
-        status, payload = self.request("POST", "/allocate", {})
-        self.assertEqual(status, 200)
-        self.assertEqual(payload["reset"], "auto")
+        payload = self.allocate()
+        self.assertEqual(payload["duts"]["dut"]["reset"], "auto")
 
     def test_the_listing_reports_the_mode(self):
         status, payload = self.request("GET", "/testbeds")
@@ -708,11 +750,9 @@ class UsbServerTestCase(ServerTestCase):
         self.addCleanup(self.usb_service.close_all)
 
     def allocate_usb(self):
-        status, payload = self.request(
-            "POST", "/allocate", {"testbed_id": "tb_usb", "fixtures": ["usb_host"]}
+        return self.board_of(
+            self.allocate(testbed_id="tb_usb", fixtures=["usb_host"])
         )
-        self.assertEqual(status, 200, payload)
-        return payload["testbed_id"]
 
 
 class TestUsbCapabilitiesOverHttp(UsbServerTestCase):
@@ -733,8 +773,7 @@ class TestUsbGatingOverHttp(UsbServerTestCase):
         self.assertEqual(payload["code"], "not_allocated")
 
     def test_devices_without_the_fixture_is_a_409(self):
-        status, _ = self.request("POST", "/allocate", {"testbed_id": "tb_usb"})
-        self.assertEqual(status, 200)
+        self.allocate(testbed_id="tb_usb")
         status, payload = self.request("GET", "/testbed/tb_usb/usb/devices")
         self.assertEqual(status, 409)
         self.assertEqual(payload["code"], "fixture_not_requested")
@@ -799,7 +838,11 @@ class TestUsbUndeclaredBinding(ServerTestCase):
         status, _ = self.request(
             "POST",
             "/allocate",
-            {"testbed_id": "tb_01", "fixtures": ["usb_host"]},
+            {
+                "roles": [
+                    {"role": "dut", "testbed_id": "tb_01", "fixtures": ["usb_host"]}
+                ]
+            },
         )
         self.assertEqual(status, 200)
         status, payload = self.request("GET", "/testbed/tb_01/usb/devices")
@@ -923,7 +966,7 @@ class TestUsbSerialOverHttp(UsbServerTestCase):
         token = payload["token"]
 
         status, _ = self.request(
-            "POST", "/release", {"testbed_id": testbed}
+            "POST", "/release", {"group": testbed}
         )
         self.assertEqual(status, 200)
         self.assertEqual(self.serial_factory.opened["COM12"].closed, 1)
@@ -974,7 +1017,11 @@ class TestUsbUnsupportedOverHttp(ServerTestCase):
         status, _ = self.request(
             "POST",
             "/allocate",
-            {"testbed_id": "tb_null", "fixtures": ["usb_host"]},
+            {
+                "roles": [
+                    {"role": "dut", "testbed_id": "tb_null", "fixtures": ["usb_host"]}
+                ]
+            },
         )
         self.assertEqual(status, 200)
         status, payload = self.request(
@@ -982,6 +1029,108 @@ class TestUsbUnsupportedOverHttp(ServerTestCase):
         )
         self.assertEqual(status, 501)
         self.assertEqual(payload["code"], "usb_host_unsupported")
+
+
+PAIRED_CONFIG = """
+runner:
+  name: test-runner
+  host: 127.0.0.1
+  port: 0
+  console_poll: 0.01
+
+testbed:
+  - id: tb_52d
+    platform: sf32lb52-lcd_52d
+    console:
+      port: COM13
+  - id: tb_a128
+    platform: sf32lb52-lcd_a128r16
+    console:
+      port: COM14
+
+pairs:
+  - id: i2c_pair_01
+    members: [tb_52d, tb_a128]
+    link: {bus: i2c}
+"""
+
+
+class TestGroupAllocationOverHttp(ServerTestCase):
+    """A paired allocation and its release, over the real HTTP surface."""
+
+    config_yaml = PAIRED_CONFIG
+
+    def allocate_pair(self, holder="job-1"):
+        return self.request(
+            "POST",
+            "/allocate",
+            {
+                "roles": [
+                    {"role": "master", "platform": "sf32lb52-lcd_52d"},
+                    {"role": "slave", "platform": "sf32lb52-lcd_a128r16"},
+                ],
+                "holder": holder,
+            },
+        )
+
+    def test_the_answer_is_keyed_by_the_roles_that_were_asked_for(self):
+        status, payload = self.allocate_pair()
+
+        self.assertEqual(status, 200, payload)
+        self.assertEqual(payload["group"], "i2c_pair_01")
+        self.assertEqual(payload["pair"], "i2c_pair_01")
+        self.assertEqual(payload["holder"], "job-1")
+        self.assertEqual(
+            payload["duts"]["master"],
+            {"testbed": "tb_52d", "platform": "sf32lb52-lcd_52d", "reset": "jlink"},
+        )
+        self.assertEqual(payload["duts"]["slave"]["testbed"], "tb_a128")
+        from sdk_test.version import PROTOCOL
+
+        self.assertEqual(payload["protocol"], PROTOCOL)
+
+    def test_one_release_frees_the_whole_group(self):
+        self.allocate_pair()
+
+        status, payload = self.request(
+            "POST", "/release", {"group": "i2c_pair_01", "holder": "job-1"}
+        )
+
+        self.assertEqual(status, 200, payload)
+        self.assertEqual(sorted(payload["testbeds"]), ["tb_52d", "tb_a128"])
+        status, listed = self.request("GET", "/testbeds")
+        self.assertFalse(any(item["busy"] for item in listed["testbeds"]))
+
+    def test_one_busy_member_is_a_409_that_names_the_role(self):
+        # The free member must not be claimed on the way to that refusal.
+        self.allocate(testbed_id="tb_a128", holder="other")
+
+        status, payload = self.allocate_pair()
+
+        self.assertEqual(status, 409)
+        message = payload["error"]
+        self.assertIn('role "slave"', message)
+        self.assertIn("tb_a128", message)
+        self.assertIn("other", message)
+        status, listed = self.request("GET", "/testbeds")
+        by_id = {item["id"]: item for item in listed["testbeds"]}
+        self.assertFalse(by_id["tb_52d"]["busy"])
+
+    def test_an_unknown_pair_is_a_409_that_lists_the_known_ones(self):
+        status, payload = self.request(
+            "POST",
+            "/allocate",
+            {
+                "roles": [
+                    {"role": "master", "platform": "sf32lb52-lcd_52d"},
+                    {"role": "slave", "platform": "sf32lb52-lcd_a128r16"},
+                ],
+                "pair": "nope",
+            },
+        )
+
+        self.assertEqual(status, 409)
+        self.assertIn("i2c_pair_01", payload["error"])
 
 
 if __name__ == "__main__":

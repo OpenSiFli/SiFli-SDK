@@ -28,6 +28,8 @@ from sdk_test.errors import HarnessError
 from sdk_test.harness import RunContext
 from sdk_test.harness import run as run_harness
 from sdk_test.harness.pytest import ENV_AGENT_URL
+from sdk_test.harness.pytest import ENV_BUILD_DIR
+from sdk_test.harness.pytest import ENV_DUTS_FILE
 from sdk_test.harness.pytest import ENV_FIXTURES
 from sdk_test.harness.pytest import ENV_OUT_DIR
 from sdk_test.harness.pytest import ENV_PLATFORM
@@ -36,6 +38,7 @@ from sdk_test.harness.pytest import ENV_TESTCASE_DIR
 from sdk_test.fixtures import parse_fixture_ref
 from sdk_test.harness.pytest import _summarise
 from sdk_test.harness.pytest import build_command
+from sdk_test.harness.pytest import child_env
 from sdk_test.harness.pytest import ensure_available
 from sdk_test.harness.pytest import plugin_env
 from sdk_test.harness.pytest import resolve_pytest_root
@@ -125,6 +128,17 @@ class TestPluginEnv(SdkTestCase):
         instance = make_instance(self.root)
         instance.platform = "board_a"
         self.assertEqual(plugin_env(instance, context)[ENV_PLATFORM], "board_a")
+
+    def test_a_paired_run_exports_the_duts_file(self):
+        # One file rather than one variable per role: the role names are chosen
+        # by the testcase and must not collide with the framework's names.
+        context = RunContext(
+            agent_url="http://127.0.0.1:8760", duts_file="/out/duts.json"
+        )
+        env = plugin_env(make_instance(self.root), context)
+
+        self.assertEqual(env[ENV_DUTS_FILE], "/out/duts.json")
+        self.assertNotIn(ENV_TESTBED_ID, env)
 
     def test_an_absent_context_yields_no_coordinates(self):
         env = plugin_env(make_instance(self.root), None)
@@ -395,6 +409,43 @@ class PytestAgainstFakeAgentMixin:
         for key, value in overrides.items():
             setattr(options, key, value)
         return TestRunner(options).run()
+
+
+class TestChildEnv(SdkTestCase):
+    """What the spawned pytest process is told about the board."""
+
+    def test_an_outer_runs_coordinates_do_not_leak_in(self):
+        # A pytest suite may start another run; that child must not inherit the
+        # outer run's board and end up driving it through a stale file.
+        outer = {
+            ENV_DUTS_FILE: os.path.join(self.root, "old_duts.json"),
+            ENV_TESTBED_ID: "tb_old",
+            ENV_PLATFORM: "old_board",
+            ENV_BUILD_DIR: os.path.join(self.root, "old_build"),
+        }
+        with mock.patch.dict(os.environ, outer):
+            env = child_env(make_instance(self.root), RunContext())
+
+        for name in outer:
+            self.assertNotIn(name, env)
+
+    def test_a_paired_run_offers_only_the_duts_file(self):
+        # A pair has no single testbed, platform or build directory; the roles
+        # are in the file, and inventing a value for the flat variables would
+        # make a suite read one board's coordinates for both. The platform is
+        # checked with both roles on one platform, where the runner could be
+        # tempted to publish a shared value.
+        env = child_env(
+            make_instance(self.root, platform="board_a"),
+            RunContext(
+                duts_file=os.path.join(self.root, "duts.json"),
+                platform="board_a",
+            ),
+        )
+
+        self.assertEqual(env[ENV_DUTS_FILE], os.path.join(self.root, "duts.json"))
+        for name in (ENV_TESTBED_ID, ENV_PLATFORM, ENV_BUILD_DIR):
+            self.assertNotIn(name, env)
 
 
 @unittest.skipUnless(HAVE_PYTEST, "pytest is not installed in this interpreter")

@@ -376,5 +376,488 @@ class TestBuildDirName(SdkTestCase):
         self.assertEqual(instance.build_dir_name, "build_sf32lb52-lcd_n16r8")
 
 
+class TestMultiDut(SdkTestCase):
+    """The ``dut:`` list: several roles, each with its own project and boards."""
+
+    def parse(self, yaml_text: str):
+        self.write("pair/testcase.yaml", yaml_text)
+        return discovery.discover(self.root)
+
+    def test_roles_are_parsed_with_their_own_fields(self):
+        instances = self.parse("""
+            tests:
+              - id: pair
+                harness: pytest
+                dut:
+                  - role: master
+                    project_dir: ../master/project
+                    platform_allow: [board_a]
+                    integration_platforms: [board_a]
+                  - role: slave
+                    project_dir: ../slave/project
+                    platform_allow: [board_b]
+                    integration_platforms: [board_b]
+                start_order: [slave, master]
+        """)
+        self.assertEqual(len(instances), 1)
+        instance = instances[0]
+        self.assertTrue(instance.multi_dut)
+        self.assertEqual([dut.role for dut in instance.duts], ["master", "slave"])
+        self.assertEqual(instance.duts[0].project_dir, "../master/project")
+        self.assertEqual(instance.duts[0].platform_allow, ["board_a"])
+        self.assertEqual(instance.duts[1].integration_platforms, ["board_b"])
+        self.assertEqual(instance.start_order, ["slave", "master"])
+
+    def test_platform_sets_are_parsed(self):
+        instance = self.parse("""
+            tests:
+              - id: pair
+                harness: pytest
+                dut:
+                  - {role: master, platform_allow: [board_a]}
+                  - {role: slave, platform_allow: [board_b]}
+                platform_sets:
+                  - {master: board_a, slave: board_b}
+        """)[0]
+        self.assertEqual(
+            instance.platform_sets, [{"master": "board_a", "slave": "board_b"}]
+        )
+
+    def test_a_duplicate_role_is_rejected_and_named(self):
+        with self.assertRaises(DiscoveryError) as caught:
+            self.parse("""
+                tests:
+                  - id: pair
+                    harness: pytest
+                    dut:
+                      - {role: master}
+                      - {role: master}
+            """)
+        self.assertIn('duplicate role "master"', str(caught.exception))
+
+    def test_a_role_name_that_cannot_be_a_file_name_is_rejected(self):
+        # The role names that role's log file, so a path separator in it would
+        # write outside the run's directory.
+        with self.assertRaises(DiscoveryError) as caught:
+            self.parse("""
+                tests:
+                  - id: pair
+                    harness: pytest
+                    dut:
+                      - {role: ../escape}
+                      - {role: slave}
+            """)
+        self.assertIn("../escape", str(caught.exception))
+        self.assertIn("log file", str(caught.exception))
+
+    def test_a_paired_test_that_forgets_the_harness_is_refused(self):
+        # `harness` defaults to console, which reads one console; the message
+        # has to say so rather than let the run find out.
+        with self.assertRaises(DiscoveryError) as caught:
+            self.parse("""
+                tests:
+                  - id: pair
+                    dut:
+                      - {role: master}
+                      - {role: slave}
+            """)
+        self.assertIn("harness: pytest", str(caught.exception))
+
+    def test_another_harness_beside_dut_is_refused(self):
+        with self.assertRaises(DiscoveryError) as caught:
+            self.parse("""
+                tests:
+                  - id: pair
+                    harness: console
+                    dut:
+                      - {role: master}
+                      - {role: slave}
+            """)
+        message = str(caught.exception)
+        self.assertIn("console", message)
+        self.assertIn("pytest", message)
+
+    def test_a_fixture_beside_dut_is_refused(self):
+        # One fixture list would be requested for every role, while the paired
+        # suite refuses to open an instrument for a group; the run would
+        # allocate the bench and then fail inside the suite.
+        with self.assertRaises(DiscoveryError) as caught:
+            self.parse("""
+                tests:
+                  - id: pair
+                    harness: pytest
+                    harness_config:
+                      fixture: wifi_ap:5g
+                    dut:
+                      - {role: master}
+                      - {role: slave}
+            """)
+        message = str(caught.exception)
+        self.assertIn("wifi_ap:5g", message)
+        self.assertIn("fixture", message)
+
+    def test_more_than_two_roles_is_refused_at_discovery(self):
+        # No lab pair can match a larger group; failing here names the
+        # configuration instead of failing after every role has been built.
+        with self.assertRaises(DiscoveryError) as caught:
+            discovery._dut_specs(
+                {"dut": [{"role": "a"}, {"role": "b"}, {"role": "c"}]}, "pair"
+            )
+        self.assertIn("3 roles", str(caught.exception))
+        self.assertIn("two boards", str(caught.exception))
+
+    def test_three_roles_are_named_before_the_schema(self):
+        # With jsonschema installed the schema would answer with the generic
+        # oneOf text; the pre-check runs first and names the field.
+        with self.assertRaises(DiscoveryError) as caught:
+            self.parse("""
+                tests:
+                  - id: pair
+                    harness: pytest
+                    dut:
+                      - {role: a}
+                      - {role: b}
+                      - {role: c}
+            """)
+        self.assertIn("lists 3 roles", str(caught.exception))
+
+    def test_a_non_string_role_is_refused_without_the_schema(self):
+        # With jsonschema the schema rejects it; this path must hold on its own,
+        # or `role: 123` becomes a valid-looking name.
+        with self.assertRaises(DiscoveryError) as caught:
+            discovery._dut_specs(
+                {"dut": [{"role": 123}, {"role": "slave"}]}, "pair"
+            )
+        self.assertIn("string", str(caught.exception))
+
+    def test_a_non_mapping_common_is_rejected(self):
+        # `common: false` must not be folded into an empty mapping: that would
+        # silently ignore a malformed shared block.
+        with self.assertRaises(DiscoveryError) as caught:
+            self.parse("""
+                common: false
+                tests:
+                  - id: one
+                    harness: console
+            """)
+        message = str(caught.exception)
+        self.assertIn("common", message)
+        self.assertIn("mapping", message)
+
+    def test_a_non_mapping_harness_config_beside_dut_is_a_discovery_error(self):
+        # The pre-check runs before the schema; a shape it cannot read must be
+        # left to the schema rather than raising AttributeError out of discovery.
+        with self.assertRaises(DiscoveryError) as caught:
+            self.parse("""
+                tests:
+                  - id: pair
+                    harness: pytest
+                    harness_config: oops
+                    dut:
+                      - {role: master}
+                      - {role: slave}
+            """)
+        self.assertIn("harness_config", str(caught.exception))
+
+    def test_a_single_instance_field_beside_dut_is_refused(self):
+        # The schema says these two shapes are exclusive; the message has to
+        # name the field instead of saying "valid under none of the schemas".
+        with self.assertRaises(DiscoveryError) as caught:
+            self.parse("""
+                tests:
+                  - id: pair
+                    harness: pytest
+                    project_dir: project
+                    dut:
+                      - {role: master}
+                      - {role: slave}
+            """)
+        self.assertIn("project_dir", str(caught.exception))
+        self.assertIn("per role", str(caught.exception))
+
+    def test_start_order_has_to_name_every_role(self):
+        with self.assertRaises(DiscoveryError) as caught:
+            self.parse("""
+                tests:
+                  - id: pair
+                    harness: pytest
+                    start_order: [slave]
+                    dut:
+                      - {role: master}
+                      - {role: slave}
+            """)
+        message = str(caught.exception)
+        self.assertIn("master", message)
+        self.assertIn("leaves out", message)
+
+    def test_start_order_cannot_name_a_role_that_does_not_exist(self):
+        with self.assertRaises(DiscoveryError) as caught:
+            self.parse("""
+                tests:
+                  - id: pair
+                    harness: pytest
+                    start_order: [master, slave, other]
+                    dut:
+                      - {role: master}
+                      - {role: slave}
+            """)
+        self.assertIn("other", str(caught.exception))
+
+    def test_start_order_without_dut_is_refused(self):
+        with self.assertRaises(DiscoveryError) as caught:
+            self.parse("""
+                tests:
+                  - id: single
+                    harness: pytest
+                    start_order: [a]
+            """)
+        self.assertIn("dut", str(caught.exception))
+
+    def test_a_platform_set_has_to_cover_every_role(self):
+        with self.assertRaises(DiscoveryError) as caught:
+            self.parse("""
+                tests:
+                  - id: pair
+                    harness: pytest
+                    dut:
+                      - {role: master, platform_allow: [board_a]}
+                      - {role: slave, platform_allow: [board_b]}
+                    platform_sets:
+                      - {master: board_a}
+            """)
+        message = str(caught.exception)
+        self.assertIn("slave", message)
+        self.assertIn("leaves out", message)
+
+    def test_a_platform_set_cannot_name_an_unknown_role(self):
+        with self.assertRaises(DiscoveryError) as caught:
+            self.parse("""
+                tests:
+                  - id: pair
+                    harness: pytest
+                    dut:
+                      - {role: master, platform_allow: [board_a]}
+                      - {role: slave, platform_allow: [board_b]}
+                    platform_sets:
+                      - {master: board_a, slave: board_b, extra: board_c}
+            """)
+        self.assertIn("extra", str(caught.exception))
+
+    def test_a_platform_set_outside_a_roles_allow_list_is_refused(self):
+        # The combination must be one the role was verified on; a typo that
+        # slipped past every other check would fail at allocation instead.
+        with self.assertRaises(DiscoveryError) as caught:
+            self.parse("""
+                tests:
+                  - id: pair
+                    harness: pytest
+                    dut:
+                      - {role: master, platform_allow: [board_a]}
+                      - {role: slave, platform_allow: [board_b]}
+                    platform_sets:
+                      - {master: board_x, slave: board_b}
+            """)
+        message = str(caught.exception)
+        self.assertIn('role "master"', message)
+        self.assertIn("board_x", message)
+
+    def test_platform_sets_and_integration_platforms_are_exclusive(self):
+        with self.assertRaises(DiscoveryError) as caught:
+            self.parse("""
+                tests:
+                  - id: pair
+                    harness: pytest
+                    dut:
+                      - {role: master, platform_allow: [board_a], integration_platforms: [board_a]}
+                      - {role: slave, platform_allow: [board_b]}
+                    platform_sets:
+                      - {master: board_a, slave: board_b}
+            """)
+        message = str(caught.exception)
+        self.assertIn("master", message)
+        self.assertIn("platform_sets", message)
+
+    def test_a_role_may_not_list_several_integration_platforms(self):
+        # A candidate list would silently become a cartesian product of boards
+        # that were never wired together.
+        with self.assertRaises(DiscoveryError) as caught:
+            self.parse("""
+                tests:
+                  - id: pair
+                    harness: pytest
+                    dut:
+                      - {role: master, integration_platforms: [board_a, board_b]}
+                      - {role: slave}
+            """)
+        self.assertIn("invalid testcase file", str(caught.exception))
+
+    def test_common_supplies_the_dut_list(self):
+        self.write("pair/testcase.yaml", """
+            common:
+              dut:
+                - {role: master}
+                - {role: slave}
+              start_order: [slave, master]
+            tests:
+              - id: one
+                harness: pytest
+              - id: two
+                harness: pytest
+        """)
+        instances = {
+            instance.id: instance for instance in discovery.discover(self.root)
+        }
+        self.assertEqual(len(instances), 2)
+        for instance in instances.values():
+            self.assertEqual([dut.role for dut in instance.duts], ["master", "slave"])
+            self.assertEqual(instance.start_order, ["slave", "master"])
+
+    def test_a_common_start_order_can_meet_a_dut_from_the_entry(self):
+        # `common:` is a template, not an entry: it may carry a key that only
+        # becomes meaningful once an entry supplies the rest.
+        self.write("pair/testcase.yaml", """
+            common:
+              start_order: [slave, master]
+            tests:
+              - id: ordered
+                harness: pytest
+                dut:
+                  - {role: master}
+                  - {role: slave}
+        """)
+        instance = discovery.discover(self.root)[0]
+        self.assertEqual(instance.start_order, ["slave", "master"])
+
+    def test_common_may_not_carry_an_id(self):
+        # Every entry would inherit the same id, and in the list form it would
+        # override the entry's own: the id names exactly one test.
+        self.write("pair/testcase.yaml", """
+            common:
+              id: shared
+            tests:
+              - harness: pytest
+        """)
+        with self.assertRaises(DiscoveryError) as caught:
+            discovery.discover(self.root)
+        message = str(caught.exception)
+        self.assertIn("common", message)
+        self.assertIn("id", message)
+
+    def test_a_list_entry_without_an_id_is_reported(self):
+        self.write("unit/testcase.yaml", """
+            tests:
+              - harness: console
+        """)
+        with self.assertRaises(DiscoveryError) as caught:
+            discovery.discover(self.root)
+        self.assertIn("id", str(caught.exception))
+
+    def test_a_numeric_platform_set_key_is_read_as_its_role_name(self):
+        # YAML writes an unquoted `1` as an int, and a role may be named "1";
+        # the key-set check and the lookups have to agree on one spelling.
+        instance = self.parse("""
+            tests:
+              - id: pair
+                harness: pytest
+                dut:
+                  - {role: "1", platform_allow: [board_a]}
+                  - {role: "2", platform_allow: [board_b]}
+                platform_sets:
+                  - {1: board_a, 2: board_b}
+        """)[0]
+        self.assertEqual(instance.platform_sets, [{"1": "board_a", "2": "board_b"}])
+
+    def test_platform_set_keys_that_collide_as_role_names_are_refused(self):
+        with self.assertRaises(DiscoveryError) as caught:
+            self.parse("""
+                tests:
+                  - id: pair
+                    harness: pytest
+                    dut:
+                      - {role: "1", platform_allow: [board_a]}
+                      - {role: "2", platform_allow: [board_a]}
+                    platform_sets:
+                      - {1: board_a, "1": board_a, 2: board_a}
+            """)
+        self.assertIn("collide", str(caught.exception))
+
+    def test_a_paired_case_may_be_build_only(self):
+        # Build-only means "build both roles, run neither"; it is an instance
+        # decision, so the paired shape accepts it like the single one does.
+        instance = self.parse("""
+            tests:
+              - id: pair
+                harness: pytest
+                build_only: true
+                dut:
+                  - {role: master}
+                  - {role: slave}
+        """)[0]
+        self.assertTrue(instance.build_only)
+
+    def test_a_role_cannot_list_two_platforms_even_without_jsonschema(self):
+        # The schema says maxItems: 1, but `_validate` is a no-op when
+        # jsonschema is unavailable, and the planner reads this list.
+        with self.assertRaises(DiscoveryError) as caught:
+            discovery._dut_specs(
+                {
+                    "dut": [
+                        {
+                            "role": "master",
+                            "integration_platforms": ["board_a", "board_b"],
+                        },
+                        {"role": "slave"},
+                    ]
+                },
+                "pair",
+            )
+        message = str(caught.exception)
+        self.assertIn('"master"', message)
+        self.assertIn("platform_sets", message)
+
+    def test_a_duplicated_start_order_role_is_refused_without_jsonschema(self):
+        with self.assertRaises(DiscoveryError) as caught:
+            discovery._start_order(
+                {"start_order": ["master", "slave", "master"]},
+                "pair",
+                ["master", "slave"],
+            )
+        self.assertIn("more than once", str(caught.exception))
+
+    def test_a_test_entry_may_override_a_key_common_supplied(self):
+        # `common:` names the roles and one entry adds its own start order: the
+        # schema has to see the merged entry, or it rejects the split as an
+        # entry with `start_order` but no `dut`.
+        self.write("pair/testcase.yaml", """
+            common:
+              dut:
+                - {role: master}
+                - {role: slave}
+            tests:
+              - id: plain
+                harness: pytest
+              - id: ordered
+                harness: pytest
+                start_order: [slave, master]
+        """)
+        instances = {
+            instance.id: instance for instance in discovery.discover(self.root)
+        }
+        self.assertEqual(instances["pair/ordered"].start_order, ["slave", "master"])
+        self.assertEqual(instances["pair/plain"].start_order, [])
+
+    def test_a_single_dut_test_is_still_a_single_dut_test(self):
+        self.write("single/testcase.yaml", """
+            tests:
+              - id: plain
+                harness: console
+        """)
+        instance = discovery.discover(self.root)[0]
+        self.assertFalse(instance.multi_dut)
+        self.assertEqual(instance.duts, [])
+        self.assertEqual(instance.start_order, [])
+        self.assertEqual(instance.platform_sets, [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -27,7 +27,6 @@ from typing import Optional
 from typing import Tuple
 
 from .errors import LabAgentError
-from .errors import MatchError
 from .version import PROTOCOL
 
 #: Generous default: flashing over a slow link is not a hung agent.
@@ -171,26 +170,43 @@ class LabAgentClient:
 
     def allocate(
         self,
-        platform: Optional[str] = None,
-        fixtures: Optional[List[str]] = None,
-        testbed_id: Optional[str] = None,
+        roles: List[Dict[str, Any]],
+        pair: Optional[str] = None,
         holder: Optional[str] = None,
     ) -> Dict[str, Any]:
+        """Ask for one or more roles, allocated together or not at all.
+
+        Each role is ``{"role": name, "platform": ..., "fixtures": [...]}``.
+        The names come back as the keys of the answer's ``duts`` table, which is
+        how a suite and the report name the board each role got; one role means
+        one key, so a single-DUT run keeps the shape it always had.
+        """
         allocation = self._request(
             "POST",
             "/allocate",
             {
-                "platform": platform,
-                "fixtures": list(fixtures or []),
-                "testbed_id": testbed_id,
+                "roles": [dict(role) for role in roles],
+                "pair": pair,
                 "holder": holder,
             },
         )
         check_protocol(allocation)
         return allocation
 
-    def release(self, testbed_id: str, holder: Optional[str] = None) -> None:
-        self._request("POST", "/release", {"testbed_id": testbed_id, "holder": holder})
+    def release(self, group: str, holder: Optional[str] = None) -> List[str]:
+        """Give the whole group back; returns the testbed ids it released.
+
+        For a single-DUT run the group is named after its testbed, so this call
+        is the same one it always was, under the name the allocation answered
+        with.
+        """
+        payload = self._request(
+            "POST", "/release", {"group": group, "holder": holder}
+        )
+        released = payload.get("testbeds")
+        if not isinstance(released, list):
+            return []
+        return [str(item) for item in released]
 
     # -- testbed operations --------------------------------------------------
 
@@ -541,12 +557,45 @@ class RemoteConsole:
             self._cursor = cursor
 
 
-def require_testbed(allocation: Dict[str, Any]) -> str:
-    """Pull the testbed id out of an allocation response."""
-    testbed_id = allocation.get("testbed_id")
-    if not testbed_id:
-        raise MatchError(f"Lab Agent returned no testbed id: {allocation!r}")
-    return str(testbed_id)
+def require_group(allocation: Dict[str, Any]) -> str:
+    """The name an allocation is released by."""
+    group = allocation.get("group")
+    if not group:
+        raise LabAgentError(
+            f"The Lab Agent answered an allocation with no group name: {allocation!r}"
+        )
+    return str(group)
+
+
+def require_duts(
+    allocation: Dict[str, Any], roles: List[str]
+) -> Dict[str, Dict[str, Any]]:
+    """The per-role testbed table, checked against the roles that were asked for.
+
+    A key set that differs means the two sides disagree about the request, and
+    which board each role got cannot be guessed -- so the run is refused here,
+    before anything is flashed, rather than run against the wrong pair.
+    """
+    duts = allocation.get("duts")
+    if not isinstance(duts, dict):
+        raise LabAgentError(
+            "The Lab Agent returned no \"duts\" table for an allocation; it is "
+            f"from before protocol 4: {allocation!r}"
+        )
+    expected = list(roles)
+    if sorted(duts) != sorted(expected):
+        raise LabAgentError(
+            "The Lab Agent answered with role(s) "
+            f"{', '.join(sorted(duts)) or 'none'}, but the request asked for "
+            f"{', '.join(sorted(expected))}"
+        )
+    for role in expected:
+        entry = duts[role]
+        if not isinstance(entry, dict) or not entry.get("testbed"):
+            raise LabAgentError(
+                f'The Lab Agent returned no testbed for role "{role}": {entry!r}'
+            )
+    return duts
 
 
 def check_protocol(allocation: Dict[str, Any]) -> None:

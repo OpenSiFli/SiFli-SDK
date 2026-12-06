@@ -11,12 +11,14 @@ device is on a desk or simulated on this machine.
 
 from __future__ import annotations
 
+from typing import Dict
 from typing import Optional
 from typing import Protocol
 from typing import runtime_checkable
 
 from ..errors import BackendError
 from ..harness import ConsoleLike
+from ..model import DutPlan
 from ..model import TestInstance
 
 
@@ -98,6 +100,21 @@ class Backend:
         Implementations must leave nothing allocated when they raise: a failed
         preparation that still holds a testbed would take the board out of the
         pool for the rest of the run.
+        """
+        raise NotImplementedError
+
+    def open_group(
+        self,
+        instance: TestInstance,
+        duts: Dict[str, DutPlan],
+        holder: Optional[str] = None,
+    ) -> Session:
+        """Prepare several wired targets as one allocation.
+
+        ``duts`` maps each role to where its firmware was built and which
+        platform it runs on. The implementation claims every board together,
+        prepares each one, and must release the whole group when any step
+        fails: a half pair held by a dead run is a bench nobody else can use.
         """
         raise NotImplementedError
 

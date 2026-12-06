@@ -532,6 +532,38 @@ class TestCheckBinding(SdkTestCase):
         )
         self.assertIn("ok", "\n".join(lines))
 
+    PAIRED = """
+        testbed:
+          - id: tb_a
+            platform: board_a
+            runner: local
+          - id: tb_b
+            platform: board_b
+            runner: local
+        pairs:
+          - id: pair_1
+            members: [tb_a, tb_b]
+        """
+
+    def test_a_valid_pair_is_counted(self):
+        path = self.write("pair.yaml", self.PAIRED)
+        lines = []
+        self.assertEqual(cli.check_binding(path, echo=lines.append), cli.EXIT_OK)
+        self.assertIn("1 pair(s)", "\n".join(lines))
+
+    def test_a_broken_pair_fails_the_pre_check(self):
+        # The agent refuses to start on this file, so a pre-check that printed
+        # "ok" would be worse than having none.
+        path = self.write(
+            "bad_pair.yaml",
+            self.PAIRED.replace("members: [tb_a, tb_b]", "members: [tb_a]"),
+        )
+        lines = []
+        with self.assertRaises(BindingError) as caught:
+            cli.check_binding(path, echo=lines.append)
+        self.assertIn("exactly two", "\n".join(lines))
+        self.assertIn("1 problem", str(caught.exception))
+
 
 class TestParamOverrides(SdkTestCase):
     def test_a_value_without_an_equals_sign_is_rejected(self):

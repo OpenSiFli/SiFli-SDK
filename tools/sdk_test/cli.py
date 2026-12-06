@@ -27,6 +27,7 @@ from .backends import is_host_platform
 from .backends import select_backend_name
 from .binding import check_fixture_contracts
 from .binding import parse_binding
+from .binding import parse_pairs
 from .discovery import discover
 from .errors import MatchError
 from .errors import SdkTestError
@@ -196,12 +197,19 @@ def describe_plan(
             total = runs_of[item.id]
             mark = f"  [{seen[item.id]}/{total}]" if total > 1 else ""
             echo(f"  {item.id}{mark}")
-            echo(f"    platform:   {item.platform} ({item.backend})")
-            echo(f"    project:    {item.project_dir}")
-            echo(f"    build dir:  {item.build_dir}")
+            if item.duts:
+                echo(f"    platforms:  {item.platform_label} ({item.backend})")
+                for role, dut in item.duts.items():
+                    echo(f"      role {role}:  {dut.platform}")
+                    echo(f"        project:   {dut.project_dir}")
+                    echo(f"        build dir: {dut.build_dir}")
+            else:
+                echo(f"    platform:   {item.platform} ({item.backend})")
+                echo(f"    project:    {item.project_dir}")
+                echo(f"    build dir:  {item.build_dir}")
             if item.out_dir:
                 echo(f"    logs:       {item.out_dir}")
-            if is_host_platform(item.platform):
+            if not item.duts and is_host_platform(item.platform):
                 echo("    note:       no Lab Agent needed for this platform")
     else:
         # Cases were selected and every one of them was turned away, so the
@@ -308,8 +316,8 @@ def list_fixture_types(echo: Optional[Echo] = None) -> int:
     return EXIT_OK
 
 
-def _load_binding_file(path: str) -> List[TestBed]:
-    """Read a binding file from disk. Shared by the commands that take one."""
+def _read_binding_file(path: str) -> Any:
+    """Read a binding file from disk, unparsed. Shared by the commands that take one."""
     from .errors import BindingError
 
     try:
@@ -324,8 +332,11 @@ def _load_binding_file(path: str) -> List[TestBed]:
         raise BindingError(f"Cannot read binding {path}: {exc}") from exc
     except yaml.YAMLError as exc:
         raise BindingError(f"{path}: malformed YAML: {exc}") from exc
+    return raw
 
-    return parse_binding(raw, source=path)
+
+def _load_binding_file(path: str) -> List[TestBed]:
+    return parse_binding(_read_binding_file(path), source=path)
 
 
 def list_fixtures(
@@ -423,25 +434,35 @@ def check_fixture_offers(
 
     unmet: List[PlannedRun] = []
     for run in wanted:
-        gap = fixture_gap(run.instance.fixtures, run.platform, testbeds)
-        if gap is None:
-            continue
-        unmet.append(run)
-        if gap.split:
-            # Every fixture exists here, just not together: a wiring problem,
-            # and saying "needs X" would send the reader looking for hardware
-            # the lab already has.
-            specs = ", ".join(ref.spec for ref in run.instance.fixtures)
-            echo(
-                f"case {run.id}: no single testbed on {run.platform} offers "
-                f"all of: {specs}"
-            )
-            continue
-        for ref in gap.unoffered:
-            echo(
-                f"case {run.id}: needs {ref.spec}, no testbed on {run.platform} "
-                "offers it"
-            )
+        failed = False
+        # A paired run asks the question once per role: each end has to offer
+        # the declared fixtures on its own board.
+        checks = (
+            list(run.platforms.items()) if run.platforms else [("", run.platform)]
+        )
+        for role, platform in checks:
+            prefix = f'role "{role}": ' if role else ""
+            gap = fixture_gap(run.instance.fixtures, platform, testbeds)
+            if gap is None:
+                continue
+            failed = True
+            if gap.split:
+                # Every fixture exists here, just not together: a wiring problem,
+                # and saying "needs X" would send the reader looking for hardware
+                # the lab already has.
+                specs = ", ".join(ref.spec for ref in run.instance.fixtures)
+                echo(
+                    f"case {run.id}: {prefix}no single testbed on {platform} "
+                    f"offers all of: {specs}"
+                )
+                continue
+            for ref in gap.unoffered:
+                echo(
+                    f"case {run.id}: {prefix}needs {ref.spec}, no testbed on "
+                    f"{platform} offers it"
+                )
+        if failed:
+            unmet.append(run)
 
     if not unmet:
         return
@@ -450,17 +471,21 @@ def check_fixture_offers(
     # or the test is asking for a spec the lab spells differently.
     seen: List[str] = []
     for run in unmet:
-        if run.platform in seen:
-            continue
-        seen.append(run.platform)
-        echo(f"platform {run.platform} offers:")
-        on_platform = [tb for tb in testbeds if tb.platform == run.platform]
-        if not on_platform:
-            echo("  (no testbed on this platform)")
-        for testbed in on_platform:
-            offered = ", ".join(ref.spec for ref in testbed.fixtures) or "nothing"
-            busy = " [busy]" if testbed.runner_option("busy") else ""
-            echo(f"  {testbed.id}: {offered}{busy}")
+        platforms = (
+            list(run.platforms.values()) if run.platforms else [run.platform]
+        )
+        for platform in platforms:
+            if platform in seen:
+                continue
+            seen.append(platform)
+            echo(f"platform {platform} offers:")
+            on_platform = [tb for tb in testbeds if tb.platform == platform]
+            if not on_platform:
+                echo("  (no testbed on this platform)")
+            for testbed in on_platform:
+                offered = ", ".join(ref.spec for ref in testbed.fixtures) or "nothing"
+                busy = " [busy]" if testbed.runner_option("busy") else ""
+                echo(f"  {testbed.id}: {offered}{busy}")
 
     raise MatchError(
         f"fixture pre-check: {len(unmet)} run(s) the lab cannot host as wired"
@@ -597,8 +622,20 @@ def check_binding(
     from .errors import BindingError
 
     echo = echo or print
-    testbeds = _load_binding_file(path)
-    errors, warnings = check_fixture_contracts(testbeds)
+    document = _read_binding_file(path)
+    testbeds = parse_binding(document, source=path)
+    # Pairs are as much the file's contract as connections are, and the agent
+    # refuses to start on a broken one -- so a pre-check that ignored them would
+    # say "ok" about a file that takes the whole bench down.
+    pair_errors: List[str] = []
+    pairs = []
+    try:
+        pairs = parse_pairs(document, testbeds, source=path)
+    except BindingError as exc:
+        pair_errors.append(str(exc))
+
+    contract_errors, warnings = check_fixture_contracts(testbeds)
+    errors = pair_errors + contract_errors
     ok = not errors
 
     if as_json:
@@ -610,6 +647,7 @@ def check_binding(
                     "ok": ok,
                     "file": path,
                     "testbeds": [testbed.id for testbed in testbeds],
+                    "pairs": [pair.id for pair in pairs],
                     "errors": errors,
                     "warnings": warnings,
                 },
@@ -617,7 +655,9 @@ def check_binding(
             )
         )
     else:
-        echo(f"binding: {path} ({len(testbeds)} testbed(s))")
+        echo(
+            f"binding: {path} ({len(testbeds)} testbed(s), {len(pairs)} pair(s))"
+        )
         for warning in warnings:
             echo(f"  warning: {warning}")
         for error in errors:

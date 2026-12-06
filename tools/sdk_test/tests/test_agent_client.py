@@ -23,7 +23,8 @@ from _support import SdkTestCase  # noqa: F401  (also fixes sys.path)
 from sdk_test.agent_client import LabAgentClient
 from sdk_test.agent_client import RemoteConsole
 from sdk_test.agent_client import SERIAL_OPEN_TIMEOUT
-from sdk_test.agent_client import require_testbed
+from sdk_test.agent_client import require_duts
+from sdk_test.agent_client import require_group
 from sdk_test.backends import create_backend
 from sdk_test.backends import is_host_platform
 from sdk_test.backends import select_backend_name
@@ -98,18 +99,37 @@ class ClientTestCase(SdkTestCase):
 
 
 class TestRequestShaping(ClientTestCase):
-    def test_allocate_sends_fixtures_not_ports(self):
-        self.route("/allocate", {"testbed_id": "tb_01", "protocol": PROTOCOL})
+    def test_allocate_sends_roles_not_ports(self):
+        self.route(
+            "/allocate",
+            {
+                "group": "tb_01",
+                "duts": {"dut": {"testbed": "tb_01"}},
+                "protocol": PROTOCOL,
+            },
+        )
         self.client.allocate(
-            platform="board_a", fixtures=["flash"], holder="job-1"
+            [{"role": "dut", "platform": "board_a", "fixtures": ["flash"]}],
+            holder="job-1",
         )
 
         body = self.server.requests[-1]["body"]
-        self.assertEqual(body["platform"], "board_a")
-        self.assertEqual(body["fixtures"], ["flash"])
+        self.assertEqual(
+            body["roles"],
+            [{"role": "dut", "platform": "board_a", "fixtures": ["flash"]}],
+        )
         self.assertEqual(body["holder"], "job-1")
         # The design's central rule: no physical detail leaves this layer.
         self.assertNotIn("port", body)
+
+    def test_release_names_the_group(self):
+        self.route("/release", {"released": True, "testbeds": ["tb_01"]})
+        released = self.client.release("i2c_pair_01", holder="job-1")
+
+        body = self.server.requests[-1]["body"]
+        self.assertEqual(body["group"], "i2c_pair_01")
+        self.assertEqual(body["holder"], "job-1")
+        self.assertEqual(released, ["tb_01"])
 
     def test_console_read_encodes_cursor_and_timeout_as_query_parameters(self):
         self.route("/testbed/tb_01/console/read", {"data": "hi", "cursor": 2})
@@ -348,15 +368,17 @@ class TestProtocolGate(ClientTestCase):
     """
 
     def test_an_agent_from_before_the_protocol_existed_is_refused(self):
-        self.route("/allocate", {"testbed_id": "tb_01"})
+        self.route("/allocate", {"group": "tb_01"})
         with self.assertRaises(LabAgentError) as caught:
-            self.client.allocate(platform="board_a")
+            self.client.allocate([{"role": "dut", "platform": "board_a"}])
         self.assertIn("did not say which protocol", str(caught.exception))
 
     def test_a_different_protocol_is_refused_and_both_are_named(self):
-        self.route("/allocate", {"testbed_id": "tb_01", "protocol": PROTOCOL + 1})
+        self.route(
+            "/allocate", {"group": "tb_01", "protocol": PROTOCOL + 1}
+        )
         with self.assertRaises(LabAgentError) as caught:
-            self.client.allocate(platform="board_a")
+            self.client.allocate([{"role": "dut", "platform": "board_a"}])
         message = str(caught.exception)
         self.assertIn(str(PROTOCOL + 1), message)
         self.assertIn(str(PROTOCOL), message)
@@ -364,22 +386,30 @@ class TestProtocolGate(ClientTestCase):
     def test_a_bool_is_not_a_protocol_number(self):
         # `True == 1` in Python, so a `protocol: true` would pass a naive check
         # against protocol 1 -- a version gate that opens for the wrong reason.
-        self.route("/allocate", {"testbed_id": "tb_01", "protocol": True})
+        self.route("/allocate", {"group": "tb_01", "protocol": True})
         with self.assertRaises(LabAgentError):
-            self.client.allocate(platform="board_a")
+            self.client.allocate([{"role": "dut", "platform": "board_a"}])
 
     def test_the_matching_protocol_is_accepted(self):
-        self.route("/allocate", {"testbed_id": "tb_01", "protocol": PROTOCOL})
-        self.assertEqual(
-            self.client.allocate(platform="board_a")["testbed_id"], "tb_01"
+        self.route(
+            "/allocate",
+            {
+                "group": "tb_01",
+                "duts": {"dut": {"testbed": "tb_01"}},
+                "protocol": PROTOCOL,
+            },
         )
+        allocation = self.client.allocate(
+            [{"role": "dut", "platform": "board_a"}]
+        )
+        self.assertEqual(allocation["duts"]["dut"]["testbed"], "tb_01")
 
 
 class TestErrorHandling(ClientTestCase):
     def test_the_agents_error_message_is_surfaced(self):
         self.route("/allocate", {"error": "testbed tb_01 is busy"}, status=409)
         with self.assertRaises(LabAgentError) as caught:
-            self.client.allocate(testbed_id="tb_01")
+            self.client.allocate([{"role": "dut", "testbed_id": "tb_01"}])
         message = str(caught.exception)
         self.assertIn("busy", message)
         self.assertIn("409", message)
@@ -413,13 +443,32 @@ class TestErrorHandling(ClientTestCase):
             self.client.health()
         self.assertIn("instead of an object", str(caught.exception))
 
-    def test_require_testbed_rejects_an_allocation_without_one(self):
-        with self.assertRaises(Exception) as caught:
-            require_testbed({})
-        self.assertIn("no testbed id", str(caught.exception))
+    def test_require_group_rejects_an_allocation_without_one(self):
+        with self.assertRaises(LabAgentError) as caught:
+            require_group({})
+        self.assertIn("no group name", str(caught.exception))
 
-    def test_require_testbed_extracts_the_id(self):
-        self.assertEqual(require_testbed({"testbed_id": "tb_9"}), "tb_9")
+    def test_require_group_extracts_the_name(self):
+        self.assertEqual(require_group({"group": "pair_1"}), "pair_1")
+
+    def test_require_duts_rejects_a_role_set_that_differs(self):
+        # The two sides disagreeing about which board each role got is not
+        # something to guess at: the run is refused before anything is flashed.
+        with self.assertRaises(LabAgentError) as caught:
+            require_duts({"duts": {"master": {"testbed": "a"}}}, ["master", "slave"])
+        message = str(caught.exception)
+        self.assertIn("master", message)
+        self.assertIn("slave", message)
+
+    def test_require_duts_rejects_a_role_without_a_testbed(self):
+        with self.assertRaises(LabAgentError):
+            require_duts({"duts": {"dut": {}}}, ["dut"])
+
+    def test_require_duts_returns_the_table(self):
+        table = {"master": {"testbed": "a"}, "slave": {"testbed": "b"}}
+        self.assertEqual(
+            require_duts({"duts": table}, ["master", "slave"]), table
+        )
 
 
 class TestRemoteConsoleCursor(ClientTestCase):

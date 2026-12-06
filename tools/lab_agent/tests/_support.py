@@ -133,6 +133,27 @@ testbed:
 """
 
 
+def allocate_one(manager, role=None, holder=None):
+    """Allocate one role named ``dut`` and return the runtime that role got.
+
+    ``role`` is written from a single board's point of view -- ``platform``,
+    ``fixtures``, ``testbed_id`` -- and may carry ``holder``, which is a
+    property of the allocation rather than of a role; it is moved to where the
+    protocol expects it. A single-board allocation is a one-role request, so
+    this is the whole of what a single-DUT test has to say.
+    """
+    from lab_agent.testbed import allocate_request_from_mapping
+
+    body = dict(role or {})
+    holder = body.pop("holder", holder)
+    body.setdefault("role", "dut")
+    request = {"roles": [body]}
+    if holder is not None:
+        request["holder"] = holder
+    allocation = manager.allocate(allocate_request_from_mapping(request))
+    return allocation.duts[body["role"]]
+
+
 class LabTestCase(unittest.TestCase):
     """Base class: temp tree, config helpers, and fake factories."""
 

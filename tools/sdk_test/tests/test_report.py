@@ -392,6 +392,47 @@ class TestJunitXml(SdkTestCase):
             ElementTree.tostring(from_dict), ElementTree.tostring(from_summary)
         )
 
+    def test_per_role_boards_are_named_but_their_logs_are_not_inlined(self):
+        summary = report.RunSummary(started_at=0.0)
+        summary.add(
+            report.TestResult(
+                "a/pair",
+                report.PASSED,
+                duts={
+                    "master": {"testbed": "tb_m", "platform": "board_a"},
+                    "slave": {"testbed": "tb_s", "platform": "board_b"},
+                },
+                dut_logs={"master": "master said a lot", "slave": "slave said a lot"},
+            )
+        )
+        document = report.summary_to_dict(summary)
+        suite = document["testsuites"][0]
+
+        self.assertEqual(
+            suite["duts"],
+            {
+                "master": {"testbed": "tb_m", "platform": "board_a"},
+                "slave": {"testbed": "tb_s", "platform": "board_b"},
+            },
+        )
+        self.assertEqual(suite["dut_logs"], ["master.log", "slave.log"])
+        # The transcripts live in the files, not in the report.
+        self.assertNotIn("master said a lot", json.dumps(document))
+        # A mixed-platform pair has no single platform to claim.
+        self.assertNotIn("platform", suite)
+
+    def test_a_single_role_keeps_the_flat_testbed_and_platform(self):
+        summary = report.RunSummary(started_at=0.0)
+        summary.add(
+            report.TestResult(
+                "a/single", report.PASSED, testbed_id="tb_01", platform="board_a"
+            )
+        )
+        suite = report.summary_to_dict(summary)["testsuites"][0]
+        self.assertEqual(suite["testbed"], "tb_01")
+        self.assertEqual(suite["platform"], "board_a")
+        self.assertNotIn("duts", suite)
+
     def test_instrument_logs_are_named_but_not_inlined(self):
         summary = report.RunSummary(started_at=0.0)
         summary.add(
@@ -716,6 +757,45 @@ class TestTheTerminalCaseLine(SdkTestCase):
 
 
 class TestInstanceLogs(SdkTestCase):
+    def test_a_role_log_sits_next_to_the_device_log(self):
+        out = os.path.join(self.root, "pair")
+        report.write_instance_logs(
+            out,
+            "dut says",
+            "runner says",
+            dut_logs={"master": "master says", "slave": "slave says"},
+        )
+        for role in ("master", "slave"):
+            with open(os.path.join(out, f"{role}.log"), encoding="utf-8") as handle:
+                self.assertEqual(handle.read(), f"{role} says")
+
+    def test_a_role_cannot_overwrite_a_layer_log(self):
+        # A role is named by the testcase, and "device" would otherwise take
+        # device.log -- the DUT's own transcript.
+        names = report.dut_log_names(["device", "runner", "build", "aux"])
+        for name in names.values():
+            self.assertNotIn(
+                name.lower(), {"device.log", "runner.log", "build.log"}
+            )
+        self.assertEqual(names["device"], "role-device.log")
+        self.assertEqual(names["aux"], "role-aux.log")
+
+    def test_a_role_and_an_instrument_never_share_a_file(self):
+        out = os.path.join(self.root, "pair")
+        report.write_instance_logs(
+            out,
+            "dut",
+            "runner",
+            dut_logs={"ble_peer": "role transcript"},
+            instrument_logs={"ble_peer": "instrument transcript"},
+        )
+        with open(os.path.join(out, "ble_peer.log"), encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "role transcript")
+        with open(
+            os.path.join(out, "ble_peer-2.log"), encoding="utf-8"
+        ) as handle:
+            self.assertEqual(handle.read(), "instrument transcript")
+
     def test_an_instrument_log_sits_next_to_the_device_log(self):
         out = os.path.join(self.root, "inst")
         report.write_instance_logs(

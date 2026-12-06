@@ -48,7 +48,12 @@ from typing import Optional
 #: then resolved ``fixtures.wifi_ap:5g.*`` and the agent drove the other access
 #: point -- a wrong-results mismatch, not an error. The HTTP shape did not
 #: change; what a spec *means* in an allocation request did.
-PROTOCOL = 3
+#:
+#: 4 -- allocation is a group. ``/allocate`` takes ``roles`` and answers with
+#: ``duts`` keyed by role instead of a single ``testbed_id``; ``/release`` takes
+#: the group name. There is no reading of an old allocation that produces the
+#: right board for each role, so the two sides must be the same revision.
+PROTOCOL = 4
 
 #: What a checkout with no git, or no repository, reports.
 UNKNOWN = "unknown"

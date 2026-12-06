@@ -78,6 +78,10 @@ class RunContext:
     testbed_id: Optional[str] = None
     build_dir: Optional[str] = None
     platform: Optional[str] = None
+    #: Path of the runner-written JSON naming the board each role of a paired
+    #: run got. Set only for a multi-DUT instance; a single-DUT run keeps the
+    #: flat ``testbed_id``/``build_dir``/``platform`` coordinates instead.
+    duts_file: Optional[str] = None
     #: Path of the runner-written JSON carrying this instance's params and
     #: resolved fixture options. Set only for harnesses that read it.
     data_file: Optional[str] = None

@@ -535,5 +535,67 @@ class TestFixtureContractAtLoad(LabTestCase):
         self.assertIn("params", message)
 
 
+class TestPairsAtLoad(LabTestCase):
+    """Pairs reach the manager through the config, not through a second file."""
+
+    def document(self):
+        return {
+            "testbed": [
+                {
+                    "id": "tb_a",
+                    "platform": "board_a",
+                    "runner": "local",
+                    "console": {"port": "COM1"},
+                },
+                {
+                    "id": "tb_b",
+                    "platform": "board_b",
+                    "runner": "local",
+                    "console": {"port": "COM2"},
+                },
+            ],
+            "pairs": [
+                {
+                    "id": "pair_1",
+                    "members": ["tb_a", "tb_b"],
+                    "link": {"bus": "i2c"},
+                }
+            ],
+        }
+
+    def test_pairs_are_carried_into_the_runner_config(self):
+        config = parse_runner_config(
+            self.document(), source="cfg.yaml", sdk_root=self.root
+        )
+        self.assertEqual([pair.id for pair in config.pairs], ["pair_1"])
+        self.assertEqual(config.pairs[0].members, ["tb_a", "tb_b"])
+        self.assertEqual(config.pairs[0].link, {"bus": "i2c"})
+
+    def test_a_pair_with_a_disabled_member_is_dropped_and_reported(self):
+        # One bad connection must not take the pair down silently: the group is
+        # gone, so say so at startup instead of at allocation time.
+        document = self.document()
+        document["testbed"][1]["connections"] = [
+            {"fixture": "wifi_ap:5g", "psk": "leaked"}
+        ]
+
+        config = parse_runner_config(
+            document, source="cfg.yaml", sdk_root=self.root
+        )
+
+        self.assertEqual(config.pairs, [])
+        warnings = " ".join(config.contract_warnings)
+        self.assertIn("pair_1", warnings)
+        self.assertIn("tb_b", warnings)
+
+    def test_a_malformed_pair_is_a_load_error(self):
+        from sdk_test.errors import BindingError
+
+        document = self.document()
+        document["pairs"] = [{"id": "pair_1", "members": ["tb_a"]}]
+        with self.assertRaises(BindingError):
+            parse_runner_config(document, source="cfg.yaml", sdk_root=self.root)
+
+
 if __name__ == "__main__":
     unittest.main()
