@@ -16,9 +16,7 @@ typedef struct
     uint8_t pkgid;
 } board_info_t;
 
-#ifdef CFG_BOOTROM
-    static board_info_t board_info;
-#endif /* CFG_BOOTROM */
+static board_info_t board_info;
 
 void SystemClock_Config(void)
 {
@@ -159,6 +157,11 @@ static uint8_t board_read_pkgid(void)
     return pkgid;
 }
 
+static uint8_t board_get_soc_boot_device(void)
+{
+    return GET_REG_VAL2(board_info.pkgid, PKGID_BOOT_DEVICE);
+}
+
 #ifdef CFG_BOOTROM
 static uint8_t board_read_ssen(void)
 {
@@ -173,11 +176,6 @@ static uint8_t board_read_ssen(void)
     return ssen;
 }
 
-static uint8_t board_get_soc_boot_device(void)
-{
-    return GET_REG_VAL2(board_info.pkgid, PKGID_BOOT_DEVICE);
-}
-
 static uint8_t board_get_bootstrap_type(void)
 {
     uint8_t bootstrap_type;
@@ -190,8 +188,8 @@ static uint8_t board_get_bootstrap_type(void)
 
 board_boot_device_type_t board_boot_from(void)
 {
-#ifdef CFG_BOOTROM
     uint8_t boot_device;
+#ifdef CFG_BOOTROM
     uint8_t bootstrap_type;
     uint32_t tmp;
 #endif /* CFG_BOOTROM */
@@ -240,9 +238,25 @@ board_boot_device_type_t board_boot_from(void)
         HAL_Set_backup(RTC_BACKUP_BOOTOPT, tmp);
     }
 #else
-    r = GET_REG_VAL2(HAL_Get_backup(RTC_BACKUP_BOOTOPT), RTC_BACKUP_BOOTOPT_SRC);
-#endif
 
+    boot_device = board_get_soc_boot_device();
+    if (boot_device == PKGID_BOOT_DEVICE_MPI2)
+    {
+        r = BOARD_BOOT_DEVICE_MPI2;
+    }
+    else if (boot_device == PKGID_BOOT_DEVICE_MPI1_TYPE1)
+    {
+        r = BOARD_BOOT_DEVICE_MPI1_TYPE1;
+    }
+    else if (boot_device == PKGID_BOOT_DEVICE_MPI1_TYPE2)
+    {
+        r = BOARD_BOOT_DEVICE_MPI1_TYPE2;
+    }
+    else
+    {
+        r = GET_REG_VAL2(HAL_Get_backup(RTC_BACKUP_BOOTOPT), RTC_BACKUP_BOOTOPT_SRC);
+    }
+#endif
 
     return r;
 }
@@ -298,6 +312,7 @@ void board_init(void)
         HAL_Delay_us(delay * 1000);
     }
 #else
+    board_info.pkgid = board_read_pkgid();
     // TODO: NON_OTP needs rework
     BSP_System_Config();
 #endif /* CFG_BOOTROM */
