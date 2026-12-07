@@ -18,8 +18,8 @@ extern "C" {
  * @file ll_lcdc.h
  * @brief Header-only low-level LCD Controller (LCDC) APIs for SF32LB52x.
  *
- * LCDC supports dual-layer blending, multiple display interfaces (8080/SPI/QSPI/
- * DPI/JDI), hardware rotation, and eZip decompression.
+ *        LCDC supports dual-layer blending, multiple display interfaces (8080/SPI/QSPI/
+ *        DPI/JDI), hardware rotation, and eZip decompression.
  */
 
 /*==============================================================================
@@ -111,22 +111,36 @@ static inline void ll_lcdc_set_target_lcd(LCD_IF_TypeDef *lcd, uint32_t target)
 #define LL_LCDC_TE_CONF_EN   (0x1U)
 #define LL_LCDC_IRQ_STAT_Msk (0x7FU)
 #define LL_LCDC_IRQ_RAW_Pos  (16U)
+/** @} */
+
+/**
+ * @brief Reset the LCDC controller by software (COMMAND.RESET = 1).
+ * @note Release the reset with @ref ll_lcdc_release_reset before use.
+ * @param[in] lcd LCDC instance pointer.
+ */
 static inline void ll_lcdc_reset(LCD_IF_TypeDef *lcd)
 {
     SET_BIT(lcd->COMMAND, LCD_IF_COMMAND_RESET);
 }
 
+/**
+ * @brief Release the software reset (COMMAND.RESET = 0).
+ * @param[in] lcd LCDC instance pointer.
+ */
 static inline void ll_lcdc_release_reset(LCD_IF_TypeDef *lcd)
 {
     CLEAR_BIT(lcd->COMMAND, LCD_IF_COMMAND_RESET);
 }
 
-/** @} */
-
 /*==============================================================================
  * Basic Control
  *============================================================================*/
 
+/**
+ * @brief Start the display transfer (COMMAND.START = 1).
+ * @note The controller must be fully configured before the start command is issued.
+ * @param[in] lcd LCDC instance pointer.
+ */
 static inline void ll_lcdc_start(LCD_IF_TypeDef *lcd)
 {
     SET_BIT(lcd->COMMAND, LCD_IF_COMMAND_START);
@@ -142,11 +156,21 @@ static inline uint32_t ll_lcdc_jdi_par_is_running(LCD_IF_TypeDef *lcd)
     return READ_BIT(lcd->STATUS, LCD_IF_STATUS_JDI_PAR_RUN) ? 1UL : 0UL;
 }
 
+/**
+ * @brief Check whether the DPI output is running (STATUS.DPI_RUN).
+ * @param[in] lcd LCDC instance pointer.
+ * @return 1 while the DPI stream is active, 0 otherwise.
+ */
 static inline uint32_t ll_lcdc_dpi_is_running(LCD_IF_TypeDef *lcd)
 {
     return READ_BIT(lcd->STATUS, LCD_IF_STATUS_DPI_RUN) ? 1UL : 0UL;
 }
 
+/**
+ * @brief Check whether the controller is busy (STATUS.LCD_BUSY).
+ * @param[in] lcd LCDC instance pointer.
+ * @return 1 while the controller is busy, 0 otherwise.
+ */
 static inline uint32_t ll_lcdc_is_busy(LCD_IF_TypeDef *lcd)
 {
     return READ_BIT(lcd->STATUS, LCD_IF_STATUS_LCD_BUSY) ? 1UL : 0UL;
@@ -163,6 +187,11 @@ static inline void ll_lcdc_clear_interrupt_status(LCD_IF_TypeDef *lcd, uint32_t 
     WRITE_REG(lcd->IRQ, mask);
 }
 
+/**
+ * @brief Read the raw interrupt flags (IRQ.*_RAW_STAT).
+ * @param[in] lcd LCDC instance pointer.
+ * @return Raw flag bits shifted right so that EOF_RAW_STAT lands on bit 0.
+ */
 static inline uint32_t ll_lcdc_get_interrupt_raw(LCD_IF_TypeDef *lcd)
 {
     return (READ_REG(lcd->IRQ) &
@@ -172,6 +201,11 @@ static inline uint32_t ll_lcdc_get_interrupt_raw(LCD_IF_TypeDef *lcd)
              LCD_IF_IRQ_EOF_RAW_STAT)) >> LCD_IF_IRQ_EOF_RAW_STAT_Pos;
 }
 
+/**
+ * @brief Read the masked interrupt status (IRQ.*_STAT).
+ * @param[in] lcd LCDC instance pointer.
+ * @return Masked status bits in their register positions.
+ */
 static inline uint32_t ll_lcdc_get_interrupt_status(LCD_IF_TypeDef *lcd)
 {
     return READ_REG(lcd->IRQ) &
@@ -209,8 +243,10 @@ static inline void ll_lcdc_set_auto_gate(LCD_IF_TypeDef *lcd, uint32_t en)
  *============================================================================*/
 
 /**
- * @brief Enable interrupts selected by @p mask.
+ * @brief Unmask (enable) the interrupts selected by @p mask.
  * @note SETTING mask bits are active high: 1 enables, 0 masks the interrupt.
+ * @param[in] lcd  LCDC instance pointer.
+ * @param[in] mask Bit mask of the interrupts to enable.
  */
 static inline void ll_lcdc_enable_interrupt(LCD_IF_TypeDef *lcd, uint32_t mask)
 {
@@ -225,6 +261,13 @@ static inline void ll_lcdc_enable_interrupt(LCD_IF_TypeDef *lcd, uint32_t mask)
     SET_BIT(lcd->SETTING, mask & valid_mask);
 }
 
+/**
+ * @brief Mask (disable) the interrupts selected by @p mask.
+ * @note SETTING mask bits are active high: 1 masks the interrupt, so this function
+ *       clears the selected bits.
+ * @param[in] lcd  LCDC instance pointer.
+ * @param[in] mask Bit mask of the interrupts to mask.
+ */
 static inline void ll_lcdc_disable_interrupt(LCD_IF_TypeDef *lcd, uint32_t mask)
 {
     const uint32_t valid_mask = LCD_IF_SETTING_LINE_DONE_MASK |
@@ -242,6 +285,14 @@ static inline void ll_lcdc_disable_interrupt(LCD_IF_TypeDef *lcd, uint32_t mask)
  * Canvas Configuration
  *============================================================================*/
 
+/**
+ * @brief Set the canvas corners (CANVAS_TL_POS / CANVAS_BR_POS).
+ * @param[in] lcd LCDC instance pointer.
+ * @param[in] x0  Left coordinate.
+ * @param[in] y0  Top coordinate.
+ * @param[in] x1  Right coordinate.
+ * @param[in] y1  Bottom coordinate.
+ */
 static inline void ll_lcdc_set_canvas_pos(LCD_IF_TypeDef *lcd, uint16_t x0, uint16_t y0,
         uint16_t x1, uint16_t y1)
 {
@@ -329,6 +380,14 @@ static inline void ll_lcdc_clear_canvas_bg_blending_bypass(LCD_IF_TypeDef *lcd)
     CLEAR_BIT(lcd->CANVAS_BG, LCD_IF_CANVAS_BG_BG_BLENDING_BYPASS);
 }
 
+/**
+ * @brief Set the canvas background colour (CANVAS_BG).
+ * @note CANVAS_BG stores red in bits 23:16, green in 15:8 and blue in 7:0.
+ * @param[in] lcd LCDC instance pointer.
+ * @param[in] r   Red component, 8 bits.
+ * @param[in] g   Green component, 8 bits.
+ * @param[in] b   Blue component, 8 bits.
+ */
 static inline void ll_lcdc_set_canvas_bg(LCD_IF_TypeDef *lcd, uint8_t r, uint8_t g, uint8_t b)
 {
     MODIFY_REG(lcd->CANVAS_BG,
@@ -444,9 +503,14 @@ static inline void ll_lcdc_layer_set_prefetch(LCD_IF_TypeDef *lcd, uint32_t laye
  *============================================================================*/
 
 /**
- * @brief Configure layer format, alpha, and dimensions
- * @param layer  0 or 1
+ * @brief Configure the layer format, alpha, width and filter (LAYERx_CONFIG).
  * @note Invalid layer indices are ignored.
+ * @param[in] lcd       LCDC instance pointer.
+ * @param[in] layer     Layer index, 0 or 1.
+ * @param[in] format    Pixel format, one of @ref LL_LCDC_FORMAT.
+ * @param[in] alpha     Global alpha value, 8 bits.
+ * @param[in] width     Layer width in pixels.
+ * @param[in] filter_en 1 = enable the layer filter, 0 = disable it.
  */
 static inline void ll_lcdc_layer_config(LCD_IF_TypeDef *lcd, uint32_t layer, uint32_t format,
                                         uint8_t alpha, uint16_t width, uint32_t filter_en)
@@ -499,6 +563,15 @@ static inline void ll_lcdc_layer_set_alpha_sel(LCD_IF_TypeDef *lcd, uint32_t lay
     }
 }
 
+/**
+ * @brief Set the layer window corners (LAYERx_TL_POS / LAYERx_BR_POS).
+ * @param[in] lcd   LCDC instance pointer.
+ * @param[in] layer Layer index, 0 or 1.
+ * @param[in] x0    Left coordinate.
+ * @param[in] y0    Top coordinate.
+ * @param[in] x1    Right coordinate.
+ * @param[in] y1    Bottom coordinate.
+ */
 static inline void ll_lcdc_layer_set_position(LCD_IF_TypeDef *lcd, uint32_t layer, uint16_t x0,
         uint16_t y0, uint16_t x1, uint16_t y1)
 {
@@ -556,6 +629,12 @@ static inline void ll_lcdc_layer_set_filter(LCD_IF_TypeDef *lcd, uint32_t layer,
     }
 }
 
+/**
+ * @brief Set the layer source address (LAYERx_SRC).
+ * @param[in] lcd   LCDC instance pointer.
+ * @param[in] layer Layer index, 0 or 1.
+ * @param[in] addr  Source buffer address.
+ */
 static inline void ll_lcdc_layer_set_src(LCD_IF_TypeDef *lcd, uint32_t layer, uint32_t addr)
 {
     if (layer == 0U)
@@ -1010,7 +1089,8 @@ static inline void ll_lcdc_set_mem_line_offset(LCD_IF_TypeDef *lcd, uint16_t off
 }
 
 /**
- * @brief Check whether a single read/write transfer is in progress (LCD_SINGLE.LCD_BUSY).
+ * @brief Check whether a single read/write transfer is in progress
+ *        (LCD_SINGLE.LCD_BUSY).
  * @param[in] lcd LCD_IF instance pointer.
  * @return Non-zero while busy, 0 otherwise.
  */
@@ -1105,6 +1185,8 @@ static inline void ll_lcdc_spi_cs_auto_dis_clear(LCD_IF_TypeDef *lcd)
 
 /**
  * @brief Set the SPI read/write data length (SPI_IF_CONF.RD_LEN/WR_LEN, len-1).
+ * @note SPI_RD_MODE is left untouched: read mode is an independent state set by
+ *       @ref ll_lcdc_spi_set_read_mode.
  * @param[in] lcd    LCD_IF instance pointer.
  * @param[in] rd_len Read data length (0 means 1 byte).
  * @param[in] wr_len Write data length (0 means 1 byte).
@@ -1112,8 +1194,7 @@ static inline void ll_lcdc_spi_cs_auto_dis_clear(LCD_IF_TypeDef *lcd)
 static inline void ll_lcdc_spi_set_data_len(LCD_IF_TypeDef *lcd, uint32_t rd_len, uint32_t wr_len)
 {
     MODIFY_REG(lcd->SPI_IF_CONF,
-               LCD_IF_SPI_IF_CONF_RD_LEN | LCD_IF_SPI_IF_CONF_WR_LEN |
-               LCD_IF_SPI_IF_CONF_SPI_RD_MODE,
+               LCD_IF_SPI_IF_CONF_RD_LEN | LCD_IF_SPI_IF_CONF_WR_LEN,
                MAKE_REG_VAL(rd_len, LCD_IF_SPI_IF_CONF_RD_LEN_Msk, LCD_IF_SPI_IF_CONF_RD_LEN_Pos) |
                MAKE_REG_VAL(wr_len, LCD_IF_SPI_IF_CONF_WR_LEN_Msk, LCD_IF_SPI_IF_CONF_WR_LEN_Pos));
 }
@@ -1144,11 +1225,19 @@ static inline void ll_lcdc_spi_set_clock_div(LCD_IF_TypeDef *lcd, uint32_t div)
  * TE (Tearing Effect) Configuration
  *============================================================================*/
 
+/**
+ * @brief Enable the TE (tearing effect) input (TE_CONF.EN = 1).
+ * @param[in] lcd LCDC instance pointer.
+ */
 static inline void ll_lcdc_te_enable(LCD_IF_TypeDef *lcd)
 {
     SET_BIT(lcd->TE_CONF, LL_LCDC_TE_CONF_EN);
 }
 
+/**
+ * @brief Disable the TE input (TE_CONF.EN = 0).
+ * @param[in] lcd LCDC instance pointer.
+ */
 static inline void ll_lcdc_te_disable(LCD_IF_TypeDef *lcd)
 {
     CLEAR_BIT(lcd->TE_CONF, LL_LCDC_TE_CONF_EN);
@@ -1396,7 +1485,8 @@ static inline void ll_lcdc_jdi_ser_set_conf1(LCD_IF_TypeDef *lcd, uint32_t clk_d
 }
 
 /**
- * @brief Configure the JDI serial init line count and write command (JDI_SER_CONF2).
+ * @brief Configure the JDI serial init line count and write command
+ *        (JDI_SER_CONF2).
  * @param[in] lcd       LCD_IF instance pointer.
  * @param[in] init_line Init line counter (16 bits).
  * @param[in] wr_cmd    Data transfer write command (16 bits).
@@ -2026,6 +2116,11 @@ static inline uint32_t ll_lcdc_get_mem_if_ahb(LCD_IF_TypeDef *lcd)
  * Performance Counter
  *============================================================================*/
 
+/**
+ * @brief Read the performance counter (PERF_CNT).
+ * @param[in] lcd LCDC instance pointer.
+ * @return Current performance counter value.
+ */
 static inline uint32_t ll_lcdc_get_perf_count(LCD_IF_TypeDef *lcd)
 {
     return READ_REG(lcd->PERF_CNT);

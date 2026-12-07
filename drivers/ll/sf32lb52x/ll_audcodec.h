@@ -14,6 +14,14 @@
 extern "C" {
 #endif
 
+/**
+ * @file ll_audcodec.h
+ * @brief Header-only low-level Audio Codec (AUDCODEC) APIs for SF32LB52x.
+ *
+ * AUDCODEC provides stereo ADC (2 channels) and stereo DAC (2 channels)
+ * with internal PLL and bandgap reference.
+ */
+
 /** @defgroup LL_AUDCODEC_IRQ_FLAGS AUDCODEC Interrupt Flags */
 /** @{ */
 #define LL_AUDCODEC_IRQ_DAC_CH0_APB_OF  AUDCODEC_IRQ_DAC_CH0_APB_OF
@@ -65,48 +73,73 @@ static inline void ll_audcodec_set_adc_en_dly_sel(AUDCODEC_TypeDef *codec, uint3
                             AUDCODEC_CFG_ADC_EN_DLY_SEL_Pos));
 }
 
+/**
+ * @brief Enable the DAC 1 kHz test mode (CFG.DAC_1K_MODE).
+ * @param[in] codec AUDCODEC instance pointer.
+ */
 static inline void ll_audcodec_enable_dac_1k_mode(AUDCODEC_TypeDef *codec)
 {
     SET_BIT(codec->CFG, AUDCODEC_CFG_DAC_1K_MODE);
 }
 
+/**
+ * @brief Disable the DAC 1 kHz test mode (CFG.DAC_1K_MODE = 0).
+ * @param[in] codec AUDCODEC instance pointer.
+ */
 static inline void ll_audcodec_disable_dac_1k_mode(AUDCODEC_TypeDef *codec)
 {
     CLEAR_BIT(codec->CFG, AUDCODEC_CFG_DAC_1K_MODE);
 }
 
+/**
+ * @brief Enable the DAC (CFG.DAC_ENABLE).
+ * @param[in] codec AUDCODEC instance pointer.
+ */
 static inline void ll_audcodec_enable_dac(AUDCODEC_TypeDef *codec)
 {
     SET_BIT(codec->CFG, AUDCODEC_CFG_DAC_ENABLE);
 }
 
+/**
+ * @brief Disable the DAC (CFG.DAC_ENABLE = 0).
+ * @param[in] codec AUDCODEC instance pointer.
+ */
 static inline void ll_audcodec_disable_dac(AUDCODEC_TypeDef *codec)
 {
     CLEAR_BIT(codec->CFG, AUDCODEC_CFG_DAC_ENABLE);
 }
 
-/**
- * @file ll_audcodec.h
- * @brief Header-only low-level Audio Codec (AUDCODEC) APIs for SF32LB52x.
- *
- * AUDCODEC provides stereo ADC (2 channels) and stereo DAC (2 channels)
- * with internal PLL and bandgap reference.
- */
-
 /*==============================================================================
  * Basic Control
  *============================================================================*/
 
+/**
+ * @brief Enable the ADC (CFG.ADC_ENABLE).
+ * @param[in] codec AUDCODEC instance pointer.
+ */
 static inline void ll_audcodec_enable_adc(AUDCODEC_TypeDef *codec)
 {
     SET_BIT(codec->CFG, AUDCODEC_CFG_ADC_ENABLE);
 }
 
+/**
+ * @brief Disable the ADC (CFG.ADC_ENABLE = 0).
+ * @param[in] codec AUDCODEC instance pointer.
+ */
 static inline void ll_audcodec_disable_adc(AUDCODEC_TypeDef *codec)
 {
     CLEAR_BIT(codec->CFG, AUDCODEC_CFG_ADC_ENABLE);
 }
 
+/*==============================================================================
+ * Interrupt
+ *============================================================================*/
+
+/**
+ * @brief Read the raw interrupt register (IRQ).
+ * @param[in] codec AUDCODEC instance pointer.
+ * @return Raw IRQ register value.
+ */
 static inline uint32_t ll_audcodec_get_interrupt_status(AUDCODEC_TypeDef *codec)
 {
     return READ_REG(codec->IRQ);
@@ -123,15 +156,23 @@ static inline void ll_audcodec_clear_interrupt_status(AUDCODEC_TypeDef *codec, u
     WRITE_REG(codec->IRQ, mask);
 }
 
-/*==============================================================================
- * Interrupt
- *============================================================================*/
-
+/**
+ * @brief Unmask the interrupts selected by @p mask (IRQ_MSK).
+ * @note IRQ_MSK is an active-high mask: setting a bit enables that interrupt.
+ * @param[in] codec AUDCODEC instance pointer.
+ * @param[in] mask  Bit mask of the interrupts to enable/disable.
+ */
 static inline void ll_audcodec_enable_interrupt(AUDCODEC_TypeDef *codec, uint32_t mask)
 {
     SET_BIT(codec->IRQ_MSK, mask);
 }
 
+/**
+ * @brief Mask the interrupts selected by @p mask (IRQ_MSK).
+ * @note IRQ_MSK is an active-high mask: clearing a bit disables that interrupt.
+ * @param[in] codec AUDCODEC instance pointer.
+ * @param[in] mask  Bit mask of the interrupts to enable/disable.
+ */
 static inline void ll_audcodec_disable_interrupt(AUDCODEC_TypeDef *codec, uint32_t mask)
 {
     CLEAR_BIT(codec->IRQ_MSK, mask);
@@ -217,6 +258,10 @@ static inline uint32_t ll_audcodec_get_status(AUDCODEC_TypeDef *codec)
             AUDCODEC_APB_STAT_ADC_CH0_FIFO_CNT | AUDCODEC_APB_STAT_ADC_CH1_FIFO_CNT);
 }
 
+/*==============================================================================
+ * ADC Configuration
+ *============================================================================*/
+
 /**
  * @brief Write the full ADC channel configuration (ADC_CHx_CFG).
  * @param[in] codec AUDCODEC instance pointer.
@@ -278,10 +323,6 @@ static inline void ll_audcodec_adc_set_channel_dma_enable(AUDCODEC_TypeDef *code
     }
 }
 
-/*==============================================================================
- * ADC Configuration
- *============================================================================*/
-
 /**
  * @brief Enable or disable an ADC channel.
  * @param[in] codec AUDCODEC instance pointer.
@@ -315,6 +356,10 @@ static inline void ll_audcodec_adc_set_channel_enable(AUDCODEC_TypeDef *codec, u
         }
     }
 }
+
+/*==============================================================================
+ * DAC Channel Configuration
+ *============================================================================*/
 
 /**
  * @brief Write the full DAC channel configuration (DAC_CHx_CFG).
@@ -485,7 +530,7 @@ static inline void ll_audcodec_dac_set_channel_mute(AUDCODEC_TypeDef *codec, uin
 }
 
 /*==============================================================================
- * DAC Configuration
+ * DAC Extended Configuration
  *============================================================================*/
 
 /**
@@ -522,6 +567,12 @@ static inline void ll_audcodec_dac_set_channel_enable(AUDCODEC_TypeDef *codec, u
     }
 }
 
+/**
+ * @brief Read the DAC channel extended configuration (DAC_CH0_CFG_EXT).
+ * @param[in] codec AUDCODEC instance pointer.
+ * @param[in] ch    ch Channel index, 0 or 1.
+ * @return Ramp/zero-adjust field values, or 0 for an unsupported channel.
+ */
 static inline uint32_t ll_audcodec_dac_get_channel_config_ext(AUDCODEC_TypeDef *codec,
         uint32_t ch)
 {
@@ -574,6 +625,10 @@ static inline void ll_audcodec_dac_set_channel_config_ext(AUDCODEC_TypeDef *code
     }
 }
 
+/*==============================================================================
+ * FIFO Entry Access
+ *============================================================================*/
+
 /**
  * @brief Read an ADC channel APB data entry.
  * @param[in] codec AUDCODEC instance pointer.
@@ -613,6 +668,10 @@ static inline void ll_audcodec_dac_write_entry(AUDCODEC_TypeDef *codec, uint32_t
         WRITE_REG(codec->DAC_CH1_ENTRY, data & AUDCODEC_DAC_CH1_ENTRY_DATA);
     }
 }
+
+/*==============================================================================
+ * DAC Debug / DC Offset
+ *============================================================================*/
 
 /**
  * @brief Write the full DAC channel debug register (DAC_CHx_DEBUG).
@@ -677,6 +736,10 @@ static inline void ll_audcodec_set_dc_test_config(AUDCODEC_TypeDef *codec, uint3
                MAKE_REG_VAL(mr, AUDCODEC_COMMON_CFG_DC_MR_Msk, AUDCODEC_COMMON_CFG_DC_MR_Pos));
 }
 
+/*==============================================================================
+ * Bandgap / Reference
+ *============================================================================*/
+
 /**
  * @brief Write the full bandgap configuration 0 (BG_CFG0).
  * @param[in] codec AUDCODEC instance pointer.
@@ -702,10 +765,6 @@ static inline void ll_audcodec_bg_set_smpl(AUDCODEC_TypeDef *codec, uint32_t en)
     MODIFY_REG(codec->BG_CFG0, AUDCODEC_BG_CFG0_EN_SMPL,
                en ? AUDCODEC_BG_CFG0_EN_SMPL : 0UL);
 }
-
-/*==============================================================================
- * Bandgap / Reference
- *============================================================================*/
 
 /**
  * @brief Enable/disable the bandgap reference (BG_CFG0.EN).
@@ -738,6 +797,12 @@ static inline void ll_audcodec_bg_set_cfg2(AUDCODEC_TypeDef *codec, uint32_t con
     WRITE_REG(codec->BG_CFG2, conf);
 }
 
+/**
+ * @brief Write the reference generator configuration (REFGEN_CFG).
+ * @note Fields: EN, EN_CHOP, BM, LP_MODE, LV_MODE, RZSEL, DISCHG.
+ * @param[in] codec AUDCODEC instance pointer.
+ * @param[in] conf  Field values; bits outside the register mask are ignored.
+ */
 static inline void ll_audcodec_refgen_set_config(AUDCODEC_TypeDef *codec, uint32_t conf)
 {
     uint32_t mask = AUDCODEC_REFGEN_CFG_EN | AUDCODEC_REFGEN_CFG_EN_CHOP |
@@ -784,6 +849,13 @@ static inline void ll_audcodec_refgen_set_enable(AUDCODEC_TypeDef *codec, uint32
  * PLL Control
  *============================================================================*/
 
+/**
+ * @brief Write the audio PLL configuration 0 (PLL_CFG0).
+ * @note Fields: SEL_CKREF, EN_IARY, EN_VCO, SEL_VREF_VCO, EN_VCO_FLT, FC_VCO,
+ *       VCO_LP_MODE, EN_ANA, SEL_VREF_ANA, ICP_SEL, OPEN, ICP_OS_SEL.
+ * @param[in] codec AUDCODEC instance pointer.
+ * @param[in] conf  Field values; bits outside the register mask are ignored.
+ */
 static inline void ll_audcodec_pll_set_cfg0(AUDCODEC_TypeDef *codec, uint32_t conf)
 {
     uint32_t mask = AUDCODEC_PLL_CFG0_ICP_OS_SEL | AUDCODEC_PLL_CFG0_OPEN |
@@ -835,8 +907,9 @@ static inline void ll_audcodec_pll_set_icp_sel(AUDCODEC_TypeDef *codec, uint32_t
 
 /**
  * @brief Put the audio PLL into open-loop mode.
- * @note This controls PLL_CFG0.OPEN only; it does not power up or configure
- *       the audio PLL.
+ * @note This controls PLL_CFG0.OPEN only; it does not power up or configure the
+ *       audio PLL.
+ * @param[in] codec AUDCODEC instance pointer.
  */
 static inline void ll_audcodec_pll_enable_open_loop(AUDCODEC_TypeDef *codec)
 {
@@ -845,6 +918,7 @@ static inline void ll_audcodec_pll_enable_open_loop(AUDCODEC_TypeDef *codec)
 
 /**
  * @brief Return the audio PLL to closed-loop mode.
+ * @param[in] codec AUDCODEC instance pointer.
  */
 static inline void ll_audcodec_pll_disable_open_loop(AUDCODEC_TypeDef *codec)
 {
@@ -907,6 +981,13 @@ static inline void ll_audcodec_pll_set_en_lf_vcin(AUDCODEC_TypeDef *codec, uint3
                en ? AUDCODEC_PLL_CFG2_EN_LF_VCIN : 0UL);
 }
 
+/**
+ * @brief Write the audio PLL configuration 2 (PLL_CFG2).
+ * @note Fields: EN_LF_VCIN, SEL_LF_VCIN, EN_LF_TSTBUF, EN_DIG, SEL_VREF_DIG, RSTB,
+ *       RSTB_SYNC_EN, TE_DTEST, TR_DTEST, MMD_STG.
+ * @param[in] codec AUDCODEC instance pointer.
+ * @param[in] conf  Field values; bits outside the register mask are ignored.
+ */
 static inline void ll_audcodec_pll_set_cfg2(AUDCODEC_TypeDef *codec, uint32_t conf)
 {
     uint32_t mask = AUDCODEC_PLL_CFG2_MMD_STG | AUDCODEC_PLL_CFG2_TR_DTEST |
@@ -1046,6 +1127,13 @@ static inline void ll_audcodec_pll_set_cfg4(AUDCODEC_TypeDef *codec, uint32_t co
     MODIFY_REG(codec->PLL_CFG4, mask, conf & mask);
 }
 
+/**
+ * @brief Write the audio PLL clock configuration 5 (PLL_CFG5).
+ * @note Fields: the EN_CLK/DIVA_CLK/DIVB_CLK dividers of CLK_CHOP_BG,
+ *       CLK_CHOP_REFGEN, CLK_CHOP_DAC2 and CLK_DAC2, plus SEL_CLK_DAC2.
+ * @param[in] codec AUDCODEC instance pointer.
+ * @param[in] conf  Field values; bits outside the register mask are ignored.
+ */
 static inline void ll_audcodec_pll_set_cfg5(AUDCODEC_TypeDef *codec, uint32_t conf)
 {
     uint32_t mask = AUDCODEC_PLL_CFG5_DIVB_CLK_CHOP_BG |
@@ -1096,6 +1184,11 @@ static inline void ll_audcodec_pll_set_cfg6(AUDCODEC_TypeDef *codec, uint32_t co
     MODIFY_REG(codec->PLL_CFG6, mask, conf & mask);
 }
 
+/**
+ * @brief Read the audio PLL status flags (PLL_STAT).
+ * @param[in] codec AUDCODEC instance pointer.
+ * @return UNLOCK, SLIPPED_UP and SLIPPED_DN flag bits.
+ */
 static inline uint32_t ll_audcodec_pll_get_status(AUDCODEC_TypeDef *codec)
 {
     return READ_REG(codec->PLL_STAT) &
@@ -1105,9 +1198,10 @@ static inline uint32_t ll_audcodec_pll_get_status(AUDCODEC_TypeDef *codec)
 
 /**
  * @brief Check whether the audio PLL reports a locked state.
- * @return 1 when locked, otherwise 0.
  * @note The result is meaningful only after the PLL has been powered and
  *       configured.
+ * @param[in] codec AUDCODEC instance pointer.
+ * @return 1 when locked, otherwise 0.
  */
 static inline uint32_t ll_audcodec_pll_is_locked(AUDCODEC_TypeDef *codec)
 {
@@ -1157,6 +1251,11 @@ static inline uint32_t ll_audcodec_pll_get_cal_result(AUDCODEC_TypeDef *codec)
            (AUDCODEC_PLL_CAL_RESULT_PLL_CNT | AUDCODEC_PLL_CAL_RESULT_XTAL_CNT);
 }
 
+/**
+ * @brief Set the ADC capacitor trim code (ADC_ANA_CFG.CAPCODE).
+ * @param[in] codec   AUDCODEC instance pointer.
+ * @param[in] capcode Capacitor trim code.
+ */
 static inline void ll_audcodec_adc_set_capcode(AUDCODEC_TypeDef *codec, uint32_t capcode)
 {
     MODIFY_REG(codec->ADC_ANA_CFG, AUDCODEC_ADC_ANA_CFG_CAPCODE,
@@ -1290,6 +1389,11 @@ static inline void ll_audcodec_adc1_set_rstb(AUDCODEC_TypeDef *codec, uint32_t e
                en ? 0UL : AUDCODEC_ADC1_CFG2_RSTB);
 }
 
+/**
+ * @brief Enable/disable ADC1 chopping (ADC1_CFG2.CHOP_EN).
+ * @param[in] codec AUDCODEC instance pointer.
+ * @param[in] en    1 = set the bit, 0 = clear it.
+ */
 static inline void ll_audcodec_adc1_set_chop_enable(AUDCODEC_TypeDef *codec, uint32_t en)
 {
     MODIFY_REG(codec->ADC1_CFG2, AUDCODEC_ADC1_CFG2_CHOP_EN,
@@ -1442,6 +1546,12 @@ static inline void ll_audcodec_adc2_set_enable(AUDCODEC_TypeDef *codec, uint32_t
                en ? AUDCODEC_ADC2_CFG2_EN : 0UL);
 }
 
+/**
+ * @brief Write the ADC2 configuration (ADC2_CFG2).
+ * @note Fields: CLEAR, CHOP_EN, RSTB, EN.
+ * @param[in] codec AUDCODEC instance pointer.
+ * @param[in] conf  Field values; bits outside the register mask are ignored.
+ */
 static inline void ll_audcodec_adc2_set_config(AUDCODEC_TypeDef *codec, uint32_t conf)
 {
     uint32_t mask = AUDCODEC_ADC2_CFG2_CLEAR | AUDCODEC_ADC2_CFG2_CHOP_EN |
@@ -1460,6 +1570,17 @@ static inline void ll_audcodec_adc2_set_rstb(AUDCODEC_TypeDef *codec, uint32_t e
                en ? 0UL : AUDCODEC_ADC2_CFG2_RSTB);
 }
 
+/*==============================================================================
+ * DAC Analog Path (DAC1_CFG / DAC2_CFG)
+ *============================================================================*/
+
+/**
+ * @brief Write the DAC1 configuration (DAC1_CFG).
+ * @note Fields: EN_DAC, EN_VCM, EN_AMP, EN_CHOP, BM, SEL_VCM, LP_MODE, POL_CLK, SR,
+ *       GAIN, OS_DAC, EN_OS_DAC, SEL_VSTART.
+ * @param[in] codec AUDCODEC instance pointer.
+ * @param[in] conf  Field values; bits outside the register mask are ignored.
+ */
 static inline void ll_audcodec_dac1_set_config(AUDCODEC_TypeDef *codec, uint32_t conf)
 {
     uint32_t mask = AUDCODEC_DAC1_CFG_EN_OS_DAC | AUDCODEC_DAC1_CFG_OS_DAC |
@@ -1504,10 +1625,6 @@ static inline void ll_audcodec_dac1_set_en_amp(AUDCODEC_TypeDef *codec, uint32_t
     MODIFY_REG(codec->DAC1_CFG, AUDCODEC_DAC1_CFG_EN_AMP,
                en ? AUDCODEC_DAC1_CFG_EN_AMP : 0UL);
 }
-
-/*==============================================================================
- * DAC Analog Path (DAC1_CFG / DAC2_CFG)
- *============================================================================*/
 
 /**
  * @brief Enable/disable the DAC1 low-power mode (DAC1_CFG.LP_MODE).

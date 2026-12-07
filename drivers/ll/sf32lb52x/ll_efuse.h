@@ -39,18 +39,29 @@ extern "C" {
 
 #define LL_EFUSE_BANK_COUNT      (4UL)
 #define LL_EFUSE_BANK_WORD_COUNT (8UL)
+
+/**
+ * @brief Enable the eFuse operation interrupt (CR.IE = 1).
+ * @param[in] efuse eFuse controller instance pointer.
+ */
 static inline void ll_efuse_enable_interrupt(EFUSEC_TypeDef *efuse)
 {
     SET_BIT(efuse->CR, EFUSEC_CR_IE);
 }
 
+/**
+ * @brief Disable the eFuse operation interrupt (CR.IE = 0).
+ * @param[in] efuse eFuse controller instance pointer.
+ */
 static inline void ll_efuse_disable_interrupt(EFUSEC_TypeDef *efuse)
 {
     CLEAR_BIT(efuse->CR, EFUSEC_CR_IE);
 }
 
 /**
- * @brief Select target bank
+ * @brief Select the target bank (CR.BANKSEL).
+ * @param[in] efuse eFuse controller instance pointer.
+ * @param[in] bank  Bank index.
  */
 static inline void ll_efuse_set_bank(EFUSEC_TypeDef *efuse, uint32_t bank)
 {
@@ -59,7 +70,9 @@ static inline void ll_efuse_set_bank(EFUSEC_TypeDef *efuse, uint32_t bank)
 }
 
 /**
- * @brief Set operation mode
+ * @brief Set the operation mode (CR.MODE).
+ * @param[in] efuse eFuse controller instance pointer.
+ * @param[in] mode  Mode value; see the eFuse chapter for the encoding.
  */
 static inline void ll_efuse_set_mode(EFUSEC_TypeDef *efuse, uint32_t mode)
 {
@@ -72,9 +85,10 @@ static inline void ll_efuse_set_mode(EFUSEC_TypeDef *efuse, uint32_t mode)
  *============================================================================*/
 
 /**
- * @brief Trigger the configured eFuse read or program operation.
+ * @brief Trigger the configured eFuse read or program operation (CR.EN = 1).
  * @note CR.EN is a write-one-set, self-clearing command bit. Configure MODE,
- *       BANKSEL, PGM_DATA and TIMR, and clear the DONE flag before triggering.
+ *       BANKSEL and the timing registers before setting it.
+ * @param[in] efuse eFuse controller instance pointer.
  */
 static inline void ll_efuse_start(EFUSEC_TypeDef *efuse)
 {
@@ -104,14 +118,20 @@ static inline void ll_efuse_set_timing(EFUSEC_TypeDef *efuse, uint32_t thrck, ui
  * Status & Interrupt
  *============================================================================*/
 
+/**
+ * @brief Check the operation done flag (SR.DONE).
+ * @param[in] efuse eFuse controller instance pointer.
+ * @return 1 when the operation has finished, 0 otherwise.
+ */
 static inline uint32_t ll_efuse_is_done(EFUSEC_TypeDef *efuse)
 {
     return READ_BIT(efuse->SR, EFUSEC_SR_DONE) ? 1UL : 0UL;
 }
 
 /**
- * @brief Clear the operation done flag.
+ * @brief Clear the operation done flag (SR.DONE).
  * @note SR.DONE is cleared by writing one.
+ * @param[in] efuse eFuse controller instance pointer.
  */
 static inline void ll_efuse_clear_done(EFUSEC_TypeDef *efuse)
 {
@@ -123,9 +143,10 @@ static inline void ll_efuse_clear_done(EFUSEC_TypeDef *efuse)
  *============================================================================*/
 
 /**
- * @brief Write program data into PGM_DATA registers
- * @param idx  Word index (0..7)
- * @param val  32-bit value to program
+ * @brief Write one program-data word (PGM_DATA0..7).
+ * @param[in] efuse eFuse controller instance pointer.
+ * @param[in] idx   Word index, 0..7.
+ * @param[in] val   32-bit value to program.
  */
 static inline void ll_efuse_set_program_data(EFUSEC_TypeDef *efuse, uint32_t idx, uint32_t val)
 {
@@ -137,7 +158,9 @@ static inline void ll_efuse_set_program_data(EFUSEC_TypeDef *efuse, uint32_t idx
 }
 
 /**
- * @brief Write all 8 program data words
+ * @brief Write all eight program-data words (PGM_DATA0..7).
+ * @param[in] efuse eFuse controller instance pointer.
+ * @param[in] data  Pointer to 8 words; NULL is ignored.
  */
 static inline void ll_efuse_set_program_data_all(EFUSEC_TypeDef *efuse, const uint32_t *data)
 {
@@ -162,11 +185,11 @@ static inline void ll_efuse_set_program_data_all(EFUSEC_TypeDef *efuse, const ui
 /**
  * @brief Read one 32-bit word from a bank
  * @param[in] efuse EFUSEC instance pointer.
- * @param[in] bank Bank index, use @ref LL_EFUSE_BANK_0 to @ref LL_EFUSE_BANK_3.
+ * @param[in] bank Bank index, use @ref LL_EFUSE_BANK_0 to @ref LL_EFUSE_BANK_2.
  * @param[in] idx Word index within the bank, in the range 0 to 7.
  * @return Bank word value, or 0 when @p bank or @p idx is invalid.
- * @note BANKx_DATAy registers hold the result of the last read operation;
- *       trigger a read with @ref LL_EFUSE_MODE_READ before reading.
+ * @note BANKx_DATAy registers hold the result of the last read operation; trigger a
+ *       read with @ref LL_EFUSE_MODE_READ before reading.
  */
 static inline uint32_t ll_efuse_read_word(EFUSEC_TypeDef *efuse, uint32_t bank, uint32_t idx)
 {
@@ -186,11 +209,11 @@ static inline uint32_t ll_efuse_read_word(EFUSEC_TypeDef *efuse, uint32_t bank, 
 /**
  * @brief Read entire bank (8 words = 32 bytes) into buffer
  * @param[in] efuse EFUSEC instance pointer.
- * @param[in] bank Bank index, use @ref LL_EFUSE_BANK_0 to @ref LL_EFUSE_BANK_3.
+ * @param[in] bank Bank index, use @ref LL_EFUSE_BANK_0 to @ref LL_EFUSE_BANK_2.
  * @param[out] buf Output buffer with at least @ref LL_EFUSE_BANK_WORD_COUNT words.
  * @return 1 when the bank is read; 0 when @p bank is invalid or @p buf is NULL.
- * @note BANKx_DATAy registers hold the result of the last read operation;
- *       trigger a read with @ref LL_EFUSE_MODE_READ before reading.
+ * @note BANKx_DATAy registers hold the result of the last read operation; trigger a
+ *       read with @ref LL_EFUSE_MODE_READ before reading.
  */
 static inline uint32_t ll_efuse_read_bank(EFUSEC_TypeDef *efuse, uint32_t bank, uint32_t *buf)
 {
@@ -215,8 +238,8 @@ static inline uint32_t ll_efuse_read_bank(EFUSEC_TypeDef *efuse, uint32_t bank, 
  * @param[in] offset Absolute byte offset of the BANKx_DATAy register from the
  *                   eFuse controller base (e.g. from a DT bank-offsets array).
  * @return Register word value.
- * @note BANKx_DATAy registers hold the result of the last read operation;
- *       trigger a read with @ref LL_EFUSE_MODE_READ before reading.
+ * @note BANKx_DATAy registers hold the result of the last read operation; trigger a
+ *       read with @ref LL_EFUSE_MODE_READ before reading.
  */
 static inline uint32_t ll_efuse_read_word_at(EFUSEC_TypeDef *efuse, uint32_t offset)
 {

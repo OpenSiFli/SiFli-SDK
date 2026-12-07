@@ -118,8 +118,8 @@ static inline void ll_gpio_pa_set_low(uint32_t pin)
 /**
  * @brief Toggle PA pin by absolute pin index.
  * @param[in] pin Absolute PA pin index (PA00 as 0).
- * @note This function reads DOR and writes DOSR/DOCR separately. Concurrent
- * updates to the same pins can still race.
+ * @note This function reads DOR and writes DOSR/DOCR separately. Concurrent updates
+ *       to the same pins can still race.
  */
 static inline void ll_gpio_pa_toggle(uint32_t pin)
 {

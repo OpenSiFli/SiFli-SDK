@@ -596,7 +596,16 @@ static inline void ll_audprc_dac_set_vol_l(AUDPRC_TypeDef *AUDPRCx, uint32_t rou
  */
 static inline void ll_audprc_dac_src_ch_clear(AUDPRC_TypeDef *AUDPRCx)
 {
-    SET_BIT(AUDPRCx->DAC_PATH_CFG1, AUDPRC_DAC_PATH_CFG1_SRC_CH_CLR);
+    MODIFY_REG(AUDPRCx->DAC_PATH_CFG1, AUDPRC_DAC_PATH_CFG1_SRC_CH_CLR_Msk, AUDPRC_DAC_PATH_CFG1_SRC_CH_CLR_Msk);
+}
+
+/**
+ * @brief Release the SRC internal-data clear (DAC_PATH_CFG1.SRC_CLR = 0).
+ * @param[in] AUDPRCx AUDPRC instance pointer.
+ */
+static inline void ll_audprc_dac_src_ch_clear_release(AUDPRC_TypeDef *AUDPRCx)
+{
+    MODIFY_REG(AUDPRCx->DAC_PATH_CFG1, AUDPRC_DAC_PATH_CFG1_SRC_CH_CLR_Msk, ~AUDPRC_DAC_PATH_CFG1_SRC_CH_CLR_Msk);
 }
 
 /**
@@ -663,12 +672,36 @@ static inline void ll_audprc_dac_set_src_ch_en(AUDPRC_TypeDef *AUDPRCx, uint32_t
 }
 
 /**
- * @brief Clear the EQ internal state (DAC_PATH_CFG1.EQ_CLR).
+ * @brief Assert the EQ internal-state clear (DAC_PATH_CFG1.EQ_CLR = 1).
+ * @note EQ_CLR is a level, not a self-clearing command. Wait for
+ *       DAC_PATH_CFG1.EQ_CLR_DONE with @ref ll_audprc_dac_eq_clear_done, then
+ *       release the bit with @ref ll_audprc_dac_eq_clear_release.
  * @param[in] AUDPRCx AUDPRC instance pointer.
  */
 static inline void ll_audprc_dac_eq_clear(AUDPRC_TypeDef *AUDPRCx)
 {
     SET_BIT(AUDPRCx->DAC_PATH_CFG1, AUDPRC_DAC_PATH_CFG1_EQ_CLR);
+}
+
+/**
+ * @brief Check whether the EQ internal-state clear has finished
+ *        (DAC_PATH_CFG1.EQ_CLR_DONE).
+ * @param[in] AUDPRCx AUDPRC instance pointer.
+ * @return Non-zero when the clear operation completed.
+ */
+static inline uint32_t ll_audprc_dac_eq_clear_done(AUDPRC_TypeDef *AUDPRCx)
+{
+    return READ_BIT(AUDPRCx->DAC_PATH_CFG1, AUDPRC_DAC_PATH_CFG1_EQ_CLR_DONE) ? 1UL : 0UL;
+}
+
+/**
+ * @brief Release the EQ internal-state clear (DAC_PATH_CFG1.EQ_CLR = 0).
+ * @note Must follow @ref ll_audprc_dac_eq_clear and a set EQ_CLR_DONE.
+ * @param[in] AUDPRCx AUDPRC instance pointer.
+ */
+static inline void ll_audprc_dac_eq_clear_release(AUDPRC_TypeDef *AUDPRCx)
+{
+    CLEAR_BIT(AUDPRCx->DAC_PATH_CFG1, AUDPRC_DAC_PATH_CFG1_EQ_CLR);
 }
 
 /**
@@ -684,7 +717,7 @@ static inline uint32_t ll_audprc_dac_is_eq_clear_done(AUDPRC_TypeDef *AUDPRCx)
 /**
  * @brief Set the EQ stage count (DAC_PATH_CFG1.EQ_STAGE).
  * @param[in] AUDPRCx AUDPRC instance pointer.
- * @param[in] stage   EQ stage count (4 bits, max 10).
+ * @param[in] stage   EQ stage count (5 bits, max 16).
  */
 static inline void ll_audprc_dac_set_eq_stage(AUDPRC_TypeDef *AUDPRCx, uint32_t stage)
 {
@@ -1013,9 +1046,9 @@ static inline void ll_audprc_clear_irq_status(AUDPRC_TypeDef *AUDPRCx, uint32_t 
 }
 
 /**
- * @brief Get the IRQ mask field (IRQ, bits 16..25).
+ * @brief Get the IRQ enable field (IRQ, bits 16..28).
  * @param[in] AUDPRCx AUDPRC instance pointer.
- * @return IRQ mask field value.
+ * @return Enable field value; a set bit means the interrupt is enabled.
  */
 static inline uint32_t ll_audprc_get_irq_mask(AUDPRC_TypeDef *AUDPRCx)
 {
@@ -1023,9 +1056,9 @@ static inline uint32_t ll_audprc_get_irq_mask(AUDPRC_TypeDef *AUDPRCx)
 }
 
 /**
- * @brief Set the IRQ mask field (IRQ bits 16..25).
+ * @brief Write the IRQ enable field (IRQ bits 16..28).
  * @param[in] AUDPRCx AUDPRC instance pointer.
- * @param[in] mask    Mask bits to set (1 = masked, 0 = enabled).
+ * @param[in] mask    Enable bits to write; 1 = enabled (unmasked), 0 = masked.
  */
 static inline void ll_audprc_set_irq_mask(AUDPRC_TypeDef *AUDPRCx, uint32_t mask)
 {

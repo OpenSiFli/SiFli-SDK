@@ -262,6 +262,8 @@ static inline ll_dmac_channel_t *ll_dmac_get_channel(DMAC_TypeDef *DMACx,
 
 /**
  * @brief Configure channel CCR mode fields with one register update.
+ * @note The channel must be disabled (CCR.EN = 0) when its configuration is
+ *       changed; use @ref ll_dmac_channel_disable first and enable it after.
  * @param[in] chx DMAC channel pointer.
  * @param[in] cfg Pointer to channel configuration.
  */

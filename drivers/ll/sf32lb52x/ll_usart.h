@@ -20,7 +20,16 @@ extern "C"
  * @brief Header-only low-level USART APIs for SF32LB52x.
  */
 
-/** @defgroup LL_USART_DATAWIDTH LL USART Data Width */
+/**
+ * @defgroup LL_USART_DATAWIDTH LL USART Data Width
+ * @brief Packet length written to CR1.M: 0 = 6 bits, 1 = 7 bits, 2 = 8 bits,
+ *        3 = 9 bits.
+ * @note CR1.M counts the whole packet, parity bit included. When PCE = 0 all
+ *       packet bits carry data. When PCE = 1 the last bit of the packet is
+ *       the parity bit, so the number of data bits is the selected length
+ *       minus one; selecting 8 data bits with parity enabled therefore
+ *       requires @ref LL_USART_DATAWIDTH_9B.
+ */
 /** @{ */
 #define LL_USART_DATAWIDTH_6B 0x00000000U
 #define LL_USART_DATAWIDTH_7B (0x1UL << USART_CR1_M_Pos)
@@ -541,7 +550,7 @@ static inline void ll_usart_set_prescaler(USART_TypeDef *USARTx, uint32_t psc)
 /**
  * @brief Set the block length (RTOR.BLEN[31:24]).
  * @param[in] USARTx USART instance pointer.
- * @param[in] blen   Block length value.
+ * @param[in] blen   Block length (number of blocks of 8 bit times, minus 1).
  */
 static inline void ll_usart_set_block_length(USART_TypeDef *USARTx, uint32_t blen)
 {
@@ -560,6 +569,10 @@ static inline void ll_usart_set_rx_timeout(USART_TypeDef *USARTx, uint32_t rto)
                MAKE_REG_VAL(rto, USART_RTOR_RTO_Msk, USART_RTOR_RTO_Pos));
 }
 
+/**
+ * @brief Request a transmit-data flush (RQR.TXFRQ = 1).
+ * @param[in] USARTx USART instance pointer.
+ */
 static inline void ll_usart_request_txdata_flush(USART_TypeDef *USARTx)
 {
     WRITE_REG(USARTx->RQR, USART_RQR_TXFRQ);
@@ -574,16 +587,28 @@ static inline void ll_usart_request_rxdata_flush(USART_TypeDef *USARTx)
     WRITE_REG(USARTx->RQR, USART_RQR_RXFRQ);
 }
 
+/**
+ * @brief Request mute mode entry (RQR.MMRQ = 1).
+ * @param[in] USARTx USART instance pointer.
+ */
 static inline void ll_usart_request_mute_mode(USART_TypeDef *USARTx)
 {
     WRITE_REG(USARTx->RQR, USART_RQR_MMRQ);
 }
 
+/**
+ * @brief Request sending a break character (RQR.SBKRQ = 1).
+ * @param[in] USARTx USART instance pointer.
+ */
 static inline void ll_usart_request_break(USART_TypeDef *USARTx)
 {
     WRITE_REG(USARTx->RQR, USART_RQR_SBKRQ);
 }
 
+/**
+ * @brief Request an automatic baud-rate measurement (RQR.ABRRQ = 1).
+ * @param[in] USARTx USART instance pointer.
+ */
 static inline void ll_usart_request_auto_baud(USART_TypeDef *USARTx)
 {
     WRITE_REG(USARTx->RQR, USART_RQR_ABRRQ);
@@ -711,21 +736,37 @@ static inline uint32_t ll_usart_is_active_flag_pe(USART_TypeDef *USARTx)
     return READ_BIT(USARTx->ISR, USART_ISR_PE);
 }
 
+/**
+ * @brief Clear the wakeup flag (ICR.WUCF = 1).
+ * @param[in] USARTx USART instance pointer.
+ */
 static inline void ll_usart_clear_flag_wakeup(USART_TypeDef *USARTx)
 {
     WRITE_REG(USARTx->ICR, USART_ICR_WUCF);
 }
 
+/**
+ * @brief Clear the character-match flag (ICR.CMCF = 1).
+ * @param[in] USARTx USART instance pointer.
+ */
 static inline void ll_usart_clear_flag_character_match(USART_TypeDef *USARTx)
 {
     WRITE_REG(USARTx->ICR, USART_ICR_CMCF);
 }
 
+/**
+ * @brief Clear the end-of-block flag (ICR.EOBCF = 1).
+ * @param[in] USARTx USART instance pointer.
+ */
 static inline void ll_usart_clear_flag_eob(USART_TypeDef *USARTx)
 {
     WRITE_REG(USARTx->ICR, USART_ICR_EOBCF);
 }
 
+/**
+ * @brief Clear the receiver-timeout flag (ICR.RTOCF = 1).
+ * @param[in] USARTx USART instance pointer.
+ */
 static inline void ll_usart_clear_flag_rto(USART_TypeDef *USARTx)
 {
     WRITE_REG(USARTx->ICR, USART_ICR_RTOCF);
@@ -740,11 +781,19 @@ static inline void ll_usart_clear_flag_cts(USART_TypeDef *USARTx)
     WRITE_REG(USARTx->ICR, USART_ICR_CTSCF);
 }
 
+/**
+ * @brief Clear the LIN break-detection flag (ICR.LBDCF = 1).
+ * @param[in] USARTx USART instance pointer.
+ */
 static inline void ll_usart_clear_flag_lbd(USART_TypeDef *USARTx)
 {
     WRITE_REG(USARTx->ICR, USART_ICR_LBDCF);
 }
 
+/**
+ * @brief Clear the transmit-complete-before-guard-time flag (ICR.TCBGTCF = 1).
+ * @param[in] USARTx USART instance pointer.
+ */
 static inline void ll_usart_clear_flag_tcbgt(USART_TypeDef *USARTx)
 {
     WRITE_REG(USARTx->ICR, USART_ICR_TCBGTCF);
@@ -844,12 +893,22 @@ static inline void ll_usart_transmit_data9(USART_TypeDef *USARTx, uint16_t data)
     WRITE_REG(USARTx->TDR, ((uint32_t)data & 0x1FFU));
 }
 
+/**
+ * @brief Enable/disable automatic baud-rate calibration (MISCR.AUTOCAL).
+ * @param[in] USARTx USART instance pointer.
+ * @param[in] en     1 = enable, 0 = disable.
+ */
 static inline void ll_usart_set_auto_calibration(USART_TypeDef *USARTx, uint32_t en)
 {
     MODIFY_REG(USARTx->MISCR, USART_MISCR_AUTOCAL,
                en ? USART_MISCR_AUTOCAL : 0UL);
 }
 
+/**
+ * @brief Set the RTS bit-field value (MISCR.RTSBIT).
+ * @param[in] USARTx USART instance pointer.
+ * @param[in] bits   RTS bit-field value.
+ */
 static inline void ll_usart_set_rts_bit(USART_TypeDef *USARTx, uint32_t bits)
 {
     MODIFY_REG(USARTx->MISCR, USART_MISCR_RTSBIT,

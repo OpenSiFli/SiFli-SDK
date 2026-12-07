@@ -30,6 +30,7 @@ extern "C" {
 #define LL_AON_PM_LIGHT   (1U) /**< Light sleep mode */
 #define LL_AON_PM_DEEP    (2U) /**< Deep sleep mode */
 #define LL_AON_PM_STANDBY (3U) /**< Standby mode */
+/** @} */
 
 /**
  * @brief Force entering low power mode (PMR.FORCE_SLEEP, auto-cleared).
@@ -66,8 +67,6 @@ static inline void ll_aon_pm_force_lcpu_clear(HPSYS_AON_TypeDef *AONx)
 {
     CLEAR_BIT(AONx->PMR, HPSYS_AON_PMR_FORCE_LCPU);
 }
-
-/** @} */
 
 /**
  * @brief Set the power mode (PMR.MODE).
@@ -149,7 +148,7 @@ static inline void ll_aon_cfg_set_pin_mode(HPSYS_AON_TypeDef *AONx, uint32_t pin
 }
 
 /*==============================================================================
- * PINOUT Select & Global Timer Enable (CR1)
+ * PINOUT Select & Global Timer Enable (CR)
  *============================================================================*/
 
 /** @defgroup LL_AON_PINOUT LL AON PINOUT Select */
@@ -157,6 +156,7 @@ static inline void ll_aon_cfg_set_pin_mode(HPSYS_AON_TypeDef *AONx, uint32_t pin
 #define LL_AON_PINOUT_DISABLED (0x0U) /**< No output routed to PBR */
 #define LL_AON_PINOUT_LPTIM1   (0x2U) /**< LPTIM1 PWM output (SEL1: inverted) */
 #define LL_AON_PINOUT_LPTIM2   (0x3U) /**< LPTIM2 PWM output (SEL1: inverted) */
+/** @} */
 
 /**
  * @brief Enable the global timer (CR1.GTIM_EN).
@@ -187,8 +187,6 @@ static inline void ll_aon_cfg_set_pinout_sel1(HPSYS_AON_TypeDef *AONx, uint32_t 
                MAKE_REG_VAL(sel, HPSYS_AON_CR1_PINOUT_SEL1_Msk, HPSYS_AON_CR1_PINOUT_SEL1_Pos));
 }
 
-/** @} */
-
 /**
  * @brief Select the output routed to PBR (CR1.PINOUT_SEL0).
  * @param[in] AONx HPSYS_AON instance pointer.
@@ -208,8 +206,8 @@ static inline void ll_aon_cfg_set_pinout_sel0(HPSYS_AON_TypeDef *AONx, uint32_t 
  * @brief Get the request register for a power mode.
  * @note HXT48_REQ/HRC48_REQ/PWR_REQ/EXTPWR_REQ occupy the same bit positions in
  *       ACR/LSCR/DSCR/SBCR, so the ACR bit definitions are reused.
- * @param AONx HPSYS_AON instance pointer.
- * @param mode Power mode, see @ref LL_AON_PM_*.
+ * @param[in] AONx HPSYS_AON instance pointer.
+ * @param[in] mode Power mode, see @ref LL_AON_PM_*.
  * @return Pointer to the request register.
  */
 static inline volatile uint32_t *ll_aon_req_reg(HPSYS_AON_TypeDef *AONx, uint32_t mode)
@@ -249,7 +247,8 @@ static inline uint32_t ll_aon_hrc48_is_ready(HPSYS_AON_TypeDef *AONx)
 }
 
 /**
- * @brief Set the external power request in the given power mode (EXTPWR_REQ, debug only).
+ * @brief Set the external power request in the given power mode (EXTPWR_REQ, debug
+ *        only).
  * @param[in] AONx HPSYS_AON instance pointer.
  * @param[in] mode Power mode, see @ref LL_AON_PM_*.
  */
@@ -259,7 +258,8 @@ static inline void ll_aon_extpwr_req_set(HPSYS_AON_TypeDef *AONx, uint32_t mode)
 }
 
 /**
- * @brief Clear the external power request in the given power mode (EXTPWR_REQ, debug only).
+ * @brief Clear the external power request in the given power mode (EXTPWR_REQ,
+ *        debug only).
  * @param[in] AONx HPSYS_AON instance pointer.
  * @param[in] mode Power mode, see @ref LL_AON_PM_*.
  */
@@ -403,7 +403,7 @@ static inline void ll_aon_ram_pd_clear(HPSYS_AON_TypeDef *AONx, uint32_t ram_mas
 /**
  * @brief Enable the selected wakeup sources (WER).
  * @param[in] AONx HPSYS_AON instance pointer.
- * @param[in] mask Bitwise OR of @ref LL_AON_WKUP_* values.
+ * @param[in] mask Bitwise OR of @ref LL_AON_WKUP_* values (AON-local sources only).
  */
 static inline void ll_aon_wakeup_enable(HPSYS_AON_TypeDef *AONx, uint32_t mask)
 {

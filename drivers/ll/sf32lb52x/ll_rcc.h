@@ -101,10 +101,10 @@ extern "C" {
 
 /**
  * @brief Get the RSTRx register address for a reset group index.
- * @note Newer SF32LB variants may expose more reset groups; extend the
- *       switch to add them (no driver changes needed).
- * @param rcc   RCC peripheral pointer
- * @param group Reset group index (LL_RCC_GROUP_x)
+ * @note Newer SF32LB variants may expose more reset groups; extend the switch to
+ *       add them (no driver changes needed).
+ * @param[in] rcc   RCC peripheral pointer
+ * @param[in] group Reset group index (LL_RCC_GROUP_x)
  * @return Pointer to the RSTRx register, or NULL for an invalid group.
  */
 static inline volatile uint32_t *ll_rcc_rstr_reg(HPSYS_RCC_TypeDef *rcc, uint32_t group)
@@ -122,9 +122,9 @@ static inline volatile uint32_t *ll_rcc_rstr_reg(HPSYS_RCC_TypeDef *rcc, uint32_
 
 /**
  * @brief Assert reset for modules in a reset group.
- * @param rcc   RCC peripheral pointer
- * @param group Reset group index (LL_RCC_GROUP_x)
- * @param mask  Module mask (use HPSYS_RCC_RSTRx_xxx macros)
+ * @param[in] rcc   RCC peripheral pointer
+ * @param[in] group Reset group index (LL_RCC_GROUP_x)
+ * @param[in] mask  Module mask (use HPSYS_RCC_RSTRx_xxx macros)
  */
 static inline void ll_rcc_reset_module(HPSYS_RCC_TypeDef *rcc, uint32_t group, uint32_t mask)
 {
@@ -138,9 +138,9 @@ static inline void ll_rcc_reset_module(HPSYS_RCC_TypeDef *rcc, uint32_t group, u
 
 /**
  * @brief Release reset for modules in a reset group.
- * @param rcc   RCC peripheral pointer
- * @param group Reset group index (LL_RCC_GROUP_x)
- * @param mask  Module mask (use HPSYS_RCC_RSTRx_xxx macros)
+ * @param[in] rcc   RCC peripheral pointer
+ * @param[in] group Reset group index (LL_RCC_GROUP_x)
+ * @param[in] mask  Module mask (use HPSYS_RCC_RSTRx_xxx macros)
  */
 static inline void ll_rcc_release_reset(HPSYS_RCC_TypeDef *rcc, uint32_t group, uint32_t mask)
 {
@@ -154,9 +154,9 @@ static inline void ll_rcc_release_reset(HPSYS_RCC_TypeDef *rcc, uint32_t group, 
 
 /**
  * @brief Check whether a module in a reset group is currently held in reset.
- * @param rcc   RCC peripheral pointer
- * @param group Reset group index (LL_RCC_GROUP_x)
- * @param mask  Module mask (use HPSYS_RCC_RSTRx_xxx macros)
+ * @param[in] rcc   RCC peripheral pointer
+ * @param[in] group Reset group index (LL_RCC_GROUP_x)
+ * @param[in] mask  Module mask (use HPSYS_RCC_RSTRx_xxx macros)
  * @return Non-zero while the module is asserted in reset, 0 otherwise.
  */
 static inline uint32_t ll_rcc_is_module_in_reset(HPSYS_RCC_TypeDef *rcc, uint32_t group,
@@ -173,10 +173,10 @@ static inline uint32_t ll_rcc_is_module_in_reset(HPSYS_RCC_TypeDef *rcc, uint32_
 
 /**
  * @brief Get the ENRx register address for a clock-enable group index.
- * @note Newer SF32LB variants may expose more clock-enable groups; extend
- *       the switch to add them (no driver changes needed).
- * @param rcc   RCC peripheral pointer
- * @param group Clock-enable group index (LL_RCC_GROUP_x)
+ * @note Newer SF32LB variants may expose more clock-enable groups; extend the
+ *       switch to add them (no driver changes needed).
+ * @param[in] rcc   RCC peripheral pointer
+ * @param[in] group Clock-enable group index (LL_RCC_GROUP_x)
  * @return Pointer to the ENRx register, or NULL for an invalid group.
  */
 static inline volatile uint32_t *ll_rcc_enr_reg(HPSYS_RCC_TypeDef *rcc, uint32_t group)
@@ -193,10 +193,10 @@ static inline volatile uint32_t *ll_rcc_enr_reg(HPSYS_RCC_TypeDef *rcc, uint32_t
 }
 
 /**
- * @brief Enable module clock in a group (write ENRx).
- * @param rcc   RCC peripheral pointer
- * @param group Clock-enable group index (LL_RCC_GROUP_x)
- * @param mask  Module mask (use HPSYS_RCC_ENRx_xxx macros)
+ * @brief Enable module clocks in a group (write ENRx).
+ * @param[in] rcc   HPSYS_RCC instance pointer.
+ * @param[in] group Clock-enable group, one of @ref LL_RCC_GROUP_1 / @ref LL_RCC_GROUP_2.
+ * @param[in] mask  Bit mask of the modules to enable.
  */
 static inline void ll_rcc_enable_clock(HPSYS_RCC_TypeDef *rcc, uint32_t group, uint32_t mask)
 {
@@ -209,7 +209,10 @@ static inline void ll_rcc_enable_clock(HPSYS_RCC_TypeDef *rcc, uint32_t group, u
 }
 
 /**
- * @brief Disable module clock in a group (write ENRx).
+ * @brief Disable module clocks in a group (write ENRx).
+ * @param[in] rcc   HPSYS_RCC instance pointer.
+ * @param[in] group Clock-enable group, one of @ref LL_RCC_GROUP_1 / @ref LL_RCC_GROUP_2.
+ * @param[in] mask  Bit mask of the modules to disable.
  */
 static inline void ll_rcc_disable_clock(HPSYS_RCC_TypeDef *rcc, uint32_t group, uint32_t mask)
 {
@@ -223,9 +226,9 @@ static inline void ll_rcc_disable_clock(HPSYS_RCC_TypeDef *rcc, uint32_t group, 
 
 /**
  * @brief Check whether a module clock in a group is currently enabled (read ENRx).
- * @param rcc   RCC peripheral pointer.
- * @param group Clock-enable group index (LL_RCC_GROUP_x).
- * @param mask  Module mask (use HPSYS_RCC_ENRx_xxx macros).
+ * @param[in] rcc   RCC peripheral pointer.
+ * @param[in] group Clock-enable group index (LL_RCC_GROUP_x).
+ * @param[in] mask  Module mask (use HPSYS_RCC_ENRx_xxx macros).
  * @return Non-zero while the module clock is enabled, 0 otherwise.
  */
 static inline uint32_t ll_rcc_is_clock_enabled(HPSYS_RCC_TypeDef *rcc, uint32_t group,
@@ -237,8 +240,10 @@ static inline uint32_t ll_rcc_is_clock_enabled(HPSYS_RCC_TypeDef *rcc, uint32_t 
 }
 
 /**
- * @brief Get the ESRx register address for a clock-enable group index.
- * @return Pointer to the ESRx register, or NULL for an invalid group.
+ * @brief Get the ESRx register address of a clock-enable group.
+ * @param[in] rcc   HPSYS_RCC instance pointer.
+ * @param[in] group Clock-enable group, one of @ref LL_RCC_GROUP_1 / @ref LL_RCC_GROUP_2.
+ * @return Pointer to ESR1/ESR2, or NULL for an invalid group.
  */
 static inline volatile uint32_t *ll_rcc_esr_reg(HPSYS_RCC_TypeDef *rcc, uint32_t group)
 {
@@ -254,7 +259,11 @@ static inline volatile uint32_t *ll_rcc_esr_reg(HPSYS_RCC_TypeDef *rcc, uint32_t
 }
 
 /**
- * @brief Atomic set clock enable in a group (via ESRx, write 0 has no effect).
+ * @brief Atomically set clock enables through ESRx.
+ * @note Writing 0 to an ESR bit has no effect, so no read-modify-write is needed.
+ * @param[in] rcc   HPSYS_RCC instance pointer.
+ * @param[in] group Clock-enable group, one of @ref LL_RCC_GROUP_1 / @ref LL_RCC_GROUP_2.
+ * @param[in] mask  Bit mask of the modules to enable.
  */
 static inline void ll_rcc_set_enable_clock(HPSYS_RCC_TypeDef *rcc, uint32_t group, uint32_t mask)
 {
@@ -267,8 +276,10 @@ static inline void ll_rcc_set_enable_clock(HPSYS_RCC_TypeDef *rcc, uint32_t grou
 }
 
 /**
- * @brief Get the ECRx register address for a clock-enable group index.
- * @return Pointer to the ECRx register, or NULL for an invalid group.
+ * @brief Get the ECRx register address of a clock-enable group.
+ * @param[in] rcc   HPSYS_RCC instance pointer.
+ * @param[in] group Clock-enable group, one of @ref LL_RCC_GROUP_1 / @ref LL_RCC_GROUP_2.
+ * @return Pointer to ECR1/ECR2, or NULL for an invalid group.
  */
 static inline volatile uint32_t *ll_rcc_ecr_reg(HPSYS_RCC_TypeDef *rcc, uint32_t group)
 {
@@ -284,7 +295,11 @@ static inline volatile uint32_t *ll_rcc_ecr_reg(HPSYS_RCC_TypeDef *rcc, uint32_t
 }
 
 /**
- * @brief Atomic clear clock enable in a group (via ECRx, write 0 has no effect).
+ * @brief Atomically clear clock enables through ECRx.
+ * @note Writing 0 to an ECR bit has no effect, so no read-modify-write is needed.
+ * @param[in] rcc   HPSYS_RCC instance pointer.
+ * @param[in] group Clock-enable group, one of @ref LL_RCC_GROUP_1 / @ref LL_RCC_GROUP_2.
+ * @param[in] mask  Bit mask of the modules to disable.
  */
 static inline void ll_rcc_clear_enable_clock(HPSYS_RCC_TypeDef *rcc, uint32_t group, uint32_t mask)
 {
@@ -437,6 +452,11 @@ static inline void ll_rcc_set_sys_clock_source(HPSYS_RCC_TypeDef *rcc, uint32_t 
                MAKE_REG_VAL(src, HPSYS_RCC_CSR_SEL_SYS_Msk, HPSYS_RCC_CSR_SEL_SYS_Pos));
 }
 
+/**
+ * @brief Read the system clock source (CSR.SEL_SYS).
+ * @param[in] rcc HPSYS_RCC instance pointer.
+ * @return System clock source, one of @ref LL_RCC_SYS_CLKSRC.
+ */
 static inline uint32_t ll_rcc_get_sys_clock_source(HPSYS_RCC_TypeDef *rcc)
 {
     return GET_REG_VAL2(rcc->CSR, HPSYS_RCC_CSR_SEL_SYS);
@@ -568,12 +588,11 @@ static inline uint32_t ll_rcc_get_usb_div(HPSYS_RCC_TypeDef *rcc)
 /**
  * @brief Get the DLLxCR register address for a DLL instance index.
  * @note DLL1CR/DLL2CR share an identical bit layout (EN, STG, IN/OUT_DIV2_EN,
- *       READY, ...), so all DLL helpers use the HPSYS_RCC_DLL1CR_* bit
- *       definitions regardless of the instance. Newer SF32LB variants may
- *       expose more DLL instances; extend the switch to add them (no driver
- *       changes needed).
- * @param rcc RCC peripheral pointer.
- * @param idx DLL instance index (LL_RCC_DLL_INDEX_x).
+ *       READY, ...), so all DLL helpers use the HPSYS_RCC_DLL1CR_* bit definitions
+ *       regardless of the instance. Newer SF32LB variants may expose more DLL
+ *       instances; extend the switch to add them (no driver changes needed).
+ * @param[in] rcc RCC peripheral pointer.
+ * @param[in] idx DLL instance index (LL_RCC_DLL_INDEX_x).
  * @return Pointer to the DLLxCR register, or NULL for an invalid index.
  */
 static inline volatile uint32_t *ll_rcc_dll_cr_reg(HPSYS_RCC_TypeDef *rcc, uint32_t idx)
@@ -591,7 +610,9 @@ static inline volatile uint32_t *ll_rcc_dll_cr_reg(HPSYS_RCC_TypeDef *rcc, uint3
 
 /**
  * @brief Check a DLL instance ready status (DLLxCR.READY).
- * @return Non-zero when the DLL instance is ready.
+ * @param[in] rcc HPSYS_RCC instance pointer.
+ * @param[in] idx DLL instance, one of @ref LL_RCC_DLL_INDEX.
+ * @return 1 when the DLL reports ready, 0 otherwise (also 0 for an invalid index).
  */
 static inline uint32_t ll_rcc_dll_is_ready(HPSYS_RCC_TypeDef *rcc, uint32_t idx)
 {
@@ -602,11 +623,11 @@ static inline uint32_t ll_rcc_dll_is_ready(HPSYS_RCC_TypeDef *rcc, uint32_t idx)
 
 /**
  * @brief Select whether a DLL instance output is divided by 2 (DLLxCR.OUT_DIV2_EN).
- * @note OUT_DIV2_EN resets to 1 (output divided by 2), see reference manual
- *       page 35.
- * @param rcc  RCC peripheral pointer.
- * @param idx  DLL instance index (LL_RCC_DLL_INDEX_x).
- * @param div2 1 to divide the DLL output by 2, 0 for direct output.
+ * @note OUT_DIV2_EN resets to 1 (output divided by 2), see reference manual page
+ *       35.
+ * @param[in] rcc  RCC peripheral pointer.
+ * @param[in] idx  DLL instance index (LL_RCC_DLL_INDEX_x).
+ * @param[in] div2 1 to divide the DLL output by 2, 0 for direct output.
  */
 static inline void ll_rcc_dll_set_out_div2(HPSYS_RCC_TypeDef *rcc, uint32_t idx, uint32_t div2)
 {
@@ -622,9 +643,9 @@ static inline void ll_rcc_dll_set_out_div2(HPSYS_RCC_TypeDef *rcc, uint32_t idx,
 
 /**
  * @brief Select whether a DLL instance input is divided by 2 (DLLxCR.IN_DIV2_EN).
- * @param rcc  RCC peripheral pointer.
- * @param idx  DLL instance index (LL_RCC_DLL_INDEX_x).
- * @param div2 1 to divide the DLL input by 2, 0 for direct input.
+ * @param[in] rcc  RCC peripheral pointer.
+ * @param[in] idx  DLL instance index (LL_RCC_DLL_INDEX_x).
+ * @param[in] div2 1 to divide the DLL input by 2, 0 for direct input.
  */
 static inline void ll_rcc_dll_set_in_div2(HPSYS_RCC_TypeDef *rcc, uint32_t idx, uint32_t div2)
 {
@@ -643,9 +664,9 @@ static inline void ll_rcc_dll_set_in_div2(HPSYS_RCC_TypeDef *rcc, uint32_t idx, 
  * @note f_dll_out = (STG+1)*24MHz when OUT_DIV2_EN=0, or half of that when
  *       OUT_DIV2_EN=1. OUT_DIV2_EN resets to 1, so use
  *       @ref ll_rcc_dll_set_out_div2 first if a non-divided output is wanted.
- * @param rcc RCC peripheral pointer.
- * @param idx DLL instance index (LL_RCC_DLL_INDEX_x).
- * @param stg Frequency stage, see @ref LL_RCC_DLL_STG_*.
+ * @param[in] rcc RCC peripheral pointer.
+ * @param[in] idx DLL instance index (LL_RCC_DLL_INDEX_x).
+ * @param[in] stg Frequency stage, see @ref LL_RCC_DLL_STG_*.
  */
 static inline void ll_rcc_dll_set_stg(HPSYS_RCC_TypeDef *rcc, uint32_t idx, uint32_t stg)
 {
@@ -659,8 +680,10 @@ static inline void ll_rcc_dll_set_stg(HPSYS_RCC_TypeDef *rcc, uint32_t idx, uint
 }
 
 /**
- * @brief Get a DLL instance frequency stage (DLLxCR.STG[5:2]).
- * @return Current frequency stage.
+ * @brief Get a DLL instance frequency stage (DLLxCR.STG).
+ * @param[in] rcc HPSYS_RCC instance pointer.
+ * @param[in] idx DLL instance, one of @ref LL_RCC_DLL_INDEX.
+ * @return Current stage value, or 0 for an invalid index.
  */
 static inline uint32_t ll_rcc_dll_get_stg(HPSYS_RCC_TypeDef *rcc, uint32_t idx)
 {
@@ -671,8 +694,8 @@ static inline uint32_t ll_rcc_dll_get_stg(HPSYS_RCC_TypeDef *rcc, uint32_t idx)
 
 /**
  * @brief Enable a DLL instance (DLLxCR.EN).
- * @param rcc RCC peripheral pointer.
- * @param idx DLL instance index (LL_RCC_DLL_INDEX_x).
+ * @param[in] rcc RCC peripheral pointer.
+ * @param[in] idx DLL instance index (LL_RCC_DLL_INDEX_x).
  */
 static inline void ll_rcc_dll_enable(HPSYS_RCC_TypeDef *rcc, uint32_t idx)
 {
@@ -685,7 +708,9 @@ static inline void ll_rcc_dll_enable(HPSYS_RCC_TypeDef *rcc, uint32_t idx)
 }
 
 /**
- * @brief Disable a DLL instance (DLLxCR.EN).
+ * @brief Disable a DLL instance (DLLxCR.EN = 0).
+ * @param[in] rcc HPSYS_RCC instance pointer.
+ * @param[in] idx DLL instance, one of @ref LL_RCC_DLL_INDEX.
  */
 static inline void ll_rcc_dll_disable(HPSYS_RCC_TypeDef *rcc, uint32_t idx)
 {
@@ -697,6 +722,11 @@ static inline void ll_rcc_dll_disable(HPSYS_RCC_TypeDef *rcc, uint32_t idx)
     }
 }
 
+/**
+ * @brief Check whether HRC calibration has finished (HRCCAL1.CAL_DONE).
+ * @param[in] rcc HPSYS_RCC instance pointer.
+ * @return 1 when calibration is done, 0 otherwise.
+ */
 static inline uint32_t ll_rcc_hrc_is_calibration_done(HPSYS_RCC_TypeDef *rcc)
 {
     return READ_BIT(rcc->HRCCAL1, HPSYS_RCC_HRCCAL1_CAL_DONE) ? 1UL : 0UL;
@@ -708,8 +738,8 @@ static inline uint32_t ll_rcc_hrc_is_calibration_done(HPSYS_RCC_TypeDef *rcc)
 
 /**
  * @brief Start HRC48 calibration
- * @note Before starting, the system clock must be switched away from
- *       clk_hrc48 (see reference manual 2.8.2 step 1). Wait for
+ * @note Before starting, the system clock must be switched away from clk_hrc48 (see
+ *       reference manual 2.8.2 step 1). Wait for
  *       @ref ll_rcc_hrc_is_calibration_done before reading the result.
  * @param[in] rcc    RCC peripheral pointer.
  * @param[in] length Target clk_hxt48 cycles during calibration (default 0x8000).
@@ -728,9 +758,10 @@ static inline void ll_rcc_hrc_start_calibration(HPSYS_RCC_TypeDef *rcc, uint16_t
 }
 
 /**
- * @brief Read HRC calibration results
- * @param[out] hxt_cnt clk_hxt48 count
- * @param[out] hrc_cnt clk_hrc48 count
+ * @brief Read the HRC calibration counters (HRCCAL2).
+ * @param[in] rcc     HPSYS_RCC instance pointer.
+ * @param[out] hxt_cnt Captured clk_hxt48 count.
+ * @param[out] hrc_cnt Captured clk_hrc48 count.
  */
 static inline void ll_rcc_hrc_get_calibration_result(HPSYS_RCC_TypeDef *rcc, uint16_t *hxt_cnt,
         uint16_t *hrc_cnt)
@@ -739,6 +770,19 @@ static inline void ll_rcc_hrc_get_calibration_result(HPSYS_RCC_TypeDef *rcc, uin
     *hrc_cnt = (uint16_t)GET_REG_VAL2(reg, HPSYS_RCC_HRCCAL2_HRC_CNT);
     *hxt_cnt = (uint16_t)GET_REG_VAL2(reg, HPSYS_RCC_HRCCAL2_HXT_CNT);
 }
+
+/*==============================================================================
+ * Deep WFI Clock Configuration
+ *============================================================================*/
+
+/**
+ * @brief Select the DLL output state applied on entering Deep WFI (DWCFGR).
+ * @param[in] rcc         HPSYS_RCC instance pointer.
+ * @param[in] dll1_out_en DLL1 output enable bit.
+ * @param[in] dll1_rstb   DLL1 output reset release bit.
+ * @param[in] dll2_out_en DLL2 output enable bit.
+ * @param[in] dll2_rstb   DLL2 output reset release bit.
+ */
 static inline void ll_rcc_deepwfi_set_dll_output(HPSYS_RCC_TypeDef *rcc,
         uint32_t dll1_out_en,
         uint32_t dll1_rstb,
@@ -763,9 +807,9 @@ static inline void ll_rcc_deepwfi_set_sys_lp_clock_source(HPSYS_RCC_TypeDef *rcc
 }
 
 /**
- * @brief Set system clock source during Deep WFI
- * @param[in] rcc RCC peripheral pointer.
- * @param[in] src Use LL_RCC_SYS_CLKSRC_xxx.
+ * @brief Select the system clock source used during Deep WFI (DWCFGR.SEL_SYS).
+ * @param[in] rcc HPSYS_RCC instance pointer.
+ * @param[in] src System clock source, one of @ref LL_RCC_SYS_CLKSRC.
  */
 static inline void ll_rcc_deepwfi_set_sys_clock_source(HPSYS_RCC_TypeDef *rcc, uint32_t src)
 {
@@ -773,12 +817,9 @@ static inline void ll_rcc_deepwfi_set_sys_clock_source(HPSYS_RCC_TypeDef *rcc, u
                MAKE_REG_VAL(src, HPSYS_RCC_DWCFGR_SEL_SYS_Msk, HPSYS_RCC_DWCFGR_SEL_SYS_Pos));
 }
 
-/*==============================================================================
- * Deep WFI Clock Configuration
- *============================================================================*/
-
 /**
- * @brief Enable divider reconfiguration during Deep WFI
+ * @brief Enable divider reconfiguration during Deep WFI (DWCFGR).
+ * @param[in] rcc HPSYS_RCC instance pointer.
  */
 static inline void ll_rcc_deepwfi_enable_div_reconfig(HPSYS_RCC_TypeDef *rcc)
 {
@@ -786,12 +827,20 @@ static inline void ll_rcc_deepwfi_enable_div_reconfig(HPSYS_RCC_TypeDef *rcc)
 }
 
 /**
- * @brief Disable divider reconfiguration during Deep WFI
+ * @brief Disable divider reconfiguration during Deep WFI (DWCFGR).
+ * @param[in] rcc HPSYS_RCC instance pointer.
  */
 static inline void ll_rcc_deepwfi_disable_div_reconfig(HPSYS_RCC_TypeDef *rcc)
 {
     CLEAR_BIT(rcc->DWCFGR, HPSYS_RCC_DWCFGR_DIV_EN);
 }
+
+/**
+ * @brief Set the APB dividers applied during Deep WFI (DWCFGR.PDIV1/PDIV2).
+ * @param[in] rcc   HPSYS_RCC instance pointer.
+ * @param[in] pdiv1 PDIV1 divider value.
+ * @param[in] pdiv2 PDIV2 divider value.
+ */
 static inline void ll_rcc_deepwfi_set_apb_div(HPSYS_RCC_TypeDef *rcc,
         uint32_t pdiv1, uint32_t pdiv2)
 {
@@ -826,6 +875,12 @@ static inline void ll_rcc_deepwfi_set_ahb_div(HPSYS_RCC_TypeDef *rcc, uint32_t h
  * @param[in] rcc RCC peripheral pointer.
  * @return clk_hpsys frequency in Hz.
  */
+
+/**
+ * @brief Get the current system clock frequency.
+ * @param[in] rcc HPSYS_RCC instance pointer.
+ * @return System clock frequency in Hz.
+ */
 static inline uint32_t ll_rcc_get_sys_clock_freq(HPSYS_RCC_TypeDef *rcc)
 {
     uint32_t src = ll_rcc_get_sys_clock_source(rcc);
@@ -852,7 +907,9 @@ static inline uint32_t ll_rcc_get_sys_clock_freq(HPSYS_RCC_TypeDef *rcc)
 }
 
 /**
- * @brief Get current HCLK frequency
+ * @brief Get the current HCLK frequency.
+ * @param[in] rcc HPSYS_RCC instance pointer.
+ * @return HCLK frequency in Hz.
  */
 static inline uint32_t ll_rcc_get_hclk_freq(HPSYS_RCC_TypeDef *rcc)
 {
@@ -862,7 +919,9 @@ static inline uint32_t ll_rcc_get_hclk_freq(HPSYS_RCC_TypeDef *rcc)
 }
 
 /**
- * @brief Get current PCLK2 frequency
+ * @brief Get the current PCLK2 frequency.
+ * @param[in] rcc HPSYS_RCC instance pointer.
+ * @return PCLK2 frequency in Hz.
  */
 static inline uint32_t ll_rcc_get_pclk2_freq(HPSYS_RCC_TypeDef *rcc)
 {
@@ -871,7 +930,9 @@ static inline uint32_t ll_rcc_get_pclk2_freq(HPSYS_RCC_TypeDef *rcc)
 }
 
 /**
- * @brief Get current PCLK frequency
+ * @brief Get the current PCLK frequency.
+ * @param[in] rcc HPSYS_RCC instance pointer.
+ * @return PCLK frequency in Hz.
  */
 static inline uint32_t ll_rcc_get_pclk_freq(HPSYS_RCC_TypeDef *rcc)
 {
@@ -924,6 +985,8 @@ static inline void ll_rcc_set_dll_out_strength(HPSYS_RCC_TypeDef *rcc, uint32_t 
 
 /**
  * @brief Enable the DLL clock gating (DBGCLKR.DLLx_CG_EN).
+ * @param[in] rcc HPSYS_RCC instance pointer.
+ * @param[in] idx DLL instance, one of @ref LL_RCC_DLL_INDEX.
  */
 static inline void ll_rcc_dll_clock_gate_enable(HPSYS_RCC_TypeDef *rcc, uint32_t idx)
 {
@@ -932,6 +995,8 @@ static inline void ll_rcc_dll_clock_gate_enable(HPSYS_RCC_TypeDef *rcc, uint32_t
 
 /**
  * @brief Disable the DLL clock gating (DBGCLKR.DLLx_CG_EN = 0).
+ * @param[in] rcc HPSYS_RCC instance pointer.
+ * @param[in] idx DLL instance, one of @ref LL_RCC_DLL_INDEX.
  */
 static inline void ll_rcc_dll_clock_gate_disable(HPSYS_RCC_TypeDef *rcc, uint32_t idx)
 {
@@ -940,6 +1005,8 @@ static inline void ll_rcc_dll_clock_gate_disable(HPSYS_RCC_TypeDef *rcc, uint32_
 
 /**
  * @brief Assert the DLL output reset (DBGCLKR.DLLx_OUT_RSTB = 0).
+ * @param[in] rcc HPSYS_RCC instance pointer.
+ * @param[in] idx DLL instance, one of @ref LL_RCC_DLL_INDEX.
  */
 static inline void ll_rcc_dll_out_assert_reset(HPSYS_RCC_TypeDef *rcc, uint32_t idx)
 {
@@ -948,6 +1015,8 @@ static inline void ll_rcc_dll_out_assert_reset(HPSYS_RCC_TypeDef *rcc, uint32_t 
 
 /**
  * @brief Release the DLL output reset (DBGCLKR.DLLx_OUT_RSTB = 1).
+ * @param[in] rcc HPSYS_RCC instance pointer.
+ * @param[in] idx DLL instance, one of @ref LL_RCC_DLL_INDEX.
  */
 static inline void ll_rcc_dll_out_release_reset(HPSYS_RCC_TypeDef *rcc, uint32_t idx)
 {
@@ -956,6 +1025,8 @@ static inline void ll_rcc_dll_out_release_reset(HPSYS_RCC_TypeDef *rcc, uint32_t
 
 /**
  * @brief Enable the DLL loopback (DBGCLKR.DLLx_LOOP_EN).
+ * @param[in] rcc HPSYS_RCC instance pointer.
+ * @param[in] idx DLL instance, one of @ref LL_RCC_DLL_INDEX.
  */
 static inline void ll_rcc_dll_loop_enable(HPSYS_RCC_TypeDef *rcc, uint32_t idx)
 {
@@ -964,6 +1035,8 @@ static inline void ll_rcc_dll_loop_enable(HPSYS_RCC_TypeDef *rcc, uint32_t idx)
 
 /**
  * @brief Disable the DLL loopback (DBGCLKR.DLLx_LOOP_EN = 0).
+ * @param[in] rcc HPSYS_RCC instance pointer.
+ * @param[in] idx DLL instance, one of @ref LL_RCC_DLL_INDEX.
  */
 static inline void ll_rcc_dll_loop_disable(HPSYS_RCC_TypeDef *rcc, uint32_t idx)
 {
@@ -972,6 +1045,8 @@ static inline void ll_rcc_dll_loop_disable(HPSYS_RCC_TypeDef *rcc, uint32_t idx)
 
 /**
  * @brief Enable the DLL output (DBGCLKR.DLLx_OUT_EN).
+ * @param[in] rcc HPSYS_RCC instance pointer.
+ * @param[in] idx DLL instance, one of @ref LL_RCC_DLL_INDEX.
  */
 static inline void ll_rcc_dll_out_enable(HPSYS_RCC_TypeDef *rcc, uint32_t idx)
 {
@@ -980,6 +1055,8 @@ static inline void ll_rcc_dll_out_enable(HPSYS_RCC_TypeDef *rcc, uint32_t idx)
 
 /**
  * @brief Disable the DLL output (DBGCLKR.DLLx_OUT_EN = 0).
+ * @param[in] rcc HPSYS_RCC instance pointer.
+ * @param[in] idx DLL instance, one of @ref LL_RCC_DLL_INDEX.
  */
 static inline void ll_rcc_dll_out_disable(HPSYS_RCC_TypeDef *rcc, uint32_t idx)
 {
@@ -988,6 +1065,8 @@ static inline void ll_rcc_dll_out_disable(HPSYS_RCC_TypeDef *rcc, uint32_t idx)
 
 /**
  * @brief Enable the DLL LDO (DBGCLKR.DLLx_LDO_EN).
+ * @param[in] rcc HPSYS_RCC instance pointer.
+ * @param[in] idx DLL instance, one of @ref LL_RCC_DLL_INDEX.
  */
 static inline void ll_rcc_dll_ldo_enable(HPSYS_RCC_TypeDef *rcc, uint32_t idx)
 {
@@ -996,6 +1075,8 @@ static inline void ll_rcc_dll_ldo_enable(HPSYS_RCC_TypeDef *rcc, uint32_t idx)
 
 /**
  * @brief Disable the DLL LDO (DBGCLKR.DLLx_LDO_EN = 0).
+ * @param[in] rcc HPSYS_RCC instance pointer.
+ * @param[in] idx DLL instance, one of @ref LL_RCC_DLL_INDEX.
  */
 static inline void ll_rcc_dll_ldo_disable(HPSYS_RCC_TypeDef *rcc, uint32_t idx)
 {
@@ -1014,6 +1095,8 @@ static inline void ll_rcc_dll_dbg_enable(HPSYS_RCC_TypeDef *rcc, uint32_t idx)
 
 /**
  * @brief Disable DLL debug access (DBGCLKR.DLLx_DBG = 0).
+ * @param[in] rcc HPSYS_RCC instance pointer.
+ * @param[in] idx DLL instance, one of @ref LL_RCC_DLL_INDEX.
  */
 static inline void ll_rcc_dll_dbg_disable(HPSYS_RCC_TypeDef *rcc, uint32_t idx)
 {

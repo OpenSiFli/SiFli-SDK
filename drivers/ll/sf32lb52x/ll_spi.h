@@ -520,14 +520,13 @@ static inline void ll_spi_disable_it_pinte(SPI_TypeDef *SPIx)
 }
 
 /**
- * @brief Configure receiver timeout threshold.
+ * @brief Read the receiver timeout threshold (TO.TIMEOUT, read-only).
  * @param[in] SPIx SPI instance pointer.
- * @param[in] timeout Timeout field value.
+ * @return Timeout field value.
  */
-static inline void ll_spi_set_timeout(SPI_TypeDef *SPIx, uint32_t timeout)
+static inline uint32_t ll_spi_get_timeout(SPI_TypeDef *SPIx)
 {
-    MODIFY_REG(SPIx->TO, SPI_TO_TIMEOUT,
-               ((timeout << SPI_TO_TIMEOUT_Pos) & SPI_TO_TIMEOUT_Msk));
+    return GET_REG_VAL2(SPIx->TO, SPI_TO_TIMEOUT);
 }
 
 /**

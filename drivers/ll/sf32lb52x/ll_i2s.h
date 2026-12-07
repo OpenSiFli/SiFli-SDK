@@ -709,8 +709,8 @@ static inline void ll_i2s_set_bt_volume(I2S_TypeDef *I2Sx,
 
 /**
  * @brief Enable TX FIFO interrupt (INT_MASK.tx_fifo_int_mask).
- * @note The mask bit is active-high: 1 = masked/disabled, 0 = enabled. Clearing
- *       it enables the interrupt (reference manual 11.2).
+ * @note The mask bit is active-high: 1 = masked/disabled, 0 = enabled. Clearing it
+ *       enables the interrupt (reference manual 11.2).
  * @param[in] I2Sx I2S instance pointer.
  */
 static inline void ll_i2s_enable_it_tx_fifo(I2S_TypeDef *I2Sx)
@@ -734,8 +734,8 @@ static inline void ll_i2s_disable_it_tx_fifo(I2S_TypeDef *I2Sx)
 
 /**
  * @brief Enable RX FIFO interrupt (INT_MASK.rx_fifo_int_mask).
- * @note The mask bit is active-high: 1 = masked/disabled, 0 = enabled. Clearing
- *       it enables the interrupt (reference manual 11.2).
+ * @note The mask bit is active-high: 1 = masked/disabled, 0 = enabled. Clearing it
+ *       enables the interrupt (reference manual 11.2).
  * @param[in] I2Sx I2S instance pointer.
  */
 static inline void ll_i2s_enable_it_rx_fifo(I2S_TypeDef *I2Sx)
@@ -785,9 +785,9 @@ static inline uint32_t ll_i2s_is_active_flag_rx_overflow(I2S_TypeDef *I2Sx)
 
 /**
  * @brief Write a PCM data sample to the TX FIFO data port (TX_DMA_ENTRY).
- * @note TX_DMA_ENTRY is a write-only data port, NOT a DMA address register.
- *       To let DMA feed it, configure the DMA destination with the port
- *       address returned by @ref ll_i2s_get_tx_dma_port_addr.
+ * @note TX_DMA_ENTRY is a write-only data port, NOT a DMA address register. To let
+ *       DMA feed it, configure the DMA destination with the port address returned
+ *       by @ref ll_i2s_get_tx_dma_port_addr.
  * @param[in] I2Sx  I2S instance pointer.
  * @param[in] data  PCM data sample to write.
  */
@@ -798,9 +798,9 @@ static inline void ll_i2s_write_tx_data(I2S_TypeDef *I2Sx, uint32_t data)
 
 /**
  * @brief Read a PCM data sample from the RX FIFO data port (RX_DMA_ENTRY).
- * @note RX_DMA_ENTRY is a read-only data port, NOT a DMA address register.
- *       Reading it consumes one sample. To let DMA drain it, configure the
- *       DMA source with @ref ll_i2s_get_rx_dma_port_addr.
+ * @note RX_DMA_ENTRY is a read-only data port, NOT a DMA address register. Reading
+ *       it consumes one sample. To let DMA drain it, configure the DMA source with
+ *       @ref ll_i2s_get_rx_dma_port_addr.
  * @param[in] I2Sx I2S instance pointer.
  * @return The PCM data sample read from the RX FIFO.
  */

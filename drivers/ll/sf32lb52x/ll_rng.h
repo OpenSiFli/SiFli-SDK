@@ -15,12 +15,40 @@ extern "C" {
 #endif
 
 /**
+ * @file ll_rng.h
+ * @brief Header-only low-level True Random Number Generator (TRNG) APIs for SF32LB52x.
+ *
+ * TRNG generates 256-bit true random seeds and can produce continuous random
+ * number streams. The output consists of eight 32-bit words (RAND_NUM0..7).
+ */
+
+/*
+ * IRQ[2:0] are rw1c raw flags and IRQ[18:16] are the interrupt masks. Every
+ * update of this register must write back the mask field only: feeding the
+ * pending flags back into a read-modify-write writes 1 to them and silently
+ * clears the interrupts that were already latched.
+ */
+#define LL_RNG_IRQ_MASK_FIELD                                                  \
+    (TRNG_IRQ_SEED_GEN_DONE_MSK | TRNG_IRQ_RAND_NUM_AVAIL_MSK |                \
+     TRNG_IRQ_PRNG_LOCKUP_MSK)
+
+/*
+ * CTRL[4:2] are level-sensitive rw bits and CTRL[1:0] are w1t triggers. Mask
+ * the trigger bits out of every readback so that a read-modify-write of the
+ * level bits cannot trigger the engine.
+ */
+#define LL_RNG_CTRL_RW_FIELD                                                   \
+    (TRNG_CTRL_GEN_RAND_NUM_SUSPEND | TRNG_CTRL_GEN_RAND_NUM_STOP |            \
+     TRNG_CTRL_GEN_SEED_STOP)
+
+/**
  * @brief Suspend random number generation (CTRL.gen_rand_num_suspend = 1).
  * @param[in] trng TRNG instance pointer.
  */
 static inline void ll_rng_suspend(TRNG_TypeDef *trng)
 {
-    SET_BIT(trng->CTRL, TRNG_CTRL_GEN_RAND_NUM_SUSPEND);
+    WRITE_REG(trng->CTRL,
+              (READ_REG(trng->CTRL) & LL_RNG_CTRL_RW_FIELD) | TRNG_CTRL_GEN_RAND_NUM_SUSPEND);
 }
 
 /**
@@ -29,17 +57,20 @@ static inline void ll_rng_suspend(TRNG_TypeDef *trng)
  */
 static inline void ll_rng_resume(TRNG_TypeDef *trng)
 {
-    CLEAR_BIT(trng->CTRL, TRNG_CTRL_GEN_RAND_NUM_SUSPEND);
+    WRITE_REG(trng->CTRL,
+              (READ_REG(trng->CTRL) & LL_RNG_CTRL_RW_FIELD) & ~TRNG_CTRL_GEN_RAND_NUM_SUSPEND);
 }
 
 /**
- * @brief Stop and reset random number generation (CTRL.gen_rand_num_stop, rw level).
+ * @brief Stop and reset random number generation (CTRL.gen_rand_num_stop, rw
+ *        level).
  * @note After stopping, call @ref ll_rng_start to restart the engine.
  * @param[in] trng TRNG instance pointer.
  */
 static inline void ll_rng_stop(TRNG_TypeDef *trng)
 {
-    SET_BIT(trng->CTRL, TRNG_CTRL_GEN_RAND_NUM_STOP);
+    WRITE_REG(trng->CTRL,
+              (READ_REG(trng->CTRL) & LL_RNG_CTRL_RW_FIELD) | TRNG_CTRL_GEN_RAND_NUM_STOP);
 }
 
 /**
@@ -49,7 +80,8 @@ static inline void ll_rng_stop(TRNG_TypeDef *trng)
  */
 static inline void ll_rng_stop_seed(TRNG_TypeDef *trng)
 {
-    SET_BIT(trng->CTRL, TRNG_CTRL_GEN_SEED_STOP);
+    WRITE_REG(trng->CTRL,
+              (READ_REG(trng->CTRL) & LL_RNG_CTRL_RW_FIELD) | TRNG_CTRL_GEN_SEED_STOP);
 }
 
 /*==============================================================================
@@ -67,14 +99,6 @@ static inline void ll_rng_start(TRNG_TypeDef *trng)
 {
     WRITE_REG(trng->CTRL, TRNG_CTRL_GEN_RAND_NUM_START);
 }
-
-/**
- * @file ll_rng.h
- * @brief Header-only low-level True Random Number Generator (TRNG) APIs for SF32LB52x.
- *
- * TRNG generates 256-bit true random seeds and can produce continuous random
- * number streams. The output consists of eight 32-bit words (RAND_NUM0..7).
- */
 
 /*==============================================================================
  * Seed Generation
@@ -133,8 +157,8 @@ static inline uint32_t ll_rng_is_seed_busy(TRNG_TypeDef *trng)
 
 /**
  * @brief Set the random seed VN corrector check threshold (CFG.reject_threshold).
- * @note A higher threshold allows seed generation to pass more easily but
- *       lowers randomness (see reference manual 13.2.3.1).
+ * @note A higher threshold allows seed generation to pass more easily but lowers
+ *       randomness (see reference manual 13.2.3.1).
  * @param[in] trng TRNG instance pointer.
  * @param[in] th   Threshold value (8 bits).
  */
@@ -180,9 +204,7 @@ static inline void ll_rng_clear_interrupt_flag(TRNG_TypeDef *trng)
 {
     /* Preserve the _MSK bits and only clear the rw1c flag (write 1 to clear). */
     WRITE_REG(trng->IRQ,
-              (READ_REG(trng->IRQ) &
-               (TRNG_IRQ_SEED_GEN_DONE_MSK | TRNG_IRQ_RAND_NUM_AVAIL_MSK |
-                TRNG_IRQ_PRNG_LOCKUP_MSK)) |
+              (READ_REG(trng->IRQ) & LL_RNG_IRQ_MASK_FIELD) |
               TRNG_IRQ_RAND_NUM_AVAIL);
 }
 
@@ -194,9 +216,7 @@ static inline void ll_rng_clear_seed_done_flag(TRNG_TypeDef *trng)
 {
     /* Preserve the _MSK bits and only clear the rw1c flag (write 1 to clear). */
     WRITE_REG(trng->IRQ,
-              (READ_REG(trng->IRQ) &
-               (TRNG_IRQ_SEED_GEN_DONE_MSK | TRNG_IRQ_RAND_NUM_AVAIL_MSK |
-                TRNG_IRQ_PRNG_LOCKUP_MSK)) |
+              (READ_REG(trng->IRQ) & LL_RNG_IRQ_MASK_FIELD) |
               TRNG_IRQ_SEED_GEN_DONE);
 }
 
@@ -207,7 +227,8 @@ static inline void ll_rng_clear_seed_done_flag(TRNG_TypeDef *trng)
  */
 static inline void ll_rng_enable_lockup_interrupt(TRNG_TypeDef *trng)
 {
-    CLEAR_BIT(trng->IRQ, TRNG_IRQ_PRNG_LOCKUP_MSK);
+    WRITE_REG(trng->IRQ,
+              (READ_REG(trng->IRQ) & LL_RNG_IRQ_MASK_FIELD) & ~TRNG_IRQ_PRNG_LOCKUP_MSK);
 }
 
 /**
@@ -217,7 +238,8 @@ static inline void ll_rng_enable_lockup_interrupt(TRNG_TypeDef *trng)
  */
 static inline void ll_rng_disable_lockup_interrupt(TRNG_TypeDef *trng)
 {
-    SET_BIT(trng->IRQ, TRNG_IRQ_PRNG_LOCKUP_MSK);
+    WRITE_REG(trng->IRQ,
+              (READ_REG(trng->IRQ) & LL_RNG_IRQ_MASK_FIELD) | TRNG_IRQ_PRNG_LOCKUP_MSK);
 }
 
 /**
@@ -229,9 +251,7 @@ static inline void ll_rng_clear_lockup_flag(TRNG_TypeDef *trng)
 {
     /* Preserve the _MSK bits and only clear the rw1c flag (write 1 to clear). */
     WRITE_REG(trng->IRQ,
-              (READ_REG(trng->IRQ) &
-               (TRNG_IRQ_SEED_GEN_DONE_MSK | TRNG_IRQ_RAND_NUM_AVAIL_MSK |
-                TRNG_IRQ_PRNG_LOCKUP_MSK)) |
+              (READ_REG(trng->IRQ) & LL_RNG_IRQ_MASK_FIELD) |
               TRNG_IRQ_PRNG_LOCKUP);
 }
 
@@ -247,18 +267,20 @@ static inline void ll_rng_clear_lockup_flag(TRNG_TypeDef *trng)
  */
 static inline void ll_rng_enable_interrupt(TRNG_TypeDef *trng)
 {
-    CLEAR_BIT(trng->IRQ, TRNG_IRQ_RAND_NUM_AVAIL_MSK);
+    WRITE_REG(trng->IRQ,
+              (READ_REG(trng->IRQ) & LL_RNG_IRQ_MASK_FIELD) & ~TRNG_IRQ_RAND_NUM_AVAIL_MSK);
 }
 
 /**
  * @brief Disable the random-number-available interrupt (IRQ.rand_num_avail_msk).
- * @note The _MSK bit is a mask: 1 = masked/disabled. Setting it masks the
- *       interrupt (reference manual 13.2).
+ * @note The _MSK bit is a mask: 1 = masked/disabled. Setting it masks the interrupt
+ *       (reference manual 13.2).
  * @param[in] trng TRNG instance pointer.
  */
 static inline void ll_rng_disable_interrupt(TRNG_TypeDef *trng)
 {
-    SET_BIT(trng->IRQ, TRNG_IRQ_RAND_NUM_AVAIL_MSK);
+    WRITE_REG(trng->IRQ,
+              (READ_REG(trng->IRQ) & LL_RNG_IRQ_MASK_FIELD) | TRNG_IRQ_RAND_NUM_AVAIL_MSK);
 }
 
 /**
@@ -268,7 +290,8 @@ static inline void ll_rng_disable_interrupt(TRNG_TypeDef *trng)
  */
 static inline void ll_rng_enable_seed_done_interrupt(TRNG_TypeDef *trng)
 {
-    CLEAR_BIT(trng->IRQ, TRNG_IRQ_SEED_GEN_DONE_MSK);
+    WRITE_REG(trng->IRQ,
+              (READ_REG(trng->IRQ) & LL_RNG_IRQ_MASK_FIELD) & ~TRNG_IRQ_SEED_GEN_DONE_MSK);
 }
 
 /**
@@ -278,7 +301,8 @@ static inline void ll_rng_enable_seed_done_interrupt(TRNG_TypeDef *trng)
  */
 static inline void ll_rng_disable_seed_done_interrupt(TRNG_TypeDef *trng)
 {
-    SET_BIT(trng->IRQ, TRNG_IRQ_SEED_GEN_DONE_MSK);
+    WRITE_REG(trng->IRQ,
+              (READ_REG(trng->IRQ) & LL_RNG_IRQ_MASK_FIELD) | TRNG_IRQ_SEED_GEN_DONE_MSK);
 }
 
 /**
@@ -331,8 +355,8 @@ static inline uint32_t ll_rng_read_seed(TRNG_TypeDef *trng, uint32_t idx)
 
 /**
  * @brief Write an external seed word by index (0..7).
- * @note Only meaningful when CFG.use_ext_seed is set; writing updates the
- *       random seed in use (see reference manual page 333).
+ * @note Only meaningful when CFG.use_ext_seed is set; writing updates the random
+ *       seed in use (see reference manual page 333).
  * @param[in] trng TRNG instance pointer.
  * @param[in] idx  Seed word index, 0..7.
  * @param[in] val  Seed word value.
@@ -351,7 +375,10 @@ static inline void ll_rng_write_seed(TRNG_TypeDef *trng, uint32_t idx, uint32_t 
  *============================================================================*/
 
 /**
- * @brief Read a 32-bit random word by index (0..7)
+ * @brief Read a 32-bit random word by index (RAND_NUM0..7).
+ * @param[in] trng TRNG instance pointer.
+ * @param[in] idx  Random word index, 0..7.
+ * @return Random word value, or 0 when idx is out of range.
  */
 static inline uint32_t ll_rng_read_word(TRNG_TypeDef *trng, uint32_t idx)
 {
@@ -360,7 +387,9 @@ static inline uint32_t ll_rng_read_word(TRNG_TypeDef *trng, uint32_t idx)
 }
 
 /**
- * @brief Read all 8 random words (256 bits total)
+ * @brief Read all eight random words (256 bits) in one call.
+ * @param[in] trng TRNG instance pointer.
+ * @param[in] buf  Destination buffer of at least 8 words.
  */
 static inline void ll_rng_read_all(TRNG_TypeDef *trng, uint32_t *buf)
 {
@@ -431,7 +460,8 @@ static inline void ll_rng_set_calibration_osc_clk_sel(TRNG_TypeDef *trng, uint32
 }
 
 /**
- * @brief Force the oscillator clock on during calibration (CAL_CFG.osc_clk_force_on).
+ * @brief Force the oscillator clock on during calibration
+ *        (CAL_CFG.osc_clk_force_on).
  * @param[in] trng  TRNG instance pointer.
  * @param[in] force Non-zero to force the oscillator clock on.
  */

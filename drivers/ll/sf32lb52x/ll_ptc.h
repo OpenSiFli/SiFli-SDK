@@ -19,13 +19,13 @@ extern "C" {
  * @brief Header-only low-level Peripheral Trigger Controller (PTC) APIs for
  *        SF32LB52x.
  *
- * PTC provides 8 configurable tasks (TASK1..TASK8). Each owns a
- * TCR/TAR/TDR/RCR register pair and performs an operation on an arbitrary
- * peripheral address when triggered.
+ *        PTC provides 8 configurable tasks (TASK1..TASK8). Each owns a
+ *        TCR/TAR/TDR/RCR register pair and performs an operation on an arbitrary
+ *        peripheral address when triggered.
  *
- * All task-taking APIs use a 0-based @p task index: 0 = TASK1 ... 7 = TASK8.
- * As a low-level layer these APIs do not validate the index; the caller must
- * pass a value in 0..7.
+ *        All task-taking APIs use a 0-based @p task index: 0 = TASK1 ... 7 = TASK8.
+ *        As a low-level layer these APIs do not validate the index; the caller must
+ *        pass a value in 0..7.
  */
 
 /**
@@ -90,7 +90,9 @@ static inline uint32_t ll_ptc_is_active_flag_tc(PTC_TypeDef *PTCx, uint32_t task
  */
 static inline void ll_ptc_clear_flag_te(PTC_TypeDef *PTCx)
 {
-    SET_BIT(PTCx->ICR, PTC_ICR_CTEIF);
+    /* ICR is a write-1-to-clear register: write the bit directly so that a
+     * read-modify-write cannot clear flags raised by other tasks. */
+    WRITE_REG(PTCx->ICR, PTC_ICR_CTEIF);
 }
 
 /**
@@ -100,10 +102,9 @@ static inline void ll_ptc_clear_flag_te(PTC_TypeDef *PTCx)
  */
 static inline void ll_ptc_clear_flag_tc(PTC_TypeDef *PTCx, uint32_t task)
 {
-    volatile uint32_t *icr = &PTCx->ICR;
-
-    /* CTCIF1..CTCIF8 occupy ICR bits 0..7. */
-    SET_BIT(*icr, (1UL << task));
+    /* CTCIF1..CTCIF8 occupy ICR bits 0..7. Write 1 to clear the selected
+     * flag; writing a read snapshot would also clear the other tasks. */
+    WRITE_REG(PTCx->ICR, (1UL << task));
 }
 
 /**
@@ -375,6 +376,7 @@ static inline void ll_ptc_set_mem(PTC_TypeDef *PTCx, uint32_t idx, uint32_t valu
 static inline void ll_ptc_set_gpio_trig_d(PTC_TypeDef *PTCx, uint32_t group, uint32_t gpio)
 {
     volatile uint32_t *gpio_reg = (group == 0U) ? &PTCx->GPIO31_0 : &PTCx->GPIO63_32;
+
     MODIFY_REG(*gpio_reg, PTC_GPIO31_0_SELD,
                MAKE_REG_VAL(gpio, PTC_GPIO31_0_SELD_Msk, PTC_GPIO31_0_SELD_Pos));
 }
@@ -388,6 +390,7 @@ static inline void ll_ptc_set_gpio_trig_d(PTC_TypeDef *PTCx, uint32_t group, uin
 static inline void ll_ptc_set_gpio_trig_c(PTC_TypeDef *PTCx, uint32_t group, uint32_t gpio)
 {
     volatile uint32_t *gpio_reg = (group == 0U) ? &PTCx->GPIO31_0 : &PTCx->GPIO63_32;
+
     MODIFY_REG(*gpio_reg, PTC_GPIO31_0_SELC,
                MAKE_REG_VAL(gpio, PTC_GPIO31_0_SELC_Msk, PTC_GPIO31_0_SELC_Pos));
 }
@@ -401,6 +404,7 @@ static inline void ll_ptc_set_gpio_trig_c(PTC_TypeDef *PTCx, uint32_t group, uin
 static inline void ll_ptc_set_gpio_trig_b(PTC_TypeDef *PTCx, uint32_t group, uint32_t gpio)
 {
     volatile uint32_t *gpio_reg = (group == 0U) ? &PTCx->GPIO31_0 : &PTCx->GPIO63_32;
+
     MODIFY_REG(*gpio_reg, PTC_GPIO31_0_SELB,
                MAKE_REG_VAL(gpio, PTC_GPIO31_0_SELB_Msk, PTC_GPIO31_0_SELB_Pos));
 }
@@ -414,13 +418,10 @@ static inline void ll_ptc_set_gpio_trig_b(PTC_TypeDef *PTCx, uint32_t group, uin
 static inline void ll_ptc_set_gpio_trig_a(PTC_TypeDef *PTCx, uint32_t group, uint32_t gpio)
 {
     volatile uint32_t *gpio_reg = (group == 0U) ? &PTCx->GPIO31_0 : &PTCx->GPIO63_32;
+
     MODIFY_REG(*gpio_reg, PTC_GPIO31_0_SELA,
                MAKE_REG_VAL(gpio, PTC_GPIO31_0_SELA_Msk, PTC_GPIO31_0_SELA_Pos));
 }
-
-/*==============================================================================
- * Task Registers (TCRx / TARx / TDRx / RCRx)
- *============================================================================*/
 
 #ifdef __cplusplus
 }

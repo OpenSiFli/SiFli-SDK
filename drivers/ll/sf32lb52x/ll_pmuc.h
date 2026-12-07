@@ -25,11 +25,11 @@ extern "C" {
 #define LL_PMUC_LPCLK_LRC32 PMUC_CR_SEL_LPCLK
 /** @} */
 
-/** @defgroup LL_PMUC_WKUP LL PMUC Wakeup Source Mask */
+/** @defgroup LL_PMUC_WKUP LL PMUC Wakeup/reboot Source Mask */
 /** @{ */
 #define LL_PMUC_WKUP_RTC    PMUC_WER_RTC
-#define LL_PMUC_WKUP_WDT1   PMUC_WER_WDT1
-#define LL_PMUC_WKUP_WDT2   PMUC_WER_WDT2
+#define LL_PMUC_WKUP_WDT1   PMUC_WER_WDT1   //reboot
+#define LL_PMUC_WKUP_WDT2   PMUC_WER_WDT2   //reboot
 #define LL_PMUC_WKUP_PIN0   PMUC_WER_PIN0
 #define LL_PMUC_WKUP_PIN1   PMUC_WER_PIN1
 #define LL_PMUC_WKUP_LOWBAT PMUC_WER_LOWBAT
@@ -220,11 +220,20 @@ static inline void ll_pmuc_select_lpclk(PMUC_TypeDef *PMUCx, uint32_t sel)
 }
 
 /**
- * @brief Enable PMUC wakeup sources.
+ * @brief Enable PMUC wakeup and reboot sources (WER).
+ * @note WER carries two kinds of bits: RTC, PIN0, PIN1 and CHG wake the chip
+ *       up from a low power mode, while WDT1 and WDT2 act as a reboot cause
+ *       that widens the watchdog reset scope to the whole chip, and LOWBAT
+ *       powers the chip down on a low battery and back up once it recovers.
+ *       Bits outside @ref LL_PMUC_WER_MASK are ignored.
  * @param[in] PMUCx PMUC instance pointer.
- * @param[in] src_mask Wakeup source mask, use @ref LL_PMUC_WKUP_RTC,
- * @ref LL_PMUC_WKUP_WDT1, @ref LL_PMUC_WKUP_WDT2, @ref LL_PMUC_WKUP_PIN0,
- * @ref LL_PMUC_WKUP_PIN1, @ref LL_PMUC_WKUP_LOWBAT, @ref LL_PMUC_WKUP_CHG.
+ * @param[in] src_mask Source mask, a combination of @ref LL_PMUC_WKUP_RTC,
+ *                     @ref LL_PMUC_WKUP_WDT1, @ref LL_PMUC_WKUP_WDT2,
+ *                     @ref LL_PMUC_WKUP_PIN0, @ref LL_PMUC_WKUP_PIN1,
+ *                     @ref LL_PMUC_WKUP_LOWBAT and @ref LL_PMUC_WKUP_CHG.
+ *                     The PIN0/PIN1 pad is selected by
+ *                     @ref ll_pmuc_config_wakeup_pin0 and
+ *                     @ref ll_pmuc_config_wakeup_pin1.
  */
 static inline void ll_pmuc_enable_wakeup_source(PMUC_TypeDef *PMUCx, uint32_t src_mask)
 {
@@ -232,11 +241,16 @@ static inline void ll_pmuc_enable_wakeup_source(PMUC_TypeDef *PMUCx, uint32_t sr
 }
 
 /**
- * @brief Disable PMUC wakeup sources.
+ * @brief Disable PMUC wakeup and reboot sources (WER).
+ * @note Clearing a bit stops that source from waking the chip up or from
+ *       widening the watchdog reset scope; the live state can be read back
+ *       with @ref ll_pmuc_get_enabled_wakeup_source. Bits outside
+ *       @ref LL_PMUC_WER_MASK are ignored.
  * @param[in] PMUCx PMUC instance pointer.
- * @param[in] src_mask Wakeup source mask, use @ref LL_PMUC_WKUP_RTC,
- * @ref LL_PMUC_WKUP_WDT1, @ref LL_PMUC_WKUP_WDT2, @ref LL_PMUC_WKUP_PIN0,
- * @ref LL_PMUC_WKUP_PIN1, @ref LL_PMUC_WKUP_LOWBAT, @ref LL_PMUC_WKUP_CHG.
+ * @param[in] src_mask Source mask, a combination of @ref LL_PMUC_WKUP_RTC,
+ *                     @ref LL_PMUC_WKUP_WDT1, @ref LL_PMUC_WKUP_WDT2,
+ *                     @ref LL_PMUC_WKUP_PIN0, @ref LL_PMUC_WKUP_PIN1,
+ *                     @ref LL_PMUC_WKUP_LOWBAT and @ref LL_PMUC_WKUP_CHG.
  */
 static inline void ll_pmuc_disable_wakeup_source(PMUC_TypeDef *PMUCx, uint32_t src_mask)
 {
@@ -246,7 +260,8 @@ static inline void ll_pmuc_disable_wakeup_source(PMUC_TypeDef *PMUCx, uint32_t s
 /**
  * @brief Get currently enabled PMUC wakeup source bits.
  * @param[in] PMUCx PMUC instance pointer.
- * @return Enabled wakeup source mask from WER.
+ * @return Enabled wakeup source mask from WER, including the wakeup pin bits
+ *         (WER[8:0]) when pin wakeup is enabled.
  */
 static inline uint32_t ll_pmuc_get_enabled_wakeup_source(PMUC_TypeDef *PMUCx)
 {
@@ -416,6 +431,62 @@ static inline void ll_pmuc_clear_flag_wcr_wdt1(PMUC_TypeDef *PMUCx)
     WRITE_REG(PMUCx->WCR, PMUC_WCR_WDT1);
 }
 
+/*==============================================================================
+ * VRTC
+ *============================================================================*/
+
+/**
+ * @brief Write the VRTC and BOR voltage trims (VRTC_CR.BOR_VT_TRIM,
+ *        VRTC_CR.VRTC_TRIM).
+ * @param[in] PMUCx PMUC instance pointer.
+ * @param[in] value Field values; bits outside the documented mask are ignored.
+ */
+static inline void ll_pmuc_vrtc_set_trim_config(PMUC_TypeDef *PMUCx, uint32_t value)
+{
+    const uint32_t mask = PMUC_VRTC_CR_BOR_VT_TRIM | PMUC_VRTC_CR_VRTC_TRIM;
+
+    MODIFY_REG(PMUCx->VRTC_CR, mask, value & mask);
+}
+
+/**
+ * @brief Enable the brown-out reset (VRTC_CR.BOR_EN = 1).
+ * @param[in] PMUCx PMUC instance pointer.
+ */
+static inline void ll_pmuc_vrtc_enable_bor(PMUC_TypeDef *PMUCx)
+{
+    SET_BIT(PMUCx->VRTC_CR, PMUC_VRTC_CR_BOR_EN);
+}
+
+/**
+ * @brief Disable the brown-out reset (VRTC_CR.BOR_EN = 0).
+ * @param[in] PMUCx PMUC instance pointer.
+ */
+static inline void ll_pmuc_vrtc_disable_bor(PMUC_TypeDef *PMUCx)
+{
+    CLEAR_BIT(PMUCx->VRTC_CR, PMUC_VRTC_CR_BOR_EN);
+}
+
+/**
+ * @brief Set the VRTC VBIT level (VRTC_CR.VRTC_VBIT).
+ * @param[in] PMUCx PMUC instance pointer.
+ * @param[in] vbit  VBIT field value.
+ */
+static inline void ll_pmuc_vrtc_set_vbit(PMUC_TypeDef *PMUCx, uint32_t vbit)
+{
+    MODIFY_REG(PMUCx->VRTC_CR, PMUC_VRTC_CR_VRTC_VBIT,
+               MAKE_REG_VAL(vbit, PMUC_VRTC_CR_VRTC_VBIT_Msk, PMUC_VRTC_CR_VRTC_VBIT_Pos));
+}
+
+/**
+ * @brief Check whether the VRET regulator is ready (VRET_CR.RDY).
+ * @param[in] PMUCx PMUC instance pointer.
+ * @return Non-zero when the regulator reports ready, 0 otherwise.
+ */
+static inline uint32_t ll_pmuc_vret_is_ready(PMUC_TypeDef *PMUCx)
+{
+    return READ_BIT(PMUCx->VRET_CR, PMUC_VRET_CR_RDY);
+}
+
 /**
  * @brief Configure VRET delay/voltage related fields.
  * @param[in] PMUCx PMUC instance pointer.
@@ -430,6 +501,18 @@ static inline void ll_pmuc_config_vret(PMUC_TypeDef *PMUCx, const ll_pmuc_vret_c
 }
 
 /**
+ * @brief Write the VRET control bits (VRET_CR.BM, VRET_CR.EN).
+ * @param[in] PMUCx PMUC instance pointer.
+ * @param[in] value Field values; bits outside the documented mask are ignored.
+ */
+static inline void ll_pmuc_vret_set_control(PMUC_TypeDef *PMUCx, uint32_t value)
+{
+    const uint32_t mask = PMUC_VRET_CR_BM | PMUC_VRET_CR_EN;
+
+    MODIFY_REG(PMUCx->VRET_CR, mask, value & mask);
+}
+
+/**
  * @brief Check LRC10 ready status.
  * @param[in] PMUCx PMUC instance pointer.
  * @return Non-zero when LRC10 is ready.
@@ -437,6 +520,21 @@ static inline void ll_pmuc_config_vret(PMUC_TypeDef *PMUCx, const ll_pmuc_vret_c
 static inline uint32_t ll_pmuc_is_lrc10_ready(PMUC_TypeDef *PMUCx)
 {
     return READ_BIT(PMUCx->LRC10_CR, PMUC_LRC10_CR_RDY);
+}
+
+/**
+ * @brief Write the LRC10 configuration bits (LRC10_CR).
+ * @note Fields: REFRES, CHGCAP, CHGCRT, CMPBM1/2.
+ * @param[in] PMUCx PMUC instance pointer.
+ * @param[in] value Field values; bits outside the documented mask are ignored.
+ */
+static inline void ll_pmuc_lrc10_set_config(PMUC_TypeDef *PMUCx, uint32_t value)
+{
+    const uint32_t mask = PMUC_LRC10_CR_REFRES | PMUC_LRC10_CR_CHGCAP |
+                          PMUC_LRC10_CR_CHGCRT | PMUC_LRC10_CR_CMPBM2 |
+                          PMUC_LRC10_CR_CMPBM1;
+
+    MODIFY_REG(PMUCx->LRC10_CR, mask, value & mask);
 }
 
 /**
@@ -468,6 +566,20 @@ static inline uint32_t ll_pmuc_is_lrc32_ready(PMUC_TypeDef *PMUCx)
 }
 
 /**
+ * @brief Write the LRC32 configuration bits (LRC32_CR).
+ * @note Fields: RSEL, CHGCRT, CMPBM1/2.
+ * @param[in] PMUCx PMUC instance pointer.
+ * @param[in] value Field values; bits outside the documented mask are ignored.
+ */
+static inline void ll_pmuc_lrc32_set_config(PMUC_TypeDef *PMUCx, uint32_t value)
+{
+    const uint32_t mask = PMUC_LRC32_CR_RSEL | PMUC_LRC32_CR_CHGCRT |
+                          PMUC_LRC32_CR_CMPBM2 | PMUC_LRC32_CR_CMPBM1;
+
+    MODIFY_REG(PMUCx->LRC32_CR, mask, value & mask);
+}
+
+/**
  * @brief Enable LRC32 oscillator.
  * @param[in] PMUCx PMUC instance pointer.
  */
@@ -493,6 +605,20 @@ static inline void ll_pmuc_disable_lrc32(PMUC_TypeDef *PMUCx)
 static inline uint32_t ll_pmuc_is_lxt32_ready(PMUC_TypeDef *PMUCx)
 {
     return READ_BIT(PMUCx->LXT_CR, PMUC_LXT_CR_RDY);
+}
+
+/**
+ * @brief Write the LXT32 analog configuration bits (LXT_CR).
+ * @note Fields: EXT_EN, BMSTART, BMSEL, AMPCTRL_ENB.
+ * @param[in] PMUCx PMUC instance pointer.
+ * @param[in] value Field values; bits outside the documented mask are ignored.
+ */
+static inline void ll_pmuc_lxt32_set_analog_config(PMUC_TypeDef *PMUCx, uint32_t value)
+{
+    const uint32_t mask = PMUC_LXT_CR_EXT_EN | PMUC_LXT_CR_BMSTART |
+                          PMUC_LXT_CR_BMSEL | PMUC_LXT_CR_AMPCTRL_ENB;
+
+    MODIFY_REG(PMUCx->LXT_CR, mask, value & mask);
 }
 
 /**
@@ -546,221 +672,17 @@ static inline void ll_pmuc_disable_lxt32(PMUC_TypeDef *PMUCx)
     CLEAR_BIT(PMUCx->LXT_CR, PMUC_LXT_CR_EN);
 }
 
-static inline uint32_t ll_pmuc_buck_is_soft_start_done(PMUC_TypeDef *PMUCx)
-{
-    return READ_BIT(PMUCx->BUCK_CR1, PMUC_BUCK_CR1_SS_DONE);
-}
-
-static inline void ll_pmuc_buck_set_pwm_mode(PMUC_TypeDef *PMUCx)
-{
-    SET_BIT(PMUCx->BUCK_CR1, PMUC_BUCK_CR1_CTRL);
-}
-
-static inline void ll_pmuc_buck_set_pfm_mode(PMUC_TypeDef *PMUCx)
-{
-    CLEAR_BIT(PMUCx->BUCK_CR1, PMUC_BUCK_CR1_CTRL);
-}
-
-/*==============================================================================
- * BUCK Converter
- *============================================================================*/
-
-static inline void ll_pmuc_buck_enable(PMUC_TypeDef *PMUCx)
-{
-    SET_BIT(PMUCx->BUCK_CR1, PMUC_BUCK_CR1_EN);
-}
-
-static inline void ll_pmuc_buck_disable(PMUC_TypeDef *PMUCx)
-{
-    CLEAR_BIT(PMUCx->BUCK_CR1, PMUC_BUCK_CR1_EN);
-}
-
-static inline void ll_pmuc_buck_set_vout_low(PMUC_TypeDef *PMUCx, uint32_t vout)
-{
-    MODIFY_REG(PMUCx->BUCK_CR2, PMUC_BUCK_CR2_SET_VOUT_L,
-               MAKE_REG_VAL(vout, PMUC_BUCK_CR2_SET_VOUT_L_Msk, PMUC_BUCK_CR2_SET_VOUT_L_Pos));
-}
-
-static inline void ll_pmuc_buck_set_vout_mid(PMUC_TypeDef *PMUCx, uint32_t vout)
-{
-    MODIFY_REG(PMUCx->BUCK_CR2, PMUC_BUCK_CR2_SET_VOUT_M,
-               MAKE_REG_VAL(vout, PMUC_BUCK_CR2_SET_VOUT_M_Msk, PMUC_BUCK_CR2_SET_VOUT_M_Pos));
-}
-
-/*==============================================================================
- * LDO Control
- *============================================================================*/
-
-/**
- * @brief Set HPSYS LDO output voltage (HPSYS_LDO.VREF[5:2]).
- * @param[in] PMUCx PMUC instance pointer.
- * @param[in] vout 4-bit voltage code (must be <= 0xF).
- */
-static inline void ll_pmuc_hpsys_ldo_set_vout(PMUC_TypeDef *PMUCx, uint32_t vout)
-{
-    MODIFY_REG(PMUCx->HPSYS_LDO, PMUC_HPSYS_LDO_VREF,
-               MAKE_REG_VAL(vout, PMUC_HPSYS_LDO_VREF_Msk, PMUC_HPSYS_LDO_VREF_Pos));
-}
-
-/**
- * @brief Set LPSYS LDO output voltage (LPSYS_LDO.VREF[5:2]).
- * @param[in] PMUCx PMUC instance pointer.
- * @param[in] vout 4-bit voltage code (must be <= 0xF).
- */
-static inline void ll_pmuc_lpsys_ldo_set_vout(PMUC_TypeDef *PMUCx, uint32_t vout)
-{
-    MODIFY_REG(PMUCx->LPSYS_LDO, PMUC_LPSYS_LDO_VREF,
-               MAKE_REG_VAL(vout, PMUC_LPSYS_LDO_VREF_Msk, PMUC_LPSYS_LDO_VREF_Pos));
-}
-
-/**
- * @brief Enable a PERI LDO (PERI_LDO): clear @p pd_mask and set @p en_mask.
- * @param[in] PMUCx   PMUC instance pointer.
- * @param[in] en_mask Enable bit mask of the target LDO.
- * @param[in] pd_mask Power-down bit mask of the target LDO.
- */
-static inline void ll_pmuc_peri_ldo_enable(PMUC_TypeDef *PMUCx, uint32_t en_mask,
-        uint32_t pd_mask)
-{
-    MODIFY_REG(PMUCx->PERI_LDO, pd_mask | en_mask, en_mask);
-}
-
-/**
- * @brief Disable a PERI LDO (PERI_LDO): clear @p en_mask and set @p pd_mask.
- * @param[in] PMUCx   PMUC instance pointer.
- * @param[in] en_mask Enable bit mask of the target LDO.
- * @param[in] pd_mask Power-down bit mask of the target LDO.
- */
-static inline void ll_pmuc_peri_ldo_disable(PMUC_TypeDef *PMUCx, uint32_t en_mask,
-        uint32_t pd_mask)
-{
-    MODIFY_REG(PMUCx->PERI_LDO, pd_mask | en_mask, pd_mask);
-}
-
-/**
- * @brief Set PERI VDD33 LDO3 output voltage (PERI_LDO.VDD33_LDO3_SET_VOUT[20:17]).
- * @param[in] PMUCx PMUC instance pointer.
- * @param[in] vout 4-bit voltage code (must be <= 0xF).
- */
-static inline void ll_pmuc_peri_ldo_set_vdd33_ldo3_vout(PMUC_TypeDef *PMUCx, uint32_t vout)
-{
-    MODIFY_REG(PMUCx->PERI_LDO, PMUC_PERI_LDO_VDD33_LDO3_SET_VOUT,
-               MAKE_REG_VAL(vout, PMUC_PERI_LDO_VDD33_LDO3_SET_VOUT_Msk, PMUC_PERI_LDO_VDD33_LDO3_SET_VOUT_Pos));
-}
-
-/**
- * @brief Set PERI VDD33 LDO2 output voltage (PERI_LDO.VDD33_LDO2_SET_VOUT[12:9]).
- * @param[in] PMUCx PMUC instance pointer.
- * @param[in] vout 4-bit voltage code (must be <= 0xF).
- */
-static inline void ll_pmuc_peri_ldo_set_vdd33_ldo2_vout(PMUC_TypeDef *PMUCx, uint32_t vout)
-{
-    MODIFY_REG(PMUCx->PERI_LDO, PMUC_PERI_LDO_VDD33_LDO2_SET_VOUT,
-               MAKE_REG_VAL(vout, PMUC_PERI_LDO_VDD33_LDO2_SET_VOUT_Msk, PMUC_PERI_LDO_VDD33_LDO2_SET_VOUT_Pos));
-}
-
-/**
- * @brief Set PERI LDO18 reference voltage (PERI_LDO.LDO18_VREF_SEL[4:1]).
- * @param[in] PMUCx PMUC instance pointer.
- * @param[in] vref 4-bit voltage code (must be <= 0xF).
- */
-static inline void ll_pmuc_peri_ldo_set_ldo18_vref(PMUC_TypeDef *PMUCx, uint32_t vref)
-{
-    MODIFY_REG(PMUCx->PERI_LDO, PMUC_PERI_LDO_LDO18_VREF_SEL,
-               MAKE_REG_VAL(vref, PMUC_PERI_LDO_LDO18_VREF_SEL_Msk, PMUC_PERI_LDO_LDO18_VREF_SEL_Pos));
-}
-
-/**
- * @brief Set the HPSYS output voltage code (HPSYS_VOUT.VOUT[3:0]).
- * @param[in] PMUCx PMUC instance pointer.
- * @param[in] vout 4-bit voltage code (must be <= 0xF).
- */
-static inline void ll_pmuc_set_hpsys_vout(PMUC_TypeDef *PMUCx, uint32_t vout)
-{
-    MODIFY_REG(PMUCx->HPSYS_VOUT, PMUC_HPSYS_VOUT_VOUT,
-               MAKE_REG_VAL(vout, PMUC_HPSYS_VOUT_VOUT_Msk, PMUC_HPSYS_VOUT_VOUT_Pos));
-}
-
-/*==============================================================================
- * Power Switches
- *============================================================================*/
-
-/** @defgroup LL_PMUC_SWR Power Switch Source Select */
-/** @{ */
-/** PSW[1:0]: use the RET_LDO supply. */
-#define LL_PMUC_SWR_SOURCE_RET_LDO    0U
-/** HPSYS_SWR PSW[1:0]: use the HPSYS_LDO supply. */
-#define LL_PMUC_SWR_SOURCE_HPSYS_LDO  1U
-/** LPSYS_SWR PSW[1:0]: use the LPSYS_LDO supply. */
-#define LL_PMUC_SWR_SOURCE_LPSYS_LDO  1U
-static inline void ll_pmuc_vrtc_set_trim_config(PMUC_TypeDef *PMUCx, uint32_t value)
-{
-    const uint32_t mask = PMUC_VRTC_CR_BOR_VT_TRIM | PMUC_VRTC_CR_VRTC_TRIM;
-
-    MODIFY_REG(PMUCx->VRTC_CR, mask, value & mask);
-}
-
-static inline void ll_pmuc_vrtc_enable_bor(PMUC_TypeDef *PMUCx)
-{
-    SET_BIT(PMUCx->VRTC_CR, PMUC_VRTC_CR_BOR_EN);
-}
-
-static inline void ll_pmuc_vrtc_disable_bor(PMUC_TypeDef *PMUCx)
-{
-    CLEAR_BIT(PMUCx->VRTC_CR, PMUC_VRTC_CR_BOR_EN);
-}
-
-/*==============================================================================
- * VRTC
- *============================================================================*/
-
-static inline void ll_pmuc_vrtc_set_vbit(PMUC_TypeDef *PMUCx, uint32_t vbit)
-{
-    MODIFY_REG(PMUCx->VRTC_CR, PMUC_VRTC_CR_VRTC_VBIT,
-               MAKE_REG_VAL(vbit, PMUC_VRTC_CR_VRTC_VBIT_Msk, PMUC_VRTC_CR_VRTC_VBIT_Pos));
-}
-
-static inline uint32_t ll_pmuc_vret_is_ready(PMUC_TypeDef *PMUCx)
-{
-    return READ_BIT(PMUCx->VRET_CR, PMUC_VRET_CR_RDY);
-}
-
-static inline void ll_pmuc_vret_set_control(PMUC_TypeDef *PMUCx, uint32_t value)
-{
-    const uint32_t mask = PMUC_VRET_CR_BM | PMUC_VRET_CR_EN;
-
-    MODIFY_REG(PMUCx->VRET_CR, mask, value & mask);
-}
-
-static inline void ll_pmuc_lrc10_set_config(PMUC_TypeDef *PMUCx, uint32_t value)
-{
-    const uint32_t mask = PMUC_LRC10_CR_REFRES | PMUC_LRC10_CR_CHGCAP |
-                          PMUC_LRC10_CR_CHGCRT | PMUC_LRC10_CR_CMPBM2 |
-                          PMUC_LRC10_CR_CMPBM1;
-
-    MODIFY_REG(PMUCx->LRC10_CR, mask, value & mask);
-}
-
-static inline void ll_pmuc_lrc32_set_config(PMUC_TypeDef *PMUCx, uint32_t value)
-{
-    const uint32_t mask = PMUC_LRC32_CR_RSEL | PMUC_LRC32_CR_CHGCRT |
-                          PMUC_LRC32_CR_CMPBM2 | PMUC_LRC32_CR_CMPBM1;
-
-    MODIFY_REG(PMUCx->LRC32_CR, mask, value & mask);
-}
-
-static inline void ll_pmuc_lxt32_set_analog_config(PMUC_TypeDef *PMUCx, uint32_t value)
-{
-    const uint32_t mask = PMUC_LXT_CR_EXT_EN | PMUC_LXT_CR_BMSTART |
-                          PMUC_LXT_CR_BMSEL | PMUC_LXT_CR_AMPCTRL_ENB;
-
-    MODIFY_REG(PMUCx->LXT_CR, mask, value & mask);
-}
-
 /*==============================================================================
  * AON Bandgap / LDO
  *============================================================================*/
 
+/**
+ * @brief Write the AON bandgap VOS trim (AON_BG.BUF_VOS_*).
+ * @param[in] PMUCx PMUC instance pointer.
+ * @param[in] trim  VOS trim value (BUF_VOS_TRIM).
+ * @param[in] step  VOS step value (BUF_VOS_STEP).
+ * @param[in] polar VOS polarity (BUF_VOS_POLAR).
+ */
 static inline void ll_pmuc_aon_bg_set_trim(PMUC_TypeDef *PMUCx, uint32_t trim, uint32_t step,
         uint32_t polar)
 {
@@ -779,12 +701,38 @@ static inline void ll_pmuc_aon_ldo_set_por_threshold(PMUC_TypeDef *PMUCx, uint32
                             PMUC_AON_LDO_VBAT_POR_TH_Pos));
 }
 
+/**
+ * @brief Set the AON VBAT LDO output voltage code (AON_LDO.VBAT_LDO_SET_VOUT).
+ * @param[in] PMUCx PMUC instance pointer.
+ * @param[in] vout  Output voltage code.
+ */
 static inline void ll_pmuc_aon_ldo_set_vout(PMUC_TypeDef *PMUCx, uint32_t vout)
 {
     MODIFY_REG(PMUCx->AON_LDO, PMUC_AON_LDO_VBAT_LDO_SET_VOUT,
                MAKE_REG_VAL(vout, PMUC_AON_LDO_VBAT_LDO_SET_VOUT_Msk, PMUC_AON_LDO_VBAT_LDO_SET_VOUT_Pos));
 }
 
+/*==============================================================================
+ * BUCK Converter
+ *============================================================================*/
+
+/**
+ * @brief Check the BUCK soft-start done flag (BUCK_CR1.SS_DONE).
+ * @param[in] PMUCx PMUC instance pointer.
+ * @return 1 when the soft-start sequence has completed, 0 otherwise.
+ */
+static inline uint32_t ll_pmuc_buck_is_soft_start_done(PMUC_TypeDef *PMUCx)
+{
+    return READ_BIT(PMUCx->BUCK_CR1, PMUC_BUCK_CR1_SS_DONE);
+}
+
+/**
+ * @brief Write the BUCK analog tuning bits in one access (BUCK_CR1).
+ * @note Fields: BG_BUF_VOS_*, UVLO_X_BIAS, ZCD_AON, OCP_AON, SEL_LX22, SEL_IOCP_HI,
+ *       IOCP_TUNE, COMP_*, COT_CTUNE, MOT_CTUNE.
+ * @param[in] PMUCx PMUC instance pointer.
+ * @param[in] value Field values; bits outside the documented mask are ignored.
+ */
 static inline void ll_pmuc_buck_set_analog_config(PMUC_TypeDef *PMUCx, uint32_t value)
 {
     const uint32_t mask = PMUC_BUCK_CR1_BG_BUF_VOS_POLAR |
@@ -800,6 +748,42 @@ static inline void ll_pmuc_buck_set_analog_config(PMUC_TypeDef *PMUCx, uint32_t 
     MODIFY_REG(PMUCx->BUCK_CR1, mask, value & mask);
 }
 
+/**
+ * @brief Switch the BUCK converter to PWM mode (BUCK_CR1.CTRL = 1).
+ * @param[in] PMUCx PMUC instance pointer.
+ */
+static inline void ll_pmuc_buck_set_pwm_mode(PMUC_TypeDef *PMUCx)
+{
+    SET_BIT(PMUCx->BUCK_CR1, PMUC_BUCK_CR1_CTRL);
+}
+
+/**
+ * @brief Switch the BUCK converter to PFM mode (BUCK_CR1.CTRL = 0).
+ * @param[in] PMUCx PMUC instance pointer.
+ */
+static inline void ll_pmuc_buck_set_pfm_mode(PMUC_TypeDef *PMUCx)
+{
+    CLEAR_BIT(PMUCx->BUCK_CR1, PMUC_BUCK_CR1_CTRL);
+}
+
+/**
+ * @brief Enable the BUCK converter (BUCK_CR1.EN = 1).
+ * @param[in] PMUCx PMUC instance pointer.
+ */
+static inline void ll_pmuc_buck_enable(PMUC_TypeDef *PMUCx)
+{
+    SET_BIT(PMUCx->BUCK_CR1, PMUC_BUCK_CR1_EN);
+}
+
+/**
+ * @brief Disable the BUCK converter (BUCK_CR1.EN = 0).
+ * @param[in] PMUCx PMUC instance pointer.
+ */
+static inline void ll_pmuc_buck_disable(PMUC_TypeDef *PMUCx)
+{
+    CLEAR_BIT(PMUCx->BUCK_CR1, PMUC_BUCK_CR1_EN);
+}
+
 static inline void ll_pmuc_buck_set_transition_config(PMUC_TypeDef *PMUCx, uint32_t value)
 {
     const uint32_t mask = PMUC_BUCK_CR2_TDIS | PMUC_BUCK_CR2_FORCE_RDY |
@@ -813,6 +797,32 @@ static inline void ll_pmuc_buck_set_transition_config(PMUC_TypeDef *PMUCx, uint3
 }
 
 /**
+ * @brief Set the BUCK low output voltage code (BUCK_CR2.SET_VOUT_L).
+ * @param[in] PMUCx PMUC instance pointer.
+ * @param[in] vout  Output voltage code.
+ */
+static inline void ll_pmuc_buck_set_vout_low(PMUC_TypeDef *PMUCx, uint32_t vout)
+{
+    MODIFY_REG(PMUCx->BUCK_CR2, PMUC_BUCK_CR2_SET_VOUT_L,
+               MAKE_REG_VAL(vout, PMUC_BUCK_CR2_SET_VOUT_L_Msk, PMUC_BUCK_CR2_SET_VOUT_L_Pos));
+}
+
+/**
+ * @brief Set the BUCK mid output voltage code (BUCK_CR2.SET_VOUT_M).
+ * @param[in] PMUCx PMUC instance pointer.
+ * @param[in] vout  Output voltage code.
+ */
+static inline void ll_pmuc_buck_set_vout_mid(PMUC_TypeDef *PMUCx, uint32_t vout)
+{
+    MODIFY_REG(PMUCx->BUCK_CR2, PMUC_BUCK_CR2_SET_VOUT_M,
+               MAKE_REG_VAL(vout, PMUC_BUCK_CR2_SET_VOUT_M_Msk, PMUC_BUCK_CR2_SET_VOUT_M_Pos));
+}
+
+/*==============================================================================
+ * Charger Control
+ *============================================================================*/
+
+/**
  * @brief Set the charger constant-voltage target (CHG_CR1.CV_VCTRL[31:26]).
  * @param[in] PMUCx PMUC instance pointer.
  * @param[in] vctrl 6-bit voltage code (must be <= 0x3F).
@@ -823,6 +833,12 @@ static inline void ll_pmuc_charger_set_cv_voltage(PMUC_TypeDef *PMUCx, uint32_t 
                MAKE_REG_VAL(vctrl, PMUC_CHG_CR1_CV_VCTRL_Msk, PMUC_CHG_CR1_CV_VCTRL_Pos));
 }
 
+/**
+ * @brief Configure the charger constant-current loop (CHG_CR1).
+ * @note Fields: CC_RANGE, CC_MN, CC_MP, CC_VCTRL, LOOP_EN.
+ * @param[in] PMUCx PMUC instance pointer.
+ * @param[in] value Field values; bits outside the documented mask are ignored.
+ */
 static inline void ll_pmuc_charger_set_cc_config(PMUC_TypeDef *PMUCx, uint32_t value)
 {
     const uint32_t mask = PMUC_CHG_CR1_CC_RANGE | PMUC_CHG_CR1_CC_MN |
@@ -842,10 +858,6 @@ static inline void ll_pmuc_charger_set_cc_current(PMUC_TypeDef *PMUCx, uint32_t 
     MODIFY_REG(PMUCx->CHG_CR1, PMUC_CHG_CR1_CC_ICTRL,
                MAKE_REG_VAL(ictrl, PMUC_CHG_CR1_CC_ICTRL_Msk, PMUC_CHG_CR1_CC_ICTRL_Pos));
 }
-
-/*==============================================================================
- * Charger Control
- *============================================================================*/
 
 /**
  * @brief Enable the charger (CHG_CR1.EN).
@@ -879,6 +891,12 @@ static inline void ll_pmuc_charger_set_vbat_range(PMUC_TypeDef *PMUCx, uint32_t 
                MAKE_REG_VAL(range, PMUC_CHG_CR2_VBAT_RANGE_Msk, PMUC_CHG_CR2_VBAT_RANGE_Pos));
 }
 
+/**
+ * @brief Write the charger bandgap/EOC voltage selection (CHG_CR2).
+ * @note Fields: RANGE_EOC, BG_PROG_V1P2.
+ * @param[in] PMUCx PMUC instance pointer.
+ * @param[in] value Field values; bits outside the documented mask are ignored.
+ */
 static inline void ll_pmuc_charger_set_bg_voltage(PMUC_TypeDef *PMUCx, uint32_t value)
 {
     const uint32_t mask = PMUC_CHG_CR2_RANGE_EOC | PMUC_CHG_CR2_BG_PROG_V1P2;
@@ -943,8 +961,8 @@ static inline void ll_pmuc_charger_set_precc_range(PMUC_TypeDef *PMUCx, uint32_t
 
 /**
  * @brief Force charger control (CHG_CR3.FORCE_CTRL).
- * @note When FORCE_CTRL is set, the charger settings are controlled by the
- *       register fields instead of the automatic state machine.
+ * @note When FORCE_CTRL is set, the charger settings are controlled by the register
+ *       fields instead of the automatic state machine.
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_charger_force_ctrl_enable(PMUC_TypeDef *PMUCx)
@@ -1080,11 +1098,26 @@ static inline uint32_t ll_pmuc_charger_get_status(PMUC_TypeDef *PMUCx)
     return READ_REG(PMUCx->CHG_SR) & status_mask;
 }
 
+/*==============================================================================
+ * LDO Control
+ *============================================================================*/
+
+/**
+ * @brief Check whether the HPSYS LDO is ready (HPSYS_LDO.RDY).
+ * @param[in] PMUCx PMUC instance pointer.
+ * @return Non-zero when the LDO reports ready, 0 otherwise.
+ */
 static inline uint32_t ll_pmuc_hpsys_ldo_is_ready(PMUC_TypeDef *PMUCx)
 {
     return READ_BIT(PMUCx->HPSYS_LDO, PMUC_HPSYS_LDO_RDY);
 }
 
+/**
+ * @brief Write the HPSYS LDO control bits (HPSYS_LDO).
+ * @note Fields: DLY, VREF2, BP, EN.
+ * @param[in] PMUCx PMUC instance pointer.
+ * @param[in] value Field values; bits outside the documented mask are ignored.
+ */
 static inline void ll_pmuc_hpsys_ldo_set_control(PMUC_TypeDef *PMUCx, uint32_t value)
 {
     const uint32_t mask = PMUC_HPSYS_LDO_DLY | PMUC_HPSYS_LDO_VREF2 |
@@ -1093,11 +1126,33 @@ static inline void ll_pmuc_hpsys_ldo_set_control(PMUC_TypeDef *PMUCx, uint32_t v
     MODIFY_REG(PMUCx->HPSYS_LDO, mask, value & mask);
 }
 
+/**
+ * @brief Set HPSYS LDO output voltage (HPSYS_LDO.VREF[5:2]).
+ * @param[in] PMUCx PMUC instance pointer.
+ * @param[in] vout 4-bit voltage code (must be <= 0xF).
+ */
+static inline void ll_pmuc_hpsys_ldo_set_vout(PMUC_TypeDef *PMUCx, uint32_t vout)
+{
+    MODIFY_REG(PMUCx->HPSYS_LDO, PMUC_HPSYS_LDO_VREF,
+               MAKE_REG_VAL(vout, PMUC_HPSYS_LDO_VREF_Msk, PMUC_HPSYS_LDO_VREF_Pos));
+}
+
+/**
+ * @brief Check whether the LPSYS LDO is ready (LPSYS_LDO.RDY).
+ * @param[in] PMUCx PMUC instance pointer.
+ * @return Non-zero when the LDO reports ready, 0 otherwise.
+ */
 static inline uint32_t ll_pmuc_lpsys_ldo_is_ready(PMUC_TypeDef *PMUCx)
 {
     return READ_BIT(PMUCx->LPSYS_LDO, PMUC_LPSYS_LDO_RDY);
 }
 
+/**
+ * @brief Write the LPSYS LDO control bits (LPSYS_LDO).
+ * @note Fields: DLY, VREF2, BP, EN.
+ * @param[in] PMUCx PMUC instance pointer.
+ * @param[in] value Field values; bits outside the documented mask are ignored.
+ */
 static inline void ll_pmuc_lpsys_ldo_set_control(PMUC_TypeDef *PMUCx, uint32_t value)
 {
     const uint32_t mask = PMUC_LPSYS_LDO_DLY | PMUC_LPSYS_LDO_VREF2 |
@@ -1105,6 +1160,31 @@ static inline void ll_pmuc_lpsys_ldo_set_control(PMUC_TypeDef *PMUCx, uint32_t v
 
     MODIFY_REG(PMUCx->LPSYS_LDO, mask, value & mask);
 }
+
+/**
+ * @brief Set LPSYS LDO output voltage (LPSYS_LDO.VREF[5:2]).
+ * @param[in] PMUCx PMUC instance pointer.
+ * @param[in] vout 4-bit voltage code (must be <= 0xF).
+ */
+static inline void ll_pmuc_lpsys_ldo_set_vout(PMUC_TypeDef *PMUCx, uint32_t vout)
+{
+    MODIFY_REG(PMUCx->LPSYS_LDO, PMUC_LPSYS_LDO_VREF,
+               MAKE_REG_VAL(vout, PMUC_LPSYS_LDO_VREF_Msk, PMUC_LPSYS_LDO_VREF_Pos));
+}
+
+/*==============================================================================
+ * Power Switches
+ *============================================================================*/
+
+/** @defgroup LL_PMUC_SWR Power Switch Source Select */
+/** @{ */
+/** PSW[1:0]: use the RET_LDO supply. */
+#define LL_PMUC_SWR_SOURCE_RET_LDO    0U
+/** HPSYS_SWR PSW[1:0]: use the HPSYS_LDO supply. */
+#define LL_PMUC_SWR_SOURCE_HPSYS_LDO  1U
+/** LPSYS_SWR PSW[1:0]: use the LPSYS_LDO supply. */
+#define LL_PMUC_SWR_SOURCE_LPSYS_LDO  1U
+/** @} */
 
 /**
  * @brief Check the HPSYS power switch ready status (HPSYS_SWR.RDY).
@@ -1116,6 +1196,12 @@ static inline uint32_t ll_pmuc_swr_hpsys_is_ready(PMUC_TypeDef *PMUCx)
     return READ_BIT(PMUCx->HPSYS_SWR, PMUC_HPSYS_SWR_RDY);
 }
 
+/**
+ * @brief Write the HPSYS switching regulator control bits (HPSYS_SWR).
+ * @note Fields: NORET, DLY, PSW_RET.
+ * @param[in] PMUCx PMUC instance pointer.
+ * @param[in] value Field values; bits outside the documented mask are ignored.
+ */
 static inline void ll_pmuc_hpsys_swr_set_control(PMUC_TypeDef *PMUCx, uint32_t value)
 {
     const uint32_t mask = PMUC_HPSYS_SWR_NORET | PMUC_HPSYS_SWR_DLY |
@@ -1124,12 +1210,10 @@ static inline void ll_pmuc_hpsys_swr_set_control(PMUC_TypeDef *PMUCx, uint32_t v
     MODIFY_REG(PMUCx->HPSYS_SWR, mask, value & mask);
 }
 
-/** @} */
-
 /**
  * @brief Select the HPSYS power switch source (HPSYS_SWR.PSW[1:0]).
- * @note HPSYS_SWR has no enable bit; PSW selects the supply feeding the HPSYS
- *       power domain (see reference manual page 49).
+ * @note HPSYS_SWR has no enable bit; PSW selects the supply feeding the HPSYS power
+ *       domain (see reference manual page 49).
  * @param[in] PMUCx PMUC instance pointer.
  * @param[in] source Power source, see @ref LL_PMUC_SWR_SOURCE_*.
  */
@@ -1149,6 +1233,12 @@ static inline uint32_t ll_pmuc_swr_lpsys_is_ready(PMUC_TypeDef *PMUCx)
     return READ_BIT(PMUCx->LPSYS_SWR, PMUC_LPSYS_SWR_RDY);
 }
 
+/**
+ * @brief Write the LPSYS switching regulator control bits (LPSYS_SWR).
+ * @note Fields: NORET, DLY, PSW_RET.
+ * @param[in] PMUCx PMUC instance pointer.
+ * @param[in] value Field values; bits outside the documented mask are ignored.
+ */
 static inline void ll_pmuc_lpsys_swr_set_control(PMUC_TypeDef *PMUCx, uint32_t value)
 {
     const uint32_t mask = PMUC_LPSYS_SWR_NORET | PMUC_LPSYS_SWR_DLY |
@@ -1159,8 +1249,8 @@ static inline void ll_pmuc_lpsys_swr_set_control(PMUC_TypeDef *PMUCx, uint32_t v
 
 /**
  * @brief Select the LPSYS power switch source (LPSYS_SWR.PSW[1:0]).
- * @note LPSYS_SWR has no enable bit; PSW selects the supply feeding the LPSYS
- *       power domain (see reference manual page 49).
+ * @note LPSYS_SWR has no enable bit; PSW selects the supply feeding the LPSYS power
+ *       domain (see reference manual page 49).
  * @param[in] PMUCx PMUC instance pointer.
  * @param[in] source Power source, see @ref LL_PMUC_SWR_SOURCE_*.
  */
@@ -1168,6 +1258,30 @@ static inline void ll_pmuc_swr_lpsys_set_power_source(PMUC_TypeDef *PMUCx, uint3
 {
     MODIFY_REG(PMUCx->LPSYS_SWR, PMUC_LPSYS_SWR_PSW,
                MAKE_REG_VAL(source, PMUC_LPSYS_SWR_PSW_Msk, PMUC_LPSYS_SWR_PSW_Pos));
+}
+
+/**
+ * @brief Enable a PERI LDO (PERI_LDO): clear @p pd_mask and set @p en_mask.
+ * @param[in] PMUCx   PMUC instance pointer.
+ * @param[in] en_mask Enable bit mask of the target LDO.
+ * @param[in] pd_mask Power-down bit mask of the target LDO.
+ */
+static inline void ll_pmuc_peri_ldo_enable(PMUC_TypeDef *PMUCx, uint32_t en_mask,
+        uint32_t pd_mask)
+{
+    MODIFY_REG(PMUCx->PERI_LDO, pd_mask | en_mask, en_mask);
+}
+
+/**
+ * @brief Disable a PERI LDO (PERI_LDO): clear @p en_mask and set @p pd_mask.
+ * @param[in] PMUCx   PMUC instance pointer.
+ * @param[in] en_mask Enable bit mask of the target LDO.
+ * @param[in] pd_mask Power-down bit mask of the target LDO.
+ */
+static inline void ll_pmuc_peri_ldo_disable(PMUC_TypeDef *PMUCx, uint32_t en_mask,
+        uint32_t pd_mask)
+{
+    MODIFY_REG(PMUCx->PERI_LDO, pd_mask | en_mask, pd_mask);
 }
 
 static inline void ll_pmuc_peri_ldo_set_control(PMUC_TypeDef *PMUCx, uint32_t value)
@@ -1179,6 +1293,39 @@ static inline void ll_pmuc_peri_ldo_set_control(PMUC_TypeDef *PMUCx, uint32_t va
                           PMUC_PERI_LDO_EN_LDO18;
 
     MODIFY_REG(PMUCx->PERI_LDO, mask, value & mask);
+}
+
+/**
+ * @brief Set PERI VDD33 LDO3 output voltage (PERI_LDO.VDD33_LDO3_SET_VOUT[20:17]).
+ * @param[in] PMUCx PMUC instance pointer.
+ * @param[in] vout 4-bit voltage code (must be <= 0xF).
+ */
+static inline void ll_pmuc_peri_ldo_set_vdd33_ldo3_vout(PMUC_TypeDef *PMUCx, uint32_t vout)
+{
+    MODIFY_REG(PMUCx->PERI_LDO, PMUC_PERI_LDO_VDD33_LDO3_SET_VOUT,
+               MAKE_REG_VAL(vout, PMUC_PERI_LDO_VDD33_LDO3_SET_VOUT_Msk, PMUC_PERI_LDO_VDD33_LDO3_SET_VOUT_Pos));
+}
+
+/**
+ * @brief Set PERI VDD33 LDO2 output voltage (PERI_LDO.VDD33_LDO2_SET_VOUT[12:9]).
+ * @param[in] PMUCx PMUC instance pointer.
+ * @param[in] vout 4-bit voltage code (must be <= 0xF).
+ */
+static inline void ll_pmuc_peri_ldo_set_vdd33_ldo2_vout(PMUC_TypeDef *PMUCx, uint32_t vout)
+{
+    MODIFY_REG(PMUCx->PERI_LDO, PMUC_PERI_LDO_VDD33_LDO2_SET_VOUT,
+               MAKE_REG_VAL(vout, PMUC_PERI_LDO_VDD33_LDO2_SET_VOUT_Msk, PMUC_PERI_LDO_VDD33_LDO2_SET_VOUT_Pos));
+}
+
+/**
+ * @brief Set PERI LDO18 reference voltage (PERI_LDO.LDO18_VREF_SEL[4:1]).
+ * @param[in] PMUCx PMUC instance pointer.
+ * @param[in] vref 4-bit voltage code (must be <= 0xF).
+ */
+static inline void ll_pmuc_peri_ldo_set_ldo18_vref(PMUC_TypeDef *PMUCx, uint32_t vref)
+{
+    MODIFY_REG(PMUCx->PERI_LDO, PMUC_PERI_LDO_LDO18_VREF_SEL,
+               MAKE_REG_VAL(vref, PMUC_PERI_LDO_LDO18_VREF_SEL_Msk, PMUC_PERI_LDO_LDO18_VREF_SEL_Pos));
 }
 
 /**
@@ -1210,6 +1357,17 @@ static inline void ll_pmuc_set_pmu_reserved(PMUC_TypeDef *PMUCx, uint32_t value)
     MODIFY_REG(PMUCx->PMU_RSVD, mask, value & mask);
 }
 
+/*==============================================================================
+ * HXT48 Oscillator
+ *============================================================================*/
+
+/**
+ * @brief Write the HXT48 analog configuration bits (HXT_CR1).
+ * @note Fields: CBANK_SEL, GM_EN, LDO_FLT_RSEL, LDO_VREF, BUF_RF_STR, BUF_DLL_STR,
+ *       BUF_EN.
+ * @param[in] PMUCx PMUC instance pointer.
+ * @param[in] value Field values; bits outside the documented mask are ignored.
+ */
 static inline void ll_pmuc_hxt48_set_analog_config(PMUC_TypeDef *PMUCx, uint32_t value)
 {
     const uint32_t mask = PMUC_HXT_CR1_CBANK_SEL | PMUC_HXT_CR1_GM_EN |
@@ -1296,10 +1454,6 @@ static inline void ll_pmuc_hxt48_disable_clock_out(PMUC_TypeDef *PMUCx)
     CLEAR_BIT(PMUCx->HXT_CR1, PMUC_HXT_CR1_BUF_DIG_EN);
 }
 
-/*==============================================================================
- * HXT48 Oscillator
- *============================================================================*/
-
 /**
  * @brief Enable the HXT48 oscillator (HXT_CR1.EN).
  * @param[in] PMUCx PMUC instance pointer.
@@ -1336,6 +1490,13 @@ static inline void ll_pmuc_hxt48_sleep_disable(PMUC_TypeDef *PMUCx)
     CLEAR_BIT(PMUCx->HXT_CR2, PMUC_HXT_CR2_SLEEP_EN);
 }
 
+/**
+ * @brief Write the HXT48 clock distribution bits (HXT_CR2).
+ * @note Fields: SDADC_CLKDIV1/2_SEL, SDADC_CLKIN_EN, BUF_SEL2/3, ACBUF_RSEL,
+ *       AGC_ISTART_SEL.
+ * @param[in] PMUCx PMUC instance pointer.
+ * @param[in] value Field values; bits outside the documented mask are ignored.
+ */
 static inline void ll_pmuc_hxt48_set_clock_config(PMUC_TypeDef *PMUCx, uint32_t value)
 {
     const uint32_t mask = PMUC_HXT_CR2_SDADC_CLKDIV2_SEL |
@@ -1460,6 +1621,10 @@ static inline void ll_pmuc_hxt48_set_buf_dac_str(PMUC_TypeDef *PMUCx, uint32_t s
                MAKE_REG_VAL(str, PMUC_HXT_CR3_BUF_DAC_STR_Msk, PMUC_HXT_CR3_BUF_DAC_STR_Pos));
 }
 
+/*==============================================================================
+ * HRC48 Oscillator
+ *============================================================================*/
+
 static inline void ll_pmuc_hrc48_set_config(PMUC_TypeDef *PMUCx, uint32_t value)
 {
     const uint32_t mask = PMUC_HRC_CR_DLY | PMUC_HRC_CR_CLKLP_STR |
@@ -1471,10 +1636,6 @@ static inline void ll_pmuc_hrc48_set_config(PMUC_TypeDef *PMUCx, uint32_t value)
 
     MODIFY_REG(PMUCx->HRC_CR, mask, value & mask);
 }
-
-/*==============================================================================
- * HRC48 Oscillator
- *============================================================================*/
 
 /**
  * @brief Set the HRC48 frequency trim (HRC_CR.FREQ_TRIM[14:5], 10 bits).
@@ -1611,16 +1772,6 @@ static inline uint32_t ll_pmuc_dbl96_is_cal_locked(PMUC_TypeDef *PMUCx)
     return READ_BIT(PMUCx->DBL96_CALR, PMUC_DBL96_CALR_CAL_LOCK) ? 1UL : 0UL;
 }
 
-/**
- * @brief Get the DBL96 calibration result (DBL96_CALR.CAL_OP).
- * @param[in] PMUCx PMUC instance pointer.
- * @return Calibration operation result (11 bits).
- */
-static inline uint32_t ll_pmuc_dbl96_get_cal_result(PMUC_TypeDef *PMUCx)
-{
-    return GET_REG_VAL2(PMUCx->DBL96_CALR, PMUC_DBL96_CALR_CAL_OP);
-}
-
 static inline void ll_pmuc_dbl96_set_cal_close_ext(PMUC_TypeDef *PMUCx, uint32_t en)
 {
     MODIFY_REG(PMUCx->DBL96_CALR, PMUC_DBL96_CALR_CAL_CLOSE_EXT_EN,
@@ -1643,6 +1794,16 @@ static inline void ll_pmuc_dbl96_cal_enable(PMUC_TypeDef *PMUCx)
 static inline void ll_pmuc_dbl96_cal_disable(PMUC_TypeDef *PMUCx)
 {
     CLEAR_BIT(PMUCx->DBL96_CALR, PMUC_DBL96_CALR_CAL_EN);
+}
+
+/**
+ * @brief Get the DBL96 calibration result (DBL96_CALR.CAL_OP).
+ * @param[in] PMUCx PMUC instance pointer.
+ * @return Calibration operation result (11 bits).
+ */
+static inline uint32_t ll_pmuc_dbl96_get_cal_result(PMUC_TypeDef *PMUCx)
+{
+    return GET_REG_VAL2(PMUCx->DBL96_CALR, PMUC_DBL96_CALR_CAL_OP);
 }
 
 /**
@@ -1783,6 +1944,17 @@ static inline void ll_pmuc_set_pwrkey_count(PMUC_TypeDef *PMUCx, uint32_t cnt)
 /*==============================================================================
  * Voltage Monitoring
  *============================================================================*/
+
+/**
+ * @brief Set the HPSYS output voltage code (HPSYS_VOUT.VOUT[3:0]).
+ * @param[in] PMUCx PMUC instance pointer.
+ * @param[in] vout 4-bit voltage code (must be <= 0xF).
+ */
+static inline void ll_pmuc_set_hpsys_vout(PMUC_TypeDef *PMUCx, uint32_t vout)
+{
+    MODIFY_REG(PMUCx->HPSYS_VOUT, PMUC_HPSYS_VOUT_VOUT,
+               MAKE_REG_VAL(vout, PMUC_HPSYS_VOUT_VOUT_Msk, PMUC_HPSYS_VOUT_VOUT_Pos));
+}
 
 /**
  * @brief Get the HPSYS LDO output voltage code (HPSYS_VOUT.VOUT[3:0]).

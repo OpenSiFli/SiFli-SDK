@@ -18,8 +18,8 @@ extern "C" {
  * @file ll_atim.h
  * @brief Header-only low-level Advanced Timer (ATIM) APIs for SF32LB52x.
  *
- * ATIM extends GPTIM with complementary outputs (CHxN), dead-time insertion,
- * break input, and 6 capture/compare channels.
+ *        ATIM extends GPTIM with complementary outputs (CHxN), dead-time insertion,
+ *        break input, and 6 capture/compare channels.
  */
 
 /*==============================================================================
@@ -91,92 +91,173 @@ extern "C" {
 /** @defgroup LL_ATIM_RCR Repetition Counter Mask */
 /** @{ */
 #define LL_ATIM_RCR_REP_Msk ATIM_RCR_REP_Msk
+/** @} */
+
+/*==============================================================================
+ * Counter Control (CR1)
+ *============================================================================*/
+
+/**
+ * @brief Map the update-interrupt flag into CNT bit 31 (CR1.UIFREMAP).
+ * @note While enabled, bit 31 of CNT mirrors UIF instead of counter bit 31.
+ * @param[in] tim ATIM instance pointer.
+ */
 static inline void ll_atim_enable_uif_remap(ATIM_TypeDef *tim)
 {
     SET_BIT(tim->CR1, ATIM_CR1_UIFREMAP);
 }
 
+/**
+ * @brief Stop mapping UIF into CNT (CR1.UIFREMAP = 0).
+ * @param[in] tim ATIM instance pointer.
+ */
 static inline void ll_atim_disable_uif_remap(ATIM_TypeDef *tim)
 {
     CLEAR_BIT(tim->CR1, ATIM_CR1_UIFREMAP);
 }
 
+/**
+ * @brief Enable the ARR preload register (CR1.ARPE).
+ * @note With ARPE set, a new ARR value written by @ref ll_atim_set_auto_reload
+ *       takes effect at the next update event instead of immediately.
+ * @param[in] tim ATIM instance pointer.
+ */
 static inline void ll_atim_enable_auto_reload_preload(ATIM_TypeDef *tim)
 {
     SET_BIT(tim->CR1, ATIM_CR1_ARPE);
 }
 
+/**
+ * @brief Disable the ARR preload register (CR1.ARPE = 0).
+ * @note ARR writes take effect immediately when the preload is disabled.
+ * @param[in] tim ATIM instance pointer.
+ */
 static inline void ll_atim_disable_auto_reload_preload(ATIM_TypeDef *tim)
 {
     CLEAR_BIT(tim->CR1, ATIM_CR1_ARPE);
 }
 
 /*==============================================================================
- * Counter Configuration
+ * Counter Mode & Update (CR1)
  *============================================================================*/
 
+/**
+ * @brief Select edge or center-aligned counting (CR1.CMS).
+ * @param[in] tim  ATIM instance pointer.
+ * @param[in] mode One of @ref LL_ATIM_COUNTER_MODE.
+ */
 static inline void ll_atim_set_counter_mode(ATIM_TypeDef *tim, uint32_t mode)
 {
     MODIFY_REG(tim->CR1, ATIM_CR1_CMS,
                MAKE_REG_VAL(mode, ATIM_CR1_CMS_Msk, ATIM_CR1_CMS_Pos));
 }
 
+/**
+ * @brief Select the up/down counting direction (CR1.DIR).
+ * @note DIR is read-only in center-aligned mode; it is set by hardware.
+ * @param[in] tim ATIM instance pointer.
+ * @param[in] dir One of @ref LL_ATIM_COUNTER_DIR.
+ */
 static inline void ll_atim_set_direction(ATIM_TypeDef *tim, uint32_t dir)
 {
     MODIFY_REG(tim->CR1, ATIM_CR1_DIR,
                MAKE_REG_VAL(dir, ATIM_CR1_DIR_Msk, ATIM_CR1_DIR_Pos));
 }
 
+/**
+ * @brief Enable one-pulse mode (CR1.OPM).
+ * @note The counter stops at the next update event and CEN is cleared by hardware.
+ * @param[in] tim ATIM instance pointer.
+ */
 static inline void ll_atim_enable_one_pulse(ATIM_TypeDef *tim)
 {
     SET_BIT(tim->CR1, ATIM_CR1_OPM);
 }
 
+/**
+ * @brief Disable one-pulse mode (CR1.OPM = 0).
+ * @param[in] tim ATIM instance pointer.
+ */
 static inline void ll_atim_disable_one_pulse(ATIM_TypeDef *tim)
 {
     CLEAR_BIT(tim->CR1, ATIM_CR1_OPM);
 }
 
+/**
+ * @brief Generate update requests only on counter overflow/underflow (CR1.URS = 1).
+ * @note With URS set, setting UG or the slave-mode controller no longer raises an
+ *       update interrupt or DMA request.
+ * @param[in] tim ATIM instance pointer.
+ */
 static inline void ll_atim_set_update_request_overflow_only(ATIM_TypeDef *tim)
 {
     SET_BIT(tim->CR1, ATIM_CR1_URS);
 }
 
+/**
+ * @brief Generate update requests on any update source (CR1.URS = 0).
+ * @param[in] tim ATIM instance pointer.
+ */
 static inline void ll_atim_set_update_request_any_event(ATIM_TypeDef *tim)
 {
     CLEAR_BIT(tim->CR1, ATIM_CR1_URS);
 }
 
+/**
+ * @brief Suppress update event generation (CR1.UDIS = 1).
+ * @note UDIS blocks the update event, so the prescaler, ARR and CCR shadow
+ *       registers are no longer reloaded.
+ * @param[in] tim ATIM instance pointer.
+ */
 static inline void ll_atim_disable_update_event(ATIM_TypeDef *tim)
 {
     SET_BIT(tim->CR1, ATIM_CR1_UDIS);
 }
 
+/**
+ * @brief Allow update event generation (CR1.UDIS = 0).
+ * @param[in] tim ATIM instance pointer.
+ */
 static inline void ll_atim_enable_update_event(ATIM_TypeDef *tim)
 {
     CLEAR_BIT(tim->CR1, ATIM_CR1_UDIS);
 }
 
-/** @} */
-
 /*==============================================================================
  * Basic Control
  *============================================================================*/
 
+/**
+ * @brief Start the counter (CR1.CEN = 1).
+ * @param[in] tim ATIM instance pointer.
+ */
 static inline void ll_atim_enable(ATIM_TypeDef *tim)
 {
     SET_BIT(tim->CR1, ATIM_CR1_CEN);
 }
 
+/**
+ * @brief Stop the counter (CR1.CEN = 0).
+ * @param[in] tim ATIM instance pointer.
+ */
 static inline void ll_atim_disable(ATIM_TypeDef *tim)
 {
     CLEAR_BIT(tim->CR1, ATIM_CR1_CEN);
 }
 
+/**
+ * @brief Check whether the counter is running (CR1.CEN).
+ * @param[in] tim ATIM instance pointer.
+ * @return 1 when the counter is enabled, 0 otherwise.
+ */
 static inline uint32_t ll_atim_is_enabled(ATIM_TypeDef *tim)
 {
     return READ_BIT(tim->CR1, ATIM_CR1_CEN) ? 1UL : 0UL;
 }
+
+/*==============================================================================
+ * CR2 Configuration
+ *============================================================================*/
 
 /**
  * @brief Set the master mode selection 2 (CR2.MMS2[23:20]).
@@ -284,6 +365,11 @@ static inline void ll_atim_set_master_mode_selection(ATIM_TypeDef *tim, uint32_t
                MAKE_REG_VAL(mms, ATIM_CR2_MMS_Msk, ATIM_CR2_MMS_Pos));
 }
 
+/**
+ * @brief Select the CCx DMA request source (CR2.CCDS).
+ * @param[in] tim       ATIM instance pointer.
+ * @param[in] selection 0 = DMA request on CCx event, 1 = on update event.
+ */
 static inline void ll_atim_set_capture_compare_dma_selection(ATIM_TypeDef *tim,
         uint32_t selection)
 {
@@ -291,6 +377,11 @@ static inline void ll_atim_set_capture_compare_dma_selection(ATIM_TypeDef *tim,
                MAKE_REG_VAL(selection, ATIM_CR2_CCDS_Msk, ATIM_CR2_CCDS_Pos));
 }
 
+/**
+ * @brief Select when CCxE/CCxNE/CCxNP bits are updated (CR2.CCUS).
+ * @param[in] tim       ATIM instance pointer.
+ * @param[in] selection 0 = on update event (COMG), 1 = immediately.
+ */
 static inline void ll_atim_set_capture_compare_control_update_selection(ATIM_TypeDef *tim,
         uint32_t selection)
 {
@@ -315,6 +406,10 @@ static inline void ll_atim_ccpc_disable(ATIM_TypeDef *tim)
 {
     CLEAR_BIT(tim->CR2, ATIM_CR2_CCPC);
 }
+
+/*==============================================================================
+ * Slave Mode (SMCR)
+ *============================================================================*/
 
 /**
  * @brief Set the slave mode selection (SMCR.SMS[19:16]).
@@ -407,6 +502,16 @@ static inline void ll_atim_set_trigger_selection(ATIM_TypeDef *tim, uint32_t ts)
                MAKE_REG_VAL(ts, ATIM_SMCR_TS_Msk, ATIM_SMCR_TS_Pos));
 }
 
+/*==============================================================================
+ * Interrupt / DMA (DIER)
+ *============================================================================*/
+
+/**
+ * @brief Enable the capture/compare interrupt of a channel (DIER.CCxIE).
+ * @note Channels outside 1..6 are ignored.
+ * @param[in] tim ATIM instance pointer.
+ * @param[in] ch  Channel, 1..6.
+ */
 static inline void ll_atim_enable_channel_interrupt(ATIM_TypeDef *tim, uint32_t ch)
 {
     switch (ch)
@@ -434,6 +539,11 @@ static inline void ll_atim_enable_channel_interrupt(ATIM_TypeDef *tim, uint32_t 
     }
 }
 
+/**
+ * @brief Disable the capture/compare interrupt of a channel (DIER.CCxIE = 0).
+ * @param[in] tim ATIM instance pointer.
+ * @param[in] ch  Channel, 1..6.
+ */
 static inline void ll_atim_disable_channel_interrupt(ATIM_TypeDef *tim, uint32_t ch)
 {
     switch (ch)
@@ -461,26 +571,48 @@ static inline void ll_atim_disable_channel_interrupt(ATIM_TypeDef *tim, uint32_t
     }
 }
 
+/**
+ * @brief Enable the trigger-event DMA request (DIER.TDE).
+ * @param[in] tim ATIM instance pointer.
+ */
 static inline void ll_atim_enable_trigger_dma(ATIM_TypeDef *tim)
 {
     SET_BIT(tim->DIER, ATIM_DIER_TDE);
 }
 
+/**
+ * @brief Disable the trigger-event DMA request (DIER.TDE = 0).
+ * @param[in] tim ATIM instance pointer.
+ */
 static inline void ll_atim_disable_trigger_dma(ATIM_TypeDef *tim)
 {
     CLEAR_BIT(tim->DIER, ATIM_DIER_TDE);
 }
 
+/**
+ * @brief Enable the commutation-event DMA request (DIER.COMDE).
+ * @param[in] tim ATIM instance pointer.
+ */
 static inline void ll_atim_enable_commutation_dma(ATIM_TypeDef *tim)
 {
     SET_BIT(tim->DIER, ATIM_DIER_COMDE);
 }
 
+/**
+ * @brief Disable the commutation-event DMA request (DIER.COMDE = 0).
+ * @param[in] tim ATIM instance pointer.
+ */
 static inline void ll_atim_disable_commutation_dma(ATIM_TypeDef *tim)
 {
     CLEAR_BIT(tim->DIER, ATIM_DIER_COMDE);
 }
 
+/**
+ * @brief Enable the capture/compare DMA request of a channel (DIER.CCxDE).
+ * @note Only channels 1..4 own a CCxDE bit.
+ * @param[in] tim ATIM instance pointer.
+ * @param[in] ch  Channel, 1..4.
+ */
 static inline void ll_atim_enable_channel_dma(ATIM_TypeDef *tim, uint32_t ch)
 {
     switch (ch)
@@ -502,6 +634,11 @@ static inline void ll_atim_enable_channel_dma(ATIM_TypeDef *tim, uint32_t ch)
     }
 }
 
+/**
+ * @brief Disable the capture/compare DMA request of a channel (DIER.CCxDE = 0).
+ * @param[in] tim ATIM instance pointer.
+ * @param[in] ch  Channel, 1..4.
+ */
 static inline void ll_atim_disable_channel_dma(ATIM_TypeDef *tim, uint32_t ch)
 {
     switch (ch)
@@ -523,60 +660,106 @@ static inline void ll_atim_disable_channel_dma(ATIM_TypeDef *tim, uint32_t ch)
     }
 }
 
+/**
+ * @brief Enable the update-event DMA request (DIER.UDE).
+ * @param[in] tim ATIM instance pointer.
+ */
 static inline void ll_atim_enable_update_dma(ATIM_TypeDef *tim)
 {
     SET_BIT(tim->DIER, ATIM_DIER_UDE);
 }
 
+/**
+ * @brief Disable the update-event DMA request (DIER.UDE = 0).
+ * @param[in] tim ATIM instance pointer.
+ */
 static inline void ll_atim_disable_update_dma(ATIM_TypeDef *tim)
 {
     CLEAR_BIT(tim->DIER, ATIM_DIER_UDE);
 }
 
+/**
+ * @brief Enable the break interrupt (DIER.BIE).
+ * @param[in] tim ATIM instance pointer.
+ */
 static inline void ll_atim_enable_break_interrupt(ATIM_TypeDef *tim)
 {
     SET_BIT(tim->DIER, ATIM_DIER_BIE);
 }
 
+/**
+ * @brief Disable the break interrupt (DIER.BIE = 0).
+ * @param[in] tim ATIM instance pointer.
+ */
 static inline void ll_atim_disable_break_interrupt(ATIM_TypeDef *tim)
 {
     CLEAR_BIT(tim->DIER, ATIM_DIER_BIE);
 }
 
+/**
+ * @brief Enable the trigger interrupt (DIER.TIE).
+ * @param[in] tim ATIM instance pointer.
+ */
 static inline void ll_atim_enable_trigger_interrupt(ATIM_TypeDef *tim)
 {
     SET_BIT(tim->DIER, ATIM_DIER_TIE);
 }
 
+/**
+ * @brief Disable the trigger interrupt (DIER.TIE = 0).
+ * @param[in] tim ATIM instance pointer.
+ */
 static inline void ll_atim_disable_trigger_interrupt(ATIM_TypeDef *tim)
 {
     CLEAR_BIT(tim->DIER, ATIM_DIER_TIE);
 }
 
+/**
+ * @brief Enable the commutation interrupt (DIER.COMIE).
+ * @param[in] tim ATIM instance pointer.
+ */
 static inline void ll_atim_enable_commutation_interrupt(ATIM_TypeDef *tim)
 {
     SET_BIT(tim->DIER, ATIM_DIER_COMIE);
 }
 
+/**
+ * @brief Disable the commutation interrupt (DIER.COMIE = 0).
+ * @param[in] tim ATIM instance pointer.
+ */
 static inline void ll_atim_disable_commutation_interrupt(ATIM_TypeDef *tim)
 {
     CLEAR_BIT(tim->DIER, ATIM_DIER_COMIE);
 }
 
-/*==============================================================================
- * Interrupt
- *============================================================================*/
-
+/**
+ * @brief Enable the update interrupt (DIER.UIE).
+ * @param[in] tim ATIM instance pointer.
+ */
 static inline void ll_atim_enable_update_interrupt(ATIM_TypeDef *tim)
 {
     SET_BIT(tim->DIER, ATIM_DIER_UIE);
 }
 
+/**
+ * @brief Disable the update interrupt (DIER.UIE = 0).
+ * @param[in] tim ATIM instance pointer.
+ */
 static inline void ll_atim_disable_update_interrupt(ATIM_TypeDef *tim)
 {
     CLEAR_BIT(tim->DIER, ATIM_DIER_UIE);
 }
 
+/*==============================================================================
+ * Status Flags (SR)
+ *============================================================================*/
+
+/**
+ * @brief Read the capture/compare interrupt flag of a channel (SR.CCxIF).
+ * @param[in] tim ATIM instance pointer.
+ * @param[in] ch  Channel, 1..6.
+ * @return 1 when the flag is set, 0 otherwise (also 0 for an invalid channel).
+ */
 static inline uint32_t ll_atim_get_channel_flag(ATIM_TypeDef *tim, uint32_t ch)
 {
     switch (ch)
@@ -598,6 +781,13 @@ static inline uint32_t ll_atim_get_channel_flag(ATIM_TypeDef *tim, uint32_t ch)
     }
 }
 
+/**
+ * @brief Clear the capture/compare interrupt flag of a channel (SR.CCxIF).
+ * @note SR flags are rc_w0: writing 0 clears. The function writes all SR bits
+ *       except the target to 1, so other pending flags are left untouched.
+ * @param[in] tim ATIM instance pointer.
+ * @param[in] ch  Channel, 1..6.
+ */
 static inline void ll_atim_clear_channel_flag(ATIM_TypeDef *tim, uint32_t ch)
 {
     switch (ch)
@@ -625,16 +815,32 @@ static inline void ll_atim_clear_channel_flag(ATIM_TypeDef *tim, uint32_t ch)
     }
 }
 
+/**
+ * @brief Read the system break flag (SR.SBIF).
+ * @param[in] tim ATIM instance pointer.
+ * @return 1 when the flag is set, 0 otherwise.
+ */
 static inline uint32_t ll_atim_get_system_break_flag(ATIM_TypeDef *tim)
 {
     return READ_BIT(tim->SR, ATIM_SR_SBIF) ? 1UL : 0UL;
 }
 
+/**
+ * @brief Clear the system break flag (SR.SBIF).
+ * @note SR flags are rc_w0: writing 0 clears, all other bits are written as 1.
+ * @param[in] tim ATIM instance pointer.
+ */
 static inline void ll_atim_clear_system_break_flag(ATIM_TypeDef *tim)
 {
     WRITE_REG(tim->SR, ~ATIM_SR_SBIF);
 }
 
+/**
+ * @brief Read the over-capture flag of a channel (SR.CCxOF).
+ * @param[in] tim ATIM instance pointer.
+ * @param[in] ch  Channel, 1..4.
+ * @return 1 when the flag is set, 0 otherwise (also 0 for an invalid channel).
+ */
 static inline uint32_t ll_atim_get_overcapture_flag(ATIM_TypeDef *tim, uint32_t ch)
 {
     switch (ch)
@@ -652,6 +858,12 @@ static inline uint32_t ll_atim_get_overcapture_flag(ATIM_TypeDef *tim, uint32_t 
     }
 }
 
+/**
+ * @brief Clear the over-capture flag of a channel (SR.CCxOF).
+ * @note SR flags are rc_w0: writing 0 clears, all other bits are written as 1.
+ * @param[in] tim ATIM instance pointer.
+ * @param[in] ch  Channel, 1..4.
+ */
 static inline void ll_atim_clear_overcapture_flag(ATIM_TypeDef *tim, uint32_t ch)
 {
     switch (ch)
@@ -673,76 +885,152 @@ static inline void ll_atim_clear_overcapture_flag(ATIM_TypeDef *tim, uint32_t ch
     }
 }
 
+/**
+ * @brief Read the break 2 interrupt flag (SR.B2IF).
+ * @param[in] tim ATIM instance pointer.
+ * @return 1 when the flag is set, 0 otherwise.
+ */
 static inline uint32_t ll_atim_get_break2_flag(ATIM_TypeDef *tim)
 {
     return READ_BIT(tim->SR, ATIM_SR_B2IF) ? 1UL : 0UL;
 }
 
+/**
+ * @brief Clear the break 2 interrupt flag (SR.B2IF).
+ * @note SR flags are rc_w0: writing 0 clears, all other bits are written as 1.
+ * @param[in] tim ATIM instance pointer.
+ */
 static inline void ll_atim_clear_break2_flag(ATIM_TypeDef *tim)
 {
     WRITE_REG(tim->SR, ~ATIM_SR_B2IF);
 }
 
+/**
+ * @brief Read the break interrupt flag (SR.BIF).
+ * @param[in] tim ATIM instance pointer.
+ * @return 1 when the flag is set, 0 otherwise.
+ */
 static inline uint32_t ll_atim_get_break_flag(ATIM_TypeDef *tim)
 {
     return READ_BIT(tim->SR, ATIM_SR_BIF) ? 1UL : 0UL;
 }
 
+/**
+ * @brief Clear the break interrupt flag (SR.BIF).
+ * @note SR flags are rc_w0: writing 0 clears, all other bits are written as 1.
+ * @param[in] tim ATIM instance pointer.
+ */
 static inline void ll_atim_clear_break_flag(ATIM_TypeDef *tim)
 {
     WRITE_REG(tim->SR, ~ATIM_SR_BIF);
 }
 
+/**
+ * @brief Read the trigger interrupt flag (SR.TIF).
+ * @param[in] tim ATIM instance pointer.
+ * @return 1 when the flag is set, 0 otherwise.
+ */
 static inline uint32_t ll_atim_get_trigger_flag(ATIM_TypeDef *tim)
 {
     return READ_BIT(tim->SR, ATIM_SR_TIF) ? 1UL : 0UL;
 }
 
+/**
+ * @brief Clear the trigger interrupt flag (SR.TIF).
+ * @note SR flags are rc_w0: writing 0 clears, all other bits are written as 1.
+ * @param[in] tim ATIM instance pointer.
+ */
 static inline void ll_atim_clear_trigger_flag(ATIM_TypeDef *tim)
 {
     WRITE_REG(tim->SR, ~ATIM_SR_TIF);
 }
 
+/**
+ * @brief Read the commutation interrupt flag (SR.COMIF).
+ * @param[in] tim ATIM instance pointer.
+ * @return 1 when the flag is set, 0 otherwise.
+ */
 static inline uint32_t ll_atim_get_commutation_flag(ATIM_TypeDef *tim)
 {
     return READ_BIT(tim->SR, ATIM_SR_COMIF) ? 1UL : 0UL;
 }
 
+/**
+ * @brief Clear the commutation interrupt flag (SR.COMIF).
+ * @note SR flags are rc_w0: writing 0 clears, all other bits are written as 1.
+ * @param[in] tim ATIM instance pointer.
+ */
 static inline void ll_atim_clear_commutation_flag(ATIM_TypeDef *tim)
 {
     WRITE_REG(tim->SR, ~ATIM_SR_COMIF);
 }
 
+/**
+ * @brief Read the update interrupt flag (SR.UIF).
+ * @param[in] tim ATIM instance pointer.
+ * @return 1 when the flag is set, 0 otherwise.
+ */
 static inline uint32_t ll_atim_get_update_flag(ATIM_TypeDef *tim)
 {
     return READ_BIT(tim->SR, ATIM_SR_UIF) ? 1UL : 0UL;
 }
 
+/**
+ * @brief Clear the update interrupt flag (SR.UIF).
+ * @note SR flags are rc_w0: writing 0 clears, all other bits are written as 1.
+ * @param[in] tim ATIM instance pointer.
+ */
 static inline void ll_atim_clear_update_flag(ATIM_TypeDef *tim)
 {
     WRITE_REG(tim->SR, ~ATIM_SR_UIF);
 }
 
+/*==============================================================================
+ * Event Generation (EGR)
+ *============================================================================*/
+
+/**
+ * @brief Generate a break 2 event by software (EGR.B2G = 1).
+ * @param[in] tim ATIM instance pointer.
+ */
 static inline void ll_atim_generate_break2_event(ATIM_TypeDef *tim)
 {
     WRITE_REG(tim->EGR, ATIM_EGR_B2G);
 }
 
+/**
+ * @brief Generate a break event by software (EGR.BG = 1).
+ * @param[in] tim ATIM instance pointer.
+ */
 static inline void ll_atim_generate_break_event(ATIM_TypeDef *tim)
 {
     WRITE_REG(tim->EGR, ATIM_EGR_BG);
 }
 
+/**
+ * @brief Generate a trigger event by software (EGR.TG = 1).
+ * @param[in] tim ATIM instance pointer.
+ */
 static inline void ll_atim_generate_trigger_event(ATIM_TypeDef *tim)
 {
     WRITE_REG(tim->EGR, ATIM_EGR_TG);
 }
 
+/**
+ * @brief Generate a commutation event by software (EGR.COMG = 1).
+ * @param[in] tim ATIM instance pointer.
+ */
 static inline void ll_atim_generate_commutation_event(ATIM_TypeDef *tim)
 {
     WRITE_REG(tim->EGR, ATIM_EGR_COMG);
 }
 
+/**
+ * @brief Generate a capture/compare event by software (EGR.CCxG = 1).
+ * @note The hardware clears CCxG automatically; no manual clear is required.
+ * @param[in] tim ATIM instance pointer.
+ * @param[in] ch  Channel, 1..4.
+ */
 static inline void ll_atim_generate_channel_event(ATIM_TypeDef *tim, uint32_t ch)
 {
     switch (ch)
@@ -764,10 +1052,19 @@ static inline void ll_atim_generate_channel_event(ATIM_TypeDef *tim, uint32_t ch
     }
 }
 
+/**
+ * @brief Generate an update event by software (EGR.UG = 1).
+ * @note Reloads the prescaler, ARR and CCR shadow registers and sets UIF.
+ * @param[in] tim ATIM instance pointer.
+ */
 static inline void ll_atim_generate_update(ATIM_TypeDef *tim)
 {
     WRITE_REG(tim->EGR, ATIM_EGR_UG);
 }
+
+/*==============================================================================
+ * Capture/Compare Channels (CCMRx / CCER)
+ *============================================================================*/
 
 /**
  * @brief Set channel output compare mode (CCMRx.OCxM).
@@ -829,6 +1126,12 @@ static inline void ll_atim_set_channel_preload(ATIM_TypeDef *tim, uint32_t ch, u
     }
 }
 
+/**
+ * @brief Enable/disable clearing OCxREF on the ETRF input (CCMRx.OCxCE).
+ * @param[in] tim    ATIM instance pointer.
+ * @param[in] ch     Channel, 1..4.
+ * @param[in] enable 1 = OCxREF cleared by ETRF, 0 = not cleared.
+ */
 static inline void ll_atim_set_channel_clear(ATIM_TypeDef *tim, uint32_t ch, uint32_t enable)
 {
     switch (ch)
@@ -850,6 +1153,14 @@ static inline void ll_atim_set_channel_clear(ATIM_TypeDef *tim, uint32_t ch, uin
     }
 }
 
+/**
+ * @brief Configure the input-capture prescaler and filter of a channel
+ *        (CCMRx.ICxPSC, CCMRx.ICxF).
+ * @param[in] tim       ATIM instance pointer.
+ * @param[in] ch        Channel, 1..4.
+ * @param[in] prescaler Capture prescaler, 0..3 (capture every 1, 2, 4, 8 events).
+ * @param[in] filter    Input filter, 0..15. Higher values reject shorter pulses.
+ */
 static inline void ll_atim_set_input_capture_config(ATIM_TypeDef *tim, uint32_t ch,
         uint32_t prescaler, uint32_t filter)
 {
@@ -884,6 +1195,13 @@ static inline void ll_atim_set_input_capture_config(ATIM_TypeDef *tim, uint32_t 
     }
 }
 
+/**
+ * @brief Select the direction and input of a channel (CCMRx.CCxS).
+ * @note Set the channel to output before programming the OC mode.
+ * @param[in] tim ATIM instance pointer.
+ * @param[in] ch  Channel, 1..4.
+ * @param[in] dir One of @ref LL_ATIM_CHANNEL_DIR.
+ */
 static inline void ll_atim_set_channel_direction(ATIM_TypeDef *tim, uint32_t ch, uint32_t dir)
 {
     switch (ch)
@@ -1009,6 +1327,12 @@ static inline void ll_atim_disable_channel(ATIM_TypeDef *tim, uint32_t ch)
     }
 }
 
+/**
+ * @brief Set the complementary output polarity of a channel (CCER.CCxNP).
+ * @param[in] tim ATIM instance pointer.
+ * @param[in] ch  Channel, 1..4.
+ * @param[in] pol 1 = OCxN active low, 0 = active high.
+ */
 static inline void ll_atim_set_complementary_polarity(ATIM_TypeDef *tim, uint32_t ch,
         uint32_t pol)
 {
@@ -1083,11 +1407,21 @@ static inline void ll_atim_disable_complementary(ATIM_TypeDef *tim, uint32_t ch)
  * Counter Value
  *============================================================================*/
 
+/**
+ * @brief Write the counter value (CNT).
+ * @param[in] tim ATIM instance pointer.
+ * @param[in] cnt Counter value.
+ */
 static inline void ll_atim_set_counter(ATIM_TypeDef *tim, uint32_t cnt)
 {
     WRITE_REG(tim->CNT, cnt);
 }
 
+/**
+ * @brief Read the counter value (CNT).
+ * @param[in] tim ATIM instance pointer.
+ * @return Current counter value.
+ */
 static inline uint32_t ll_atim_get_counter(ATIM_TypeDef *tim)
 {
     return READ_REG(tim->CNT);
@@ -1097,26 +1431,53 @@ static inline uint32_t ll_atim_get_counter(ATIM_TypeDef *tim)
  * Prescaler, Auto-Reload, Repetition
  *============================================================================*/
 
+/**
+ * @brief Write the prescaler (PSC).
+ * @note The new value is buffered and only takes effect at the next update event.
+ * @param[in] tim ATIM instance pointer.
+ * @param[in] psc Prescaler value; the counter clock is divided by psc + 1.
+ */
 static inline void ll_atim_set_prescaler(ATIM_TypeDef *tim, uint16_t psc)
 {
     WRITE_REG(tim->PSC, psc);
 }
 
+/**
+ * @brief Read the prescaler (PSC).
+ * @param[in] tim ATIM instance pointer.
+ * @return Current prescaler value (counter clock is divided by this value + 1).
+ */
 static inline uint16_t ll_atim_get_prescaler(ATIM_TypeDef *tim)
 {
     return (uint16_t)READ_REG(tim->PSC);
 }
 
+/**
+ * @brief Write the auto-reload value (ARR).
+ * @note Buffered when CR1.ARPE is set, otherwise applied immediately.
+ * @param[in] tim ATIM instance pointer.
+ * @param[in] arr Auto-reload value; the counter period is arr + 1 clocks.
+ */
 static inline void ll_atim_set_auto_reload(ATIM_TypeDef *tim, uint32_t arr)
 {
     WRITE_REG(tim->ARR, arr);
 }
 
+/**
+ * @brief Read the auto-reload value (ARR).
+ * @param[in] tim ATIM instance pointer.
+ * @return Current auto-reload value.
+ */
 static inline uint32_t ll_atim_get_auto_reload(ATIM_TypeDef *tim)
 {
     return READ_REG(tim->ARR);
 }
 
+/**
+ * @brief Write the repetition counter (RCR.REP).
+ * @param[in] tim ATIM instance pointer.
+ * @param[in] rep Repetition count; an update event occurs every rep + 1 overflows.
+ */
 static inline void ll_atim_set_repetition(ATIM_TypeDef *tim, uint16_t rep)
 {
     MODIFY_REG(tim->RCR, LL_ATIM_RCR_REP_Msk,
@@ -1124,7 +1485,7 @@ static inline void ll_atim_set_repetition(ATIM_TypeDef *tim, uint16_t rep)
 }
 
 /*==============================================================================
- * Capture/Compare Channels
+ * Capture/Compare Values (CCR)
  *============================================================================*/
 
 /**
@@ -1184,107 +1545,200 @@ static inline uint32_t ll_atim_get_capture(ATIM_TypeDef *tim, uint32_t ch)
     }
 }
 
+/*==============================================================================
+ * Break / Off-State (BDTR)
+ *============================================================================*/
+
+/**
+ * @brief Select the output state in run mode when MOE is cleared (BDTR.OSSR).
+ * @param[in] tim    ATIM instance pointer.
+ * @param[in] enable 1 = outputs driven to their idle level, 0 = outputs disabled (Hi-Z).
+ */
 static inline void ll_atim_set_off_state_run(ATIM_TypeDef *tim, uint32_t enable)
 {
     MODIFY_REG(tim->BDTR, ATIM_BDTR_OSSR, enable ? ATIM_BDTR_OSSR : 0UL);
 }
 
+/**
+ * @brief Select the output state in idle mode (BDTR.OSSI).
+ * @param[in] tim    ATIM instance pointer.
+ * @param[in] enable 1 = outputs driven to their idle level, 0 = outputs disabled (Hi-Z).
+ */
 static inline void ll_atim_set_off_state_idle(ATIM_TypeDef *tim, uint32_t enable)
 {
     MODIFY_REG(tim->BDTR, ATIM_BDTR_OSSI, enable ? ATIM_BDTR_OSSI : 0UL);
 }
 
+/**
+ * @brief Make the BRK2 input bidirectional (BDTR.BK2BID).
+ * @param[in] tim    ATIM instance pointer.
+ * @param[in] enable 1 = BRK2 pin is also driven as break output, 0 = input only.
+ */
 static inline void ll_atim_set_break2_bidirectional(ATIM_TypeDef *tim, uint32_t enable)
 {
     MODIFY_REG(tim->BDTR, ATIM_BDTR_BK2BID, enable ? ATIM_BDTR_BK2BID : 0UL);
 }
 
+/**
+ * @brief Make the BRK input bidirectional (BDTR.BKBID).
+ * @param[in] tim    ATIM instance pointer.
+ * @param[in] enable 1 = BRK pin is also driven as break output, 0 = input only.
+ */
 static inline void ll_atim_set_break_bidirectional(ATIM_TypeDef *tim, uint32_t enable)
 {
     MODIFY_REG(tim->BDTR, ATIM_BDTR_BKBID, enable ? ATIM_BDTR_BKBID : 0UL);
 }
 
+/**
+ * @brief Disarm the break 2 input (BDTR.BK2DSRM).
+ * @param[in] tim    ATIM instance pointer.
+ * @param[in] disarm 1 = disarm BRK2 so it can be re-armed by software, 0 = keep armed.
+ */
 static inline void ll_atim_set_break2_disarm(ATIM_TypeDef *tim, uint32_t disarm)
 {
     MODIFY_REG(tim->BDTR, ATIM_BDTR_BK2DSRM, disarm ? ATIM_BDTR_BK2DSRM : 0UL);
 }
 
+/**
+ * @brief Disarm the break input (BDTR.BKDSRM).
+ * @param[in] tim    ATIM instance pointer.
+ * @param[in] disarm 1 = disarm BRK so it can be re-armed by software, 0 = keep armed.
+ */
 static inline void ll_atim_set_break_disarm(ATIM_TypeDef *tim, uint32_t disarm)
 {
     MODIFY_REG(tim->BDTR, ATIM_BDTR_BKDSRM, disarm ? ATIM_BDTR_BKDSRM : 0UL);
 }
 
+/**
+ * @brief Set the break 2 input polarity (BDTR.BK2P).
+ * @param[in] tim ATIM instance pointer.
+ * @param[in] pol 1 = active high, 0 = active low.
+ */
 static inline void ll_atim_set_break2_polarity(ATIM_TypeDef *tim, uint32_t pol)
 {
     MODIFY_REG(tim->BDTR, ATIM_BDTR_BK2P, pol ? ATIM_BDTR_BK2P : 0UL);
 }
 
+/**
+ * @brief Enable the break 2 function (BDTR.BK2E).
+ * @param[in] tim ATIM instance pointer.
+ */
 static inline void ll_atim_enable_break2(ATIM_TypeDef *tim)
 {
     SET_BIT(tim->BDTR, ATIM_BDTR_BK2E);
 }
 
+/**
+ * @brief Disable the break 2 function (BDTR.BK2E = 0).
+ * @param[in] tim ATIM instance pointer.
+ */
 static inline void ll_atim_disable_break2(ATIM_TypeDef *tim)
 {
     CLEAR_BIT(tim->BDTR, ATIM_BDTR_BK2E);
 }
 
+/**
+ * @brief Set the break 2 input filter (BDTR.BK2F).
+ * @param[in] tim    ATIM instance pointer.
+ * @param[in] filter Digital filter value, 0..15.
+ */
 static inline void ll_atim_set_break2_filter(ATIM_TypeDef *tim, uint32_t filter)
 {
     MODIFY_REG(tim->BDTR, ATIM_BDTR_BK2F,
                MAKE_REG_VAL(filter, ATIM_BDTR_BK2F_Msk, ATIM_BDTR_BK2F_Pos));
 }
 
+/**
+ * @brief Set the break input filter (BDTR.BKF).
+ * @param[in] tim    ATIM instance pointer.
+ * @param[in] filter Digital filter value, 0..15.
+ */
 static inline void ll_atim_set_break_filter(ATIM_TypeDef *tim, uint32_t filter)
 {
     MODIFY_REG(tim->BDTR, ATIM_BDTR_BKF,
                MAKE_REG_VAL(filter, ATIM_BDTR_BKF_Msk, ATIM_BDTR_BKF_Pos));
 }
 
+/**
+ * @brief Enable the main output (BDTR.MOE = 1).
+ * @note MOE must be set before any OCx/OCxN pin can be driven.
+ * @param[in] tim ATIM instance pointer.
+ */
 static inline void ll_atim_enable_main_output(ATIM_TypeDef *tim)
 {
     SET_BIT(tim->BDTR, ATIM_BDTR_MOE);
 }
 
+/**
+ * @brief Disable the main output (BDTR.MOE = 0).
+ * @note The OCx/OCxN pins fall back to the off-state selected by OSSR/OSSI.
+ * @param[in] tim ATIM instance pointer.
+ */
 static inline void ll_atim_disable_main_output(ATIM_TypeDef *tim)
 {
     CLEAR_BIT(tim->BDTR, ATIM_BDTR_MOE);
 }
 
+/**
+ * @brief Enable automatic output (BDTR.AOE).
+ * @note With AOE set, MOE is set again automatically at the next update event.
+ * @param[in] tim ATIM instance pointer.
+ */
 static inline void ll_atim_enable_automatic_output(ATIM_TypeDef *tim)
 {
     SET_BIT(tim->BDTR, ATIM_BDTR_AOE);
 }
 
+/**
+ * @brief Disable automatic output (BDTR.AOE = 0).
+ * @param[in] tim ATIM instance pointer.
+ */
 static inline void ll_atim_disable_automatic_output(ATIM_TypeDef *tim)
 {
     CLEAR_BIT(tim->BDTR, ATIM_BDTR_AOE);
 }
 
+/**
+ * @brief Set the break input polarity (BDTR.BKP).
+ * @param[in] tim ATIM instance pointer.
+ * @param[in] pol 1 = active high, 0 = active low.
+ */
 static inline void ll_atim_set_break_polarity(ATIM_TypeDef *tim, uint32_t pol)
 {
     MODIFY_REG(tim->BDTR, ATIM_BDTR_BKP, pol ? ATIM_BDTR_BKP : 0UL);
 }
 
-/*==============================================================================
- * Break Control (BDTR)
- *============================================================================*/
-
+/**
+ * @brief Enable the break function (BDTR.BKE).
+ * @param[in] tim ATIM instance pointer.
+ */
 static inline void ll_atim_enable_break(ATIM_TypeDef *tim)
 {
     SET_BIT(tim->BDTR, ATIM_BDTR_BKE);
 }
 
+/**
+ * @brief Disable the break function (BDTR.BKE = 0).
+ * @param[in] tim ATIM instance pointer.
+ */
 static inline void ll_atim_disable_break(ATIM_TypeDef *tim)
 {
     CLEAR_BIT(tim->BDTR, ATIM_BDTR_BKE);
 }
 
+/**
+ * @brief Multiply the dead-time generator by 16 (BDTR.DTPSC = 1).
+ * @param[in] tim ATIM instance pointer.
+ */
 static inline void ll_atim_enable_dead_time_prescaler(ATIM_TypeDef *tim)
 {
     SET_BIT(tim->BDTR, ATIM_BDTR_DTPSC);
 }
 
+/**
+ * @brief Use the dead-time generator without prescaling (BDTR.DTPSC = 0).
+ * @param[in] tim ATIM instance pointer.
+ */
 static inline void ll_atim_disable_dead_time_prescaler(ATIM_TypeDef *tim)
 {
     CLEAR_BIT(tim->BDTR, ATIM_BDTR_DTPSC);
@@ -1298,14 +1752,18 @@ static inline void ll_atim_disable_dead_time_prescaler(ATIM_TypeDef *tim)
  * @brief Set the raw dead-time generator value.
  * @param[in] tim ATIM instance pointer.
  * @param[in] dtg Dead-time generator value in the range 0 to 1023.
- * @note A value of zero disables dead-time. For non-zero values, dead-time is
- *       (dtg + 1) timer clock cycles, or 16 times that value when DTPSC is set.
+ * @note A value of zero disables dead-time. For non-zero values, dead-time is (dtg
+ *       + 1) timer clock cycles, or 16 times that value when DTPSC is set.
  */
 static inline void ll_atim_set_dead_time(ATIM_TypeDef *tim, uint16_t dtg)
 {
     MODIFY_REG(tim->BDTR, ATIM_BDTR_DTG,
                MAKE_REG_VAL(dtg, ATIM_BDTR_DTG_Msk, ATIM_BDTR_DTG_Pos));
 }
+
+/*==============================================================================
+ * Channel 5 / 6 and Lock (CCMR3)
+ *============================================================================*/
 
 /**
  * @brief Set the OC6 output compare mode (CCMR3.OC6M[31:28]).
@@ -1417,8 +1875,8 @@ static inline void ll_atim_set_group_ch5(ATIM_TypeDef *tim, uint32_t grp)
  * @brief Set the ATIM lock protection level.
  * @param[in] tim ATIM instance pointer.
  * @param[in] level Lock level, one of @ref LL_ATIM_LOCK_LEVEL.
- * @note A non-zero lock level can only be written once after reset and cannot
- *       be cleared or reduced.
+ * @note A non-zero lock level can only be written once after reset and cannot be
+ *       cleared or reduced.
  */
 static inline void ll_atim_set_lock_level(ATIM_TypeDef *tim, uint32_t level)
 {
@@ -1426,55 +1884,103 @@ static inline void ll_atim_set_lock_level(ATIM_TypeDef *tim, uint32_t level)
                MAKE_REG_VAL(level, ATIM_AF1_LOCK_Msk, ATIM_AF1_LOCK_Pos));
 }
 
+/*==============================================================================
+ * Break Input Selection (AF1 / AF2)
+ *============================================================================*/
+
+/**
+ * @brief Select the external trigger input (AF1.ETRSEL).
+ * @param[in] tim    ATIM instance pointer.
+ * @param[in] source External trigger source index.
+ */
 static inline void ll_atim_set_external_trigger_source(ATIM_TypeDef *tim, uint32_t source)
 {
     MODIFY_REG(tim->AF1, ATIM_AF1_ETRSEL,
                MAKE_REG_VAL(source, ATIM_AF1_ETRSEL_Msk, ATIM_AF1_ETRSEL_Pos));
 }
 
+/**
+ * @brief Set the polarity of the comparator 2 break input (AF1.BKCMP2P).
+ * @param[in] tim ATIM instance pointer.
+ * @param[in] pol 1 = active high, 0 = active low.
+ */
 static inline void ll_atim_brk_cmp2_polarity_set(ATIM_TypeDef *tim, uint32_t pol)
 {
     MODIFY_REG(tim->AF1, ATIM_AF1_BKCMP2P,
                MAKE_REG_VAL(pol, ATIM_AF1_BKCMP2P_Msk, ATIM_AF1_BKCMP2P_Pos));
 }
 
+/**
+ * @brief Set the polarity of the comparator 1 break input (AF1.BKCMP1P).
+ * @param[in] tim ATIM instance pointer.
+ * @param[in] pol 1 = active high, 0 = active low.
+ */
 static inline void ll_atim_brk_cmp1_polarity_set(ATIM_TypeDef *tim, uint32_t pol)
 {
     MODIFY_REG(tim->AF1, ATIM_AF1_BKCMP1P,
                MAKE_REG_VAL(pol, ATIM_AF1_BKCMP1P_Msk, ATIM_AF1_BKCMP1P_Pos));
 }
 
+/**
+ * @brief Set the polarity of the BKIN break input (AF1.BKINP).
+ * @param[in] tim ATIM instance pointer.
+ * @param[in] pol 1 = active high, 0 = active low.
+ */
 static inline void ll_atim_brk_input_polarity_set(ATIM_TypeDef *tim, uint32_t pol)
 {
     MODIFY_REG(tim->AF1, ATIM_AF1_BKINP,
                MAKE_REG_VAL(pol, ATIM_AF1_BKINP_Msk, ATIM_AF1_BKINP_Pos));
 }
 
+/**
+ * @brief Route comparator 2 to the break input (AF1.BKCMP2E = 1).
+ * @param[in] tim ATIM instance pointer.
+ */
 static inline void ll_atim_brk_cmp2_enable(ATIM_TypeDef *tim)
 {
     SET_BIT(tim->AF1, ATIM_AF1_BKCMP2E);
 }
 
+/**
+ * @brief Disconnect comparator 2 from the break input (AF1.BKCMP2E = 0).
+ * @param[in] tim ATIM instance pointer.
+ */
 static inline void ll_atim_brk_cmp2_disable(ATIM_TypeDef *tim)
 {
     CLEAR_BIT(tim->AF1, ATIM_AF1_BKCMP2E);
 }
 
+/**
+ * @brief Route comparator 1 to the break input (AF1.BKCMP1E = 1).
+ * @param[in] tim ATIM instance pointer.
+ */
 static inline void ll_atim_brk_cmp1_enable(ATIM_TypeDef *tim)
 {
     SET_BIT(tim->AF1, ATIM_AF1_BKCMP1E);
 }
 
+/**
+ * @brief Disconnect comparator 1 from the break input (AF1.BKCMP1E = 0).
+ * @param[in] tim ATIM instance pointer.
+ */
 static inline void ll_atim_brk_cmp1_disable(ATIM_TypeDef *tim)
 {
     CLEAR_BIT(tim->AF1, ATIM_AF1_BKCMP1E);
 }
 
+/**
+ * @brief Enable the BKIN pin as break input (AF1.BKINE = 1).
+ * @param[in] tim ATIM instance pointer.
+ */
 static inline void ll_atim_brk_input_enable(ATIM_TypeDef *tim)
 {
     SET_BIT(tim->AF1, ATIM_AF1_BKINE);
 }
 
+/**
+ * @brief Disable the BKIN pin as break input (AF1.BKINE = 0).
+ * @param[in] tim ATIM instance pointer.
+ */
 static inline void ll_atim_brk_input_disable(ATIM_TypeDef *tim)
 {
     CLEAR_BIT(tim->AF1, ATIM_AF1_BKINE);
@@ -1567,6 +2073,15 @@ static inline void ll_atim_brk2_input_disable(ATIM_TypeDef *tim)
     CLEAR_BIT(tim->AF2, ATIM_AF2_BK2INE);
 }
 
+/*==============================================================================
+ * Debug Selection (DBGSEL)
+ *============================================================================*/
+
+/**
+ * @brief Select the timer behaviour when the core is halted (DBGSEL.DBGSEL).
+ * @param[in] tim       ATIM instance pointer.
+ * @param[in] selection Debug behaviour selection value.
+ */
 static inline void ll_atim_set_debug_selection(ATIM_TypeDef *tim, uint32_t selection)
 {
     MODIFY_REG(tim->DBGSEL, ATIM_DBGSEL_DBGSEL,
@@ -1577,6 +2092,14 @@ static inline void ll_atim_set_debug_selection(ATIM_TypeDef *tim, uint32_t selec
  * Frequency Calculation
  *============================================================================*/
 
+/**
+ * @brief Calculate the update (overflow) frequency of a timer.
+ * @param[in] clk_freq Timer kernel clock in Hz.
+ * @param[in] psc      Prescaler value as written to PSC.
+ * @param[in] arr      Auto-reload value as written to ARR.
+ * @return Update frequency in Hz, or 0 when clk_freq is lower than the division and
+ *         the integer result truncates to zero.
+ */
 static inline uint32_t ll_atim_calc_update_freq(uint32_t clk_freq, uint16_t psc, uint32_t arr)
 {
     return (uint32_t)(clk_freq / (((uint64_t)psc + 1U) * ((uint64_t)arr + 1U)));
@@ -1590,6 +2113,11 @@ static inline uint32_t ll_atim_calc_update_freq(uint32_t clk_freq, uint16_t psc,
  */
 static inline uint32_t ll_atim_calc_pwm_duty(uint32_t arr, uint32_t permille)
 {
+    if (permille >= 1000U)
+    {
+        return arr;
+    }
+
     return (uint32_t)((((uint64_t)arr + 1U) * permille) / 1000U);
 }
 

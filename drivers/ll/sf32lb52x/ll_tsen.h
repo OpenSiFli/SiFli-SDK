@@ -15,9 +15,16 @@ extern "C" {
 #endif
 
 /**
+ * @file ll_tsen.h
+ * @brief Header-only low-level Temperature Sensor (TSEN) APIs for SF32LB52x.
+ *
+ *        TSEN provides an on-chip temperature sensor with 12-bit ADC readout.
+ */
+
+/**
  * @brief Set the TSEN clock divider (ANAU_TSEN_CLK_DIV[17:12]).
- * @note f_tsen = f_pclk / div; the TSEN clock should be 1MHz or 2MHz
- *       (see reference manual 8.2.3.1 / 8.2.3.3).
+ * @note f_tsen = f_pclk / div; the TSEN clock should be 1MHz or 2MHz (see reference
+ *       manual 8.2.3.1 / 8.2.3.3).
  * @param[in] tsen TSEN instance pointer.
  * @param[in] div  Divider value, 0..63.
  */
@@ -27,13 +34,6 @@ static inline void ll_tsen_set_clock_div(TSEN_TypeDef *tsen, uint32_t div)
                MAKE_REG_VAL(div, TSEN_TSEN_CTRL_REG_ANAU_TSEN_CLK_DIV_Msk,
                             TSEN_TSEN_CTRL_REG_ANAU_TSEN_CLK_DIV_Pos));
 }
-
-/**
- * @file ll_tsen.h
- * @brief Header-only low-level Temperature Sensor (TSEN) APIs for SF32LB52x.
- *
- * TSEN provides an on-chip temperature sensor with 12-bit ADC readout.
- */
 
 /*==============================================================================
  * Basic Control
@@ -165,8 +165,8 @@ static inline void ll_tsen_release_reset(TSEN_TypeDef *tsen)
 
 /**
  * @brief Assert the TSEN reset (ANAU_TSEN_RSTB = 0, active-low reset).
- * @note Hold the reset low for at least 20us before releasing
- *       (see reference manual 8.2.3.3).
+ * @note Hold the reset low for at least 20us before releasing (see reference manual
+ *       8.2.3.3).
  * @param[in] tsen TSEN instance pointer.
  */
 static inline void ll_tsen_assert_reset(TSEN_TypeDef *tsen)
@@ -232,8 +232,8 @@ static inline uint32_t ll_tsen_get_interrupt_raw(TSEN_TypeDef *tsen)
 
 /**
  * @brief Enable the TSEN interrupt (TSEN_IMR = 0).
- * @note IMR is an inverted mask: 0 enables the interrupt, 1 masks it
- *       (see reference manual 8.2.3.2).
+ * @note IMR is an inverted mask: 0 enables the interrupt, 1 masks it (see reference
+ *       manual 8.2.3.2).
  * @param[in] tsen TSEN instance pointer.
  */
 static inline void ll_tsen_enable_interrupt(TSEN_TypeDef *tsen)
@@ -243,8 +243,8 @@ static inline void ll_tsen_enable_interrupt(TSEN_TypeDef *tsen)
 
 /**
  * @brief Disable the TSEN interrupt (TSEN_IMR = 1).
- * @note IMR is an inverted mask: 0 enables the interrupt, 1 masks it
- *       (see reference manual 8.2.3.2).
+ * @note IMR is an inverted mask: 0 enables the interrupt, 1 masks it (see reference
+ *       manual 8.2.3.2).
  * @param[in] tsen TSEN instance pointer.
  */
 static inline void ll_tsen_disable_interrupt(TSEN_TypeDef *tsen)

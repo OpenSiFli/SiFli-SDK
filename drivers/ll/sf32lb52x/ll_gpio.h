@@ -104,8 +104,8 @@ static inline uint32_t ll_gpio_bank_is_input_high(ll_gpio_bank_t *bank,
  * @brief Toggle selected output pins.
  * @param[in] bank GPIO bank pointer.
  * @param[in] pin_mask Bit mask of target pins.
- * @note This function reads DOR and writes DOSR/DOCR separately. Concurrent
- * updates to the same pins can still race.
+ * @note This function reads DOR and writes DOSR/DOCR separately. Concurrent updates
+ *       to the same pins can still race.
  */
 static inline void ll_gpio_bank_toggle(ll_gpio_bank_t *bank, uint32_t pin_mask)
 {

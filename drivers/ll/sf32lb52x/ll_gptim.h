@@ -115,90 +115,143 @@ extern "C" {
 /** @defgroup LL_GPTIM_RCR Repetition Counter Mask */
 /** @{ */
 #define LL_GPTIM_RCR_REP_Msk (0xFFUL)
+/** @} */
+
+/*==============================================================================
+ * Counter Control (CR1)
+ *============================================================================*/
+
+/**
+ * @brief Map the update-interrupt flag into CNT bit 31 (CR1.UIFREMAP).
+ * @param[in] tim GPTIM instance pointer.
+ */
 static inline void ll_gptim_enable_uif_remap(GPT_TypeDef *tim)
 {
     SET_BIT(tim->CR1, GPT_CR1_UIFREMAP);
 }
 
+/**
+ * @brief Stop mapping UIF into CNT (CR1.UIFREMAP = 0).
+ * @param[in] tim GPTIM instance pointer.
+ */
 static inline void ll_gptim_disable_uif_remap(GPT_TypeDef *tim)
 {
     CLEAR_BIT(tim->CR1, GPT_CR1_UIFREMAP);
 }
 
+/**
+ * @brief Enable the ARR preload register (CR1.ARPE).
+ * @note With ARPE set, a new ARR value takes effect at the next update event.
+ * @param[in] tim GPTIM instance pointer.
+ */
 static inline void ll_gptim_enable_auto_reload_preload(GPT_TypeDef *tim)
 {
     SET_BIT(tim->CR1, GPT_CR1_ARPE);
 }
 
+/**
+ * @brief Disable the ARR preload register (CR1.ARPE = 0).
+ * @param[in] tim GPTIM instance pointer.
+ */
 static inline void ll_gptim_disable_auto_reload_preload(GPT_TypeDef *tim)
 {
     CLEAR_BIT(tim->CR1, GPT_CR1_ARPE);
 }
 
 /*==============================================================================
- * Counter Configuration
+ * Counter Mode & Update (CR1)
  *============================================================================*/
 
+/**
+ * @brief Select edge or center-aligned counting (CR1.CMS).
+ * @param[in] tim  GPTIM instance pointer.
+ * @param[in] mode One of @ref LL_GPTIM_COUNTER_MODE.
+ */
 static inline void ll_gptim_set_counter_mode(GPT_TypeDef *tim, uint32_t mode)
 {
     MODIFY_REG(tim->CR1, GPT_CR1_CMS,
                MAKE_REG_VAL(mode, GPT_CR1_CMS_Msk, GPT_CR1_CMS_Pos));
 }
 
+/**
+ * @brief Select the up/down counting direction (CR1.DIR).
+ * @note DIR is read-only in center-aligned mode; it is set by hardware.
+ * @param[in] tim GPTIM instance pointer.
+ * @param[in] dir One of @ref LL_GPTIM_COUNTER_DIR.
+ */
 static inline void ll_gptim_set_direction(GPT_TypeDef *tim, uint32_t dir)
 {
     MODIFY_REG(tim->CR1, GPT_CR1_DIR,
                MAKE_REG_VAL(dir, GPT_CR1_DIR_Msk, GPT_CR1_DIR_Pos));
 }
 
+/**
+ * @brief Enable one-pulse mode (CR1.OPM).
+ * @note The counter stops at the next update event and CEN is cleared by hardware.
+ * @param[in] tim GPTIM instance pointer.
+ */
 static inline void ll_gptim_enable_one_pulse(GPT_TypeDef *tim)
 {
     SET_BIT(tim->CR1, GPT_CR1_OPM);
 }
 
+/**
+ * @brief Disable one-pulse mode (CR1.OPM = 0).
+ * @param[in] tim GPTIM instance pointer.
+ */
 static inline void ll_gptim_disable_one_pulse(GPT_TypeDef *tim)
 {
     CLEAR_BIT(tim->CR1, GPT_CR1_OPM);
 }
 
 /**
- * @brief Restrict update interrupt and DMA requests to counter overflow/underflow.
+ * @brief Restrict update interrupt and DMA requests to counter overflow/underflow
+ *        (CR1.URS).
  * @note Software UG and slave reset can still load buffered registers without
  *       setting UIF or generating an update request.
+ * @param[in] tim GPTIM instance pointer.
  */
 static inline void ll_gptim_set_update_request_overflow_only(GPT_TypeDef *tim)
 {
     SET_BIT(tim->CR1, GPT_CR1_URS);
 }
 
+/**
+ * @brief Generate update requests on any update source (CR1.URS = 0).
+ * @param[in] tim GPTIM instance pointer.
+ */
 static inline void ll_gptim_set_update_request_any_event(GPT_TypeDef *tim)
 {
     CLEAR_BIT(tim->CR1, GPT_CR1_URS);
 }
 
 /**
- * @brief Disable update event generation.
+ * @brief Disable update event generation (CR1.UDIS = 1).
  * @note UG and slave reset still reinitialize the counter and prescaler, but
  *       buffered registers are not loaded and no update notification is sent.
+ * @param[in] tim GPTIM instance pointer.
  */
 static inline void ll_gptim_disable_update_event(GPT_TypeDef *tim)
 {
     SET_BIT(tim->CR1, GPT_CR1_UDIS);
 }
 
+/**
+ * @brief Allow update event generation (CR1.UDIS = 0).
+ * @param[in] tim GPTIM instance pointer.
+ */
 static inline void ll_gptim_enable_update_event(GPT_TypeDef *tim)
 {
     CLEAR_BIT(tim->CR1, GPT_CR1_UDIS);
 }
-
-/** @} */
 
 /*==============================================================================
  * Basic Control
  *============================================================================*/
 
 /**
- * @brief Enable counter
+ * @brief Start the counter (CR1.CEN = 1).
+ * @param[in] tim GPTIM instance pointer.
  */
 static inline void ll_gptim_enable(GPT_TypeDef *tim)
 {
@@ -206,7 +259,8 @@ static inline void ll_gptim_enable(GPT_TypeDef *tim)
 }
 
 /**
- * @brief Disable counter
+ * @brief Stop the counter (CR1.CEN = 0).
+ * @param[in] tim GPTIM instance pointer.
  */
 static inline void ll_gptim_disable(GPT_TypeDef *tim)
 {
@@ -214,12 +268,18 @@ static inline void ll_gptim_disable(GPT_TypeDef *tim)
 }
 
 /**
- * @brief Check if counter is enabled
+ * @brief Check whether the counter is running (CR1.CEN).
+ * @param[in] tim GPTIM instance pointer.
+ * @return 1 when the counter is enabled, 0 otherwise.
  */
 static inline uint32_t ll_gptim_is_enabled(GPT_TypeDef *tim)
 {
     return READ_BIT(tim->CR1, GPT_CR1_CEN) ? 1UL : 0UL;
 }
+
+/*==============================================================================
+ * CR2 Configuration
+ *============================================================================*/
 
 /**
  * @brief Select the XOR combination of TI1, TI2 and TI3 as TI1.
@@ -239,6 +299,11 @@ static inline void ll_gptim_ti1_selection_disable(GPT_TypeDef *tim)
     CLEAR_BIT(tim->CR2, GPT_CR2_TI1S);
 }
 
+/**
+ * @brief Select the TRGO master mode output (CR2.MMS).
+ * @param[in] tim  GPTIM instance pointer.
+ * @param[in] mode One of @ref LL_GPTIM_MASTER_MODE.
+ */
 static inline void ll_gptim_set_master_mode(GPT_TypeDef *tim, uint32_t mode)
 {
     MODIFY_REG(tim->CR2, GPT_CR2_MMS,
@@ -261,12 +326,22 @@ static inline void ll_gptim_set_capture_compare_dma_selection(GPT_TypeDef *tim,
  * Slave Mode
  *============================================================================*/
 
+/**
+ * @brief Select the slave mode controller behaviour (SMCR.SMS).
+ * @param[in] tim  GPTIM instance pointer.
+ * @param[in] mode One of @ref LL_GPTIM_SLAVE_MODE.
+ */
 static inline void ll_gptim_set_slave_mode(GPT_TypeDef *tim, uint32_t mode)
 {
     MODIFY_REG(tim->SMCR, GPT_SMCR_SMS,
                MAKE_REG_VAL(mode, GPT_SMCR_SMS_Msk, GPT_SMCR_SMS_Pos));
 }
 
+/**
+ * @brief Set the external trigger input polarity (SMCR.ETP).
+ * @param[in] tim      GPTIM instance pointer.
+ * @param[in] polarity 1 = active low/inverted, 0 = non-inverted.
+ */
 static inline void ll_gptim_set_external_trigger_polarity(GPT_TypeDef *tim,
         uint32_t polarity)
 {
@@ -274,16 +349,29 @@ static inline void ll_gptim_set_external_trigger_polarity(GPT_TypeDef *tim,
                MAKE_REG_VAL(polarity, GPT_SMCR_ETP_Msk, GPT_SMCR_ETP_Pos));
 }
 
+/**
+ * @brief Use the external trigger input as counter clock (SMCR.ECE = 1).
+ * @param[in] tim GPTIM instance pointer.
+ */
 static inline void ll_gptim_enable_external_clock(GPT_TypeDef *tim)
 {
     SET_BIT(tim->SMCR, GPT_SMCR_ECE);
 }
 
+/**
+ * @brief Use the internal clock as counter clock (SMCR.ECE = 0).
+ * @param[in] tim GPTIM instance pointer.
+ */
 static inline void ll_gptim_disable_external_clock(GPT_TypeDef *tim)
 {
     CLEAR_BIT(tim->SMCR, GPT_SMCR_ECE);
 }
 
+/**
+ * @brief Set the external trigger prescaler (SMCR.ETPS).
+ * @param[in] tim       GPTIM instance pointer.
+ * @param[in] prescaler Trigger prescaler, 0..3.
+ */
 static inline void ll_gptim_set_external_trigger_prescaler(GPT_TypeDef *tim,
         uint32_t prescaler)
 {
@@ -291,6 +379,11 @@ static inline void ll_gptim_set_external_trigger_prescaler(GPT_TypeDef *tim,
                MAKE_REG_VAL(prescaler, GPT_SMCR_ETPS_Msk, GPT_SMCR_ETPS_Pos));
 }
 
+/**
+ * @brief Set the external trigger digital filter (SMCR.ETF).
+ * @param[in] tim    GPTIM instance pointer.
+ * @param[in] filter Filter value, 0..15.
+ */
 static inline void ll_gptim_set_external_trigger_filter(GPT_TypeDef *tim,
         uint32_t filter)
 {
@@ -298,32 +391,63 @@ static inline void ll_gptim_set_external_trigger_filter(GPT_TypeDef *tim,
                MAKE_REG_VAL(filter, GPT_SMCR_ETF_Msk, GPT_SMCR_ETF_Pos));
 }
 
+/**
+ * @brief Enable master/slave mode (SMCR.MSM = 1).
+ * @note Delays the slave trigger action until the master trigger is received.
+ * @param[in] tim GPTIM instance pointer.
+ */
 static inline void ll_gptim_enable_master_slave_mode(GPT_TypeDef *tim)
 {
     SET_BIT(tim->SMCR, GPT_SMCR_MSM);
 }
 
+/**
+ * @brief Disable master/slave mode (SMCR.MSM = 0).
+ * @param[in] tim GPTIM instance pointer.
+ */
 static inline void ll_gptim_disable_master_slave_mode(GPT_TypeDef *tim)
 {
     CLEAR_BIT(tim->SMCR, GPT_SMCR_MSM);
 }
 
+/**
+ * @brief Select the trigger input used by the slave mode controller (SMCR.TS).
+ * @param[in] tim GPTIM instance pointer.
+ * @param[in] src One of @ref LL_GPTIM_TRIGGER_SRC.
+ */
 static inline void ll_gptim_set_trigger_source(GPT_TypeDef *tim, uint32_t src)
 {
     MODIFY_REG(tim->SMCR, GPT_SMCR_TS,
                MAKE_REG_VAL(src, GPT_SMCR_TS_Msk, GPT_SMCR_TS_Pos));
 }
 
+/*==============================================================================
+ * Interrupt / DMA
+ *============================================================================*/
+
+/**
+ * @brief Enable the trigger-event DMA request (DIER.TDE).
+ * @param[in] tim GPTIM instance pointer.
+ */
 static inline void ll_gptim_enable_trigger_dma(GPT_TypeDef *tim)
 {
     SET_BIT(tim->DIER, GPT_DIER_TDE);
 }
 
+/**
+ * @brief Disable the trigger-event DMA request (DIER.TDE = 0).
+ * @param[in] tim GPTIM instance pointer.
+ */
 static inline void ll_gptim_disable_trigger_dma(GPT_TypeDef *tim)
 {
     CLEAR_BIT(tim->DIER, GPT_DIER_TDE);
 }
 
+/**
+ * @brief Enable the capture/compare DMA request of a channel (DIER.CCxDE).
+ * @param[in] tim GPTIM instance pointer.
+ * @param[in] ch  Channel, 1..4.
+ */
 static inline void ll_gptim_enable_channel_dma(GPT_TypeDef *tim, uint32_t ch)
 {
     switch (ch)
@@ -345,6 +469,11 @@ static inline void ll_gptim_enable_channel_dma(GPT_TypeDef *tim, uint32_t ch)
     }
 }
 
+/**
+ * @brief Disable the capture/compare DMA request of a channel (DIER.CCxDE = 0).
+ * @param[in] tim GPTIM instance pointer.
+ * @param[in] ch  Channel, 1..4.
+ */
 static inline void ll_gptim_disable_channel_dma(GPT_TypeDef *tim, uint32_t ch)
 {
     switch (ch)
@@ -366,21 +495,37 @@ static inline void ll_gptim_disable_channel_dma(GPT_TypeDef *tim, uint32_t ch)
     }
 }
 
+/**
+ * @brief Enable the update-event DMA request (DIER.UDE).
+ * @param[in] tim GPTIM instance pointer.
+ */
 static inline void ll_gptim_enable_update_dma(GPT_TypeDef *tim)
 {
     SET_BIT(tim->DIER, GPT_DIER_UDE);
 }
 
+/**
+ * @brief Disable the update-event DMA request (DIER.UDE = 0).
+ * @param[in] tim GPTIM instance pointer.
+ */
 static inline void ll_gptim_disable_update_dma(GPT_TypeDef *tim)
 {
     CLEAR_BIT(tim->DIER, GPT_DIER_UDE);
 }
 
+/**
+ * @brief Enable the trigger interrupt (DIER.TIE).
+ * @param[in] tim GPTIM instance pointer.
+ */
 static inline void ll_gptim_enable_trigger_interrupt(GPT_TypeDef *tim)
 {
     SET_BIT(tim->DIER, GPT_DIER_TIE);
 }
 
+/**
+ * @brief Disable the trigger interrupt (DIER.TIE = 0).
+ * @param[in] tim GPTIM instance pointer.
+ */
 static inline void ll_gptim_disable_trigger_interrupt(GPT_TypeDef *tim)
 {
     CLEAR_BIT(tim->DIER, GPT_DIER_TIE);
@@ -440,23 +585,34 @@ static inline void ll_gptim_disable_channel_interrupt(GPT_TypeDef *tim, uint32_t
     }
 }
 
-/*==============================================================================
- * Interrupt / DMA
- *============================================================================*/
-
 /**
- * @brief Enable update interrupt
+ * @brief Enable the update interrupt (DIER.UIE).
+ * @param[in] tim GPTIM instance pointer.
  */
 static inline void ll_gptim_enable_update_interrupt(GPT_TypeDef *tim)
 {
     SET_BIT(tim->DIER, GPT_DIER_UIE);
 }
 
+/**
+ * @brief Disable the update interrupt (DIER.UIE = 0).
+ * @param[in] tim GPTIM instance pointer.
+ */
 static inline void ll_gptim_disable_update_interrupt(GPT_TypeDef *tim)
 {
     CLEAR_BIT(tim->DIER, GPT_DIER_UIE);
 }
 
+/*==============================================================================
+ * Status Flags (SR)
+ *============================================================================*/
+
+/**
+ * @brief Read the over-capture flag of a channel (SR.CCxOF).
+ * @param[in] tim GPTIM instance pointer.
+ * @param[in] ch  Channel, 1..4.
+ * @return 1 when the flag is set, 0 otherwise (also 0 for an invalid channel).
+ */
 static inline uint32_t ll_gptim_get_overcapture_flag(GPT_TypeDef *tim, uint32_t ch)
 {
     switch (ch)
@@ -474,6 +630,12 @@ static inline uint32_t ll_gptim_get_overcapture_flag(GPT_TypeDef *tim, uint32_t 
     }
 }
 
+/**
+ * @brief Clear the over-capture flag of a channel (SR.CCxOF).
+ * @note SR flags are rc_w0: writing 0 clears, all other bits are written as 1.
+ * @param[in] tim GPTIM instance pointer.
+ * @param[in] ch  Channel, 1..4.
+ */
 static inline void ll_gptim_clear_overcapture_flag(GPT_TypeDef *tim, uint32_t ch)
 {
     switch (ch)
@@ -495,11 +657,21 @@ static inline void ll_gptim_clear_overcapture_flag(GPT_TypeDef *tim, uint32_t ch
     }
 }
 
+/**
+ * @brief Read the trigger interrupt flag (SR.TIF).
+ * @param[in] tim GPTIM instance pointer.
+ * @return 1 when the flag is set, 0 otherwise.
+ */
 static inline uint32_t ll_gptim_get_trigger_flag(GPT_TypeDef *tim)
 {
     return READ_BIT(tim->SR, GPT_SR_TIF) ? 1UL : 0UL;
 }
 
+/**
+ * @brief Clear the trigger interrupt flag (SR.TIF).
+ * @note SR flags are rc_w0: writing 0 clears, all other bits are written as 1.
+ * @param[in] tim GPTIM instance pointer.
+ */
 static inline void ll_gptim_clear_trigger_flag(GPT_TypeDef *tim)
 {
     WRITE_REG(tim->SR, ~GPT_SR_TIF);
@@ -528,6 +700,12 @@ static inline uint32_t ll_gptim_get_channel_flag(GPT_TypeDef *tim, uint32_t ch)
     }
 }
 
+/**
+ * @brief Clear the capture/compare interrupt flag of a channel (SR.CCxIF).
+ * @note SR flags are rc_w0: writing 0 clears, all other bits are written as 1.
+ * @param[in] tim GPTIM instance pointer.
+ * @param[in] ch  Channel, 1..4.
+ */
 static inline void ll_gptim_clear_channel_flag(GPT_TypeDef *tim, uint32_t ch)
 {
     switch (ch)
@@ -549,21 +727,45 @@ static inline void ll_gptim_clear_channel_flag(GPT_TypeDef *tim, uint32_t ch)
     }
 }
 
+/**
+ * @brief Read the update interrupt flag (SR.UIF).
+ * @param[in] tim GPTIM instance pointer.
+ * @return 1 when the flag is set, 0 otherwise.
+ */
 static inline uint32_t ll_gptim_get_update_flag(GPT_TypeDef *tim)
 {
     return READ_BIT(tim->SR, GPT_SR_UIF) ? 1UL : 0UL;
 }
 
+/**
+ * @brief Clear the update interrupt flag (SR.UIF).
+ * @note SR flags are rc_w0: writing 0 clears, all other bits are written as 1.
+ * @param[in] tim GPTIM instance pointer.
+ */
 static inline void ll_gptim_clear_update_flag(GPT_TypeDef *tim)
 {
     WRITE_REG(tim->SR, ~GPT_SR_UIF);
 }
 
+/*==============================================================================
+ * Event Generation (EGR)
+ *============================================================================*/
+
+/**
+ * @brief Generate a trigger event by software (EGR.TG = 1).
+ * @param[in] tim GPTIM instance pointer.
+ */
 static inline void ll_gptim_generate_trigger_event(GPT_TypeDef *tim)
 {
     WRITE_REG(tim->EGR, GPT_EGR_TG);
 }
 
+/**
+ * @brief Generate a capture/compare event by software (EGR.CCxG = 1).
+ * @note The hardware clears CCxG automatically; no manual clear is required.
+ * @param[in] tim GPTIM instance pointer.
+ * @param[in] ch  Channel, 1..4.
+ */
 static inline void ll_gptim_generate_channel_event(GPT_TypeDef *tim, uint32_t ch)
 {
     switch (ch)
@@ -586,12 +788,18 @@ static inline void ll_gptim_generate_channel_event(GPT_TypeDef *tim, uint32_t ch
 }
 
 /**
- * @brief Generate update event (reinitialize counter & registers)
+ * @brief Generate an update event by software (EGR.UG = 1).
+ * @note Reinitializes the counter and prescaler and reloads the buffered registers.
+ * @param[in] tim GPTIM instance pointer.
  */
 static inline void ll_gptim_generate_update(GPT_TypeDef *tim)
 {
     WRITE_REG(tim->EGR, GPT_EGR_UG);
 }
+
+/*==============================================================================
+ * Channel Configuration (CCMRx / CCER)
+ *============================================================================*/
 
 /**
  * @brief Set output compare mode (CCMRx.OCxM).
@@ -653,6 +861,12 @@ static inline void ll_gptim_set_output_compare_preload(GPT_TypeDef *tim, uint32_
     }
 }
 
+/**
+ * @brief Enable/disable clearing OCxREF on the ETRF input (CCMRx.OCxCE).
+ * @param[in] tim GPTIM instance pointer.
+ * @param[in] ch  Channel, 1..4.
+ * @param[in] en  1 = OCxREF cleared by ETRF, 0 = not cleared.
+ */
 static inline void ll_gptim_set_channel_clear(GPT_TypeDef *tim, uint32_t ch, uint32_t en)
 {
     switch (ch)
@@ -712,10 +926,6 @@ static inline void ll_gptim_set_input_capture_config(GPT_TypeDef *tim, uint32_t 
     }
 }
 
-/*==============================================================================
- * Channel Configuration (CCMRx / CCER)
- *============================================================================*/
-
 /**
  * @brief Set channel direction (CCMRx.CCxS).
  * @param[in] tim GPTIM instance pointer.
@@ -748,6 +958,12 @@ static inline void ll_gptim_set_channel_direction(GPT_TypeDef *tim, uint32_t ch,
     }
 }
 
+/**
+ * @brief Set the complementary output polarity of a channel (CCER.CCxNP).
+ * @param[in] tim GPTIM instance pointer.
+ * @param[in] ch  Channel, 1..4.
+ * @param[in] pol 1 = OCxN active low, 0 = active high.
+ */
 static inline void ll_gptim_set_channel_complementary_polarity(GPT_TypeDef *tim,
         uint32_t ch, uint32_t pol)
 {
@@ -852,6 +1068,12 @@ static inline void ll_gptim_disable_channel(GPT_TypeDef *tim, uint32_t ch)
     }
 }
 
+/**
+ * @brief Read the UIF copy bit of the counter register (CNT.UIFCPY).
+ * @note Only meaningful when CR1.UIFREMAP is enabled.
+ * @param[in] tim GPTIM instance pointer.
+ * @return 1 when the flag copy is set, 0 otherwise.
+ */
 static inline uint32_t ll_gptim_get_counter_uif_copy(GPT_TypeDef *tim)
 {
     return READ_BIT(tim->CNT, GPT_CNT_UIFCPY) ? 1UL : 0UL;
@@ -861,11 +1083,21 @@ static inline uint32_t ll_gptim_get_counter_uif_copy(GPT_TypeDef *tim)
  * Counter Value
  *============================================================================*/
 
+/**
+ * @brief Write the 16-bit counter value (CNT).
+ * @param[in] tim GPTIM instance pointer.
+ * @param[in] cnt Counter value; bits above 15 are masked off.
+ */
 static inline void ll_gptim_set_counter(GPT_TypeDef *tim, uint16_t cnt)
 {
     WRITE_REG(tim->CNT, ((uint32_t)cnt & GPT_CNT_CNT));
 }
 
+/**
+ * @brief Read the 16-bit counter value (CNT).
+ * @param[in] tim GPTIM instance pointer.
+ * @return Current counter value.
+ */
 static inline uint16_t ll_gptim_get_counter(GPT_TypeDef *tim)
 {
     return (uint16_t)GET_REG_VAL(READ_REG(tim->CNT), GPT_CNT_CNT_Msk, GPT_CNT_CNT_Pos);
@@ -876,33 +1108,50 @@ static inline uint16_t ll_gptim_get_counter(GPT_TypeDef *tim)
  *============================================================================*/
 
 /**
- * @brief Set prescaler value. f_cnt = f_clk / (psc + 1)
+ * @brief Write the prescaler (PSC).
+ * @note The new value is buffered and only takes effect at the next update event.
+ * @param[in] tim GPTIM instance pointer.
+ * @param[in] psc Prescaler value; f_cnt = f_clk / (psc + 1).
  */
 static inline void ll_gptim_set_prescaler(GPT_TypeDef *tim, uint16_t psc)
 {
     WRITE_REG(tim->PSC, psc);
 }
 
+/**
+ * @brief Read the prescaler (PSC).
+ * @param[in] tim GPTIM instance pointer.
+ * @return Current prescaler value (counter clock is f_clk / (psc + 1)).
+ */
 static inline uint16_t ll_gptim_get_prescaler(GPT_TypeDef *tim)
 {
     return (uint16_t)READ_REG(tim->PSC);
 }
 
 /**
- * @brief Set auto-reload value
+ * @brief Write the auto-reload value (ARR).
+ * @param[in] tim GPTIM instance pointer.
+ * @param[in] arr Auto-reload value; the counter period is arr + 1 clocks.
  */
 static inline void ll_gptim_set_auto_reload(GPT_TypeDef *tim, uint16_t arr)
 {
     WRITE_REG(tim->ARR, arr);
 }
 
+/**
+ * @brief Read the auto-reload value (ARR).
+ * @param[in] tim GPTIM instance pointer.
+ * @return Current auto-reload value.
+ */
 static inline uint16_t ll_gptim_get_auto_reload(GPT_TypeDef *tim)
 {
     return (uint16_t)READ_REG(tim->ARR);
 }
 
 /**
- * @brief Set repetition counter value. PWM period count = REP + 1.
+ * @brief Write the repetition counter (RCR.REP).
+ * @param[in] tim GPTIM instance pointer.
+ * @param[in] rep Repetition count; the PWM period count is rep + 1.
  */
 static inline void ll_gptim_set_repetition(GPT_TypeDef *tim, uint8_t rep)
 {
@@ -964,12 +1213,26 @@ static inline uint16_t ll_gptim_get_capture(GPT_TypeDef *tim, uint32_t ch)
     }
 }
 
+/*==============================================================================
+ * Debug Selection (DBGSEL)
+ *============================================================================*/
+
+/**
+ * @brief Select the timer behaviour when the core is halted (DBGSEL.DBGSEL).
+ * @param[in] tim       GPTIM instance pointer.
+ * @param[in] selection Debug behaviour selection value.
+ */
 static inline void ll_gptim_set_debug_selection(GPT_TypeDef *tim, uint32_t selection)
 {
     MODIFY_REG(tim->DBGSEL, GPT_DBGSEL_DBGSEL,
                MAKE_REG_VAL(selection, GPT_DBGSEL_DBGSEL_Msk, GPT_DBGSEL_DBGSEL_Pos));
 }
 
+/**
+ * @brief Read the debug behaviour selection (DBGSEL.DBGSEL).
+ * @param[in] tim GPTIM instance pointer.
+ * @return Current debug selection value.
+ */
 static inline uint32_t ll_gptim_get_debug_selection(GPT_TypeDef *tim)
 {
     return GET_REG_VAL(READ_REG(tim->DBGSEL), GPT_DBGSEL_DBGSEL_Msk,
@@ -1007,7 +1270,7 @@ static inline uint16_t ll_gptim_calc_pwm_duty(uint16_t arr, uint32_t permille)
         return arr;
     }
 
-    cmp = ((uint32_t)(arr + 1U) * permille) / 1000U;
+    cmp = (((uint32_t)arr + 1U) * permille) / 1000U;
     return (uint16_t)cmp;
 }
 

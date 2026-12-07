@@ -8,7 +8,6 @@
 #define __LL_RTC_H
 
 #include <stdint.h>
-#include "hpsys_cfg.h"
 #include "register.h"
 
 #ifdef __cplusplus
@@ -16,8 +15,15 @@ extern "C" {
 #endif
 
 /**
- * @brief Get the current time register value (raw TR: SS[9:0], SU, ST, MNU,
- *        MNT, HU, HT, PM).
+ * @file ll_rtc.h
+ * @brief Header-only low-level Real-Time Clock (RTC) APIs for SF32LB52x.
+ *
+ * Standard RTC with calendar, alarm, timestamp, tamper detection, and backup registers.
+ */
+
+/**
+ * @brief Get the current time register value (raw TR: SS[9:0], SU, ST, MNU, MNT,
+ *        HU, HT, PM).
  * @param[in] rtc RTC instance pointer.
  * @return Raw TR value.
  */
@@ -27,7 +33,8 @@ static inline uint32_t ll_rtc_get_time(RTC_TypeDef *rtc)
 }
 
 /**
- * @brief Get the current time from the HPSYS_CFG shadow register (HPSYS_CFG.RTC_TR).
+ * @brief Get the current time from the HPSYS_CFG shadow register
+ *        (HPSYS_CFG.RTC_TR).
  * @note Read after @ref ll_rtc_wait_sync unless CR.BYPSHAD is set.
  * @param[in] cfg HPSYS_CFG instance pointer.
  * @return Raw shadow TR value.
@@ -42,10 +49,13 @@ static inline uint32_t ll_rtc_get_time_shadow(HPSYS_CFG_TypeDef *cfg)
  *============================================================================*/
 
 /**
- * @brief Set time (BCD format)
- * @param hh  Hours (0-23)
- * @param mm  Minutes (0-59)
- * @param ss  Seconds (0-59)
+ * @brief Set the time in BCD fields (TR.HT/HU, TR.MNT/MNU, TR.ST/SU).
+ * @note The value is written straight to TR; the caller must have entered
+ *       initialization mode when the shadow registers must be updated.
+ * @param[in] rtc RTC instance pointer.
+ * @param[in] hh  Hours, 0..23.
+ * @param[in] mm  Minutes, 0..59.
+ * @param[in] ss  Seconds, 0..59.
  */
 static inline void ll_rtc_set_time(RTC_TypeDef *rtc, uint8_t hh, uint8_t mm, uint8_t ss)
 {
@@ -69,14 +79,17 @@ static inline uint32_t ll_rtc_get_subsecond(RTC_TypeDef *rtc)
 
 /**
  * @brief Set the sub-second counter value (TR.SS[9:0]).
- * @note Program in init mode.
+ * @note SS holds the DIVB down-counter snapshot, i.e. the fraction of the current
+ *       second that has already elapsed. Writing it re-aligns the calendar phase
+ *       inside the second; keep @p subsec below PSCLR.DIVB. TR is a shadowed
+ *       register, so program in init mode (@ref ll_rtc_enter_init_mode) and leave
+ *       it through @ref ll_rtc_exit_init_mode for the value to take effect.
  * @param[in] rtc    RTC instance pointer.
- * @param[in] subsec Sub-second counter value (must be <= 0x3FF).
+ * @param[in] subsec Sub-second counter value (10 bits, 0..0x3FF).
  */
 static inline void ll_rtc_set_subsecond(RTC_TypeDef *rtc, uint32_t subsec)
 {
-    MODIFY_REG(rtc->TR, RTC_TR_SS,
-               MAKE_REG_VAL(subsec, RTC_TR_SS_Msk, RTC_TR_SS_Pos));
+    MODIFY_REG(rtc->TR, RTC_TR_SS, MAKE_REG_VAL(subsec, RTC_TR_SS_Msk, RTC_TR_SS_Pos));
 }
 
 /**
@@ -90,7 +103,8 @@ static inline uint32_t ll_rtc_get_date(RTC_TypeDef *rtc)
 }
 
 /**
- * @brief Get the current date from the HPSYS_CFG shadow register (HPSYS_CFG.RTC_DR).
+ * @brief Get the current date from the HPSYS_CFG shadow register
+ *        (HPSYS_CFG.RTC_DR).
  * @note Read after @ref ll_rtc_wait_sync unless CR.BYPSHAD is set.
  * @param[in] cfg HPSYS_CFG instance pointer.
  * @return Raw shadow DR value.
@@ -119,11 +133,13 @@ static inline void ll_rtc_century_clear(RTC_TypeDef *rtc)
 }
 
 /**
- * @brief Set date (BCD format)
- * @param yy  Year (0-99)
- * @param mm  Month (1-12)
- * @param dd  Day (1-31)
- * @param wd  Weekday (1=Monday..7=Sunday)
+ * @brief Set the date in BCD fields (DR.YT/YU, DR.MT/MU, DR.DT/DU, DR.WD).
+ * @note Only the calendar fields are modified; DR.CB (century) is preserved.
+ * @param[in] rtc RTC instance pointer.
+ * @param[in] yy  Year, 0..99.
+ * @param[in] mm  Month, 1..12.
+ * @param[in] dd  Day, 1..31.
+ * @param[in] wd  Weekday, 1 = Monday .. 7 = Sunday.
  */
 static inline void ll_rtc_set_date(RTC_TypeDef *rtc, uint8_t yy, uint8_t mm, uint8_t dd, uint8_t wd)
 {
@@ -139,6 +155,10 @@ static inline void ll_rtc_set_date(RTC_TypeDef *rtc, uint8_t yy, uint8_t mm, uin
                RTC_DR_DT | RTC_DR_DU,
                dr);
 }
+
+/*==============================================================================
+ * Timestamp / Wakeup / Alarm Control (CR)
+ *============================================================================*/
 
 /**
  * @brief Configure the remaining RTC control fields.
@@ -190,6 +210,24 @@ static inline void ll_rtc_enable_alarm_interrupt(RTC_TypeDef *rtc)
 static inline void ll_rtc_disable_alarm_interrupt(RTC_TypeDef *rtc)
 {
     CLEAR_BIT(rtc->CR, RTC_CR_ALRMIE);
+}
+
+/**
+ * @brief Enable timestamp capture (CR.TSE).
+ * @param[in] rtc RTC instance pointer.
+ */
+static inline void ll_rtc_enable_timestamp(RTC_TypeDef *rtc)
+{
+    SET_BIT(rtc->CR, RTC_CR_TSE);
+}
+
+/**
+ * @brief Disable timestamp capture (CR.TSE).
+ * @param[in] rtc RTC instance pointer.
+ */
+static inline void ll_rtc_disable_timestamp(RTC_TypeDef *rtc)
+{
+    CLEAR_BIT(rtc->CR, RTC_CR_TSE);
 }
 
 /**
@@ -258,12 +296,36 @@ static inline uint32_t ll_rtc_is_bypass_shadow(RTC_TypeDef *rtc)
     return READ_BIT(rtc->CR, RTC_CR_BYPSHAD) != 0UL;
 }
 
+/*==============================================================================
+ * Low-Power Clock Select
+ *============================================================================*/
+
+/** @defgroup LL_RTC_LPCLK RTC Low-Power Clock Source */
+/** @{ */
+#define LL_RTC_LPCLK_LRC10 0U /**< clk_rtc = clk_lrc10 (~10kHz) */
+#define LL_RTC_LPCLK_LXT32 1U /**< clk_rtc = clk_lxt32 (32.768kHz) */
+/** @} */
+
 /**
- * @file ll_rtc.h
- * @brief Header-only low-level Real-Time Clock (RTC) APIs for SF32LB52x.
- *
- * Standard RTC with calendar, alarm, timestamp, tamper detection, and backup registers.
+ * @brief Select the clk_rtc low-power clock source (CR.LPCKSEL).
+ * @param[in] rtc RTC instance pointer.
+ * @param[in] src Use LL_RTC_LPCLK_xxx.
  */
+static inline void ll_rtc_set_lpclk_source(RTC_TypeDef *rtc, uint32_t src)
+{
+    MODIFY_REG(rtc->CR, RTC_CR_LPCKSEL,
+               MAKE_REG_VAL(src, RTC_CR_LPCKSEL_Msk, RTC_CR_LPCKSEL_Pos));
+}
+
+/**
+ * @brief Get the clk_rtc low-power clock source (CR.LPCKSEL).
+ * @param[in] rtc RTC instance pointer.
+ * @return Current LPCKSEL value.
+ */
+static inline uint32_t ll_rtc_get_lpclk_source(RTC_TypeDef *rtc)
+{
+    return GET_REG_VAL2(rtc->CR, RTC_CR_LPCKSEL);
+}
 
 /*==============================================================================
  * Initialization & Control
@@ -271,8 +333,8 @@ static inline uint32_t ll_rtc_is_bypass_shadow(RTC_TypeDef *rtc)
 
 /**
  * @brief Enter RTC initialization mode (no write protection on SF32LB52x).
- * @note TR/DR/PSCLR/ALRMTR/ALRMDR must be programmed in initialization mode
- *       (enter init mode first, configure, then exit init mode).
+ * @note TR/DR/PSCLR/ALRMTR/ALRMDR must be programmed in initialization mode (enter
+ *       init mode first, configure, then exit init mode).
  * @param[in] rtc RTC instance pointer.
  */
 static inline void ll_rtc_enter_init_mode(RTC_TypeDef *rtc)
@@ -284,20 +346,27 @@ static inline void ll_rtc_enter_init_mode(RTC_TypeDef *rtc)
 }
 
 /**
- * @brief Exit RTC initialization mode
+ * @brief Leave initialization mode and restart the calendar (ISR.INIT = 0).
+ * @note The calendar starts counting one second after INIT is cleared.
+ * @param[in] rtc RTC instance pointer.
  */
 static inline void ll_rtc_exit_init_mode(RTC_TypeDef *rtc)
 {
     CLEAR_BIT(rtc->ISR, RTC_ISR_INIT);
 }
 
+/**
+ * @brief Check whether the calendar has been initialized (ISR.INITS).
+ * @param[in] rtc RTC instance pointer.
+ * @return 1 when the calendar is initialized, 0 otherwise.
+ */
 static inline uint32_t ll_rtc_is_initialized(RTC_TypeDef *rtc)
 {
     return READ_BIT(rtc->ISR, RTC_ISR_INITS) ? 1UL : 0UL;
 }
 
 /*==============================================================================
- * Synchronization
+ * Synchronization & Flags (ISR)
  *============================================================================*/
 
 /**
@@ -306,18 +375,50 @@ static inline uint32_t ll_rtc_is_initialized(RTC_TypeDef *rtc)
  */
 static inline void ll_rtc_wait_sync(RTC_TypeDef *rtc)
 {
-    /* ISR RSF is rw0c: write 0 only to RSF to trigger re-synchronisation,
-     * keep the other pending flags (write 1), preserve the rw INIT bit. */
-    WRITE_REG(rtc->ISR, ~(RTC_ISR_RSF | RTC_ISR_INIT) |
-              (READ_REG(rtc->ISR) & RTC_ISR_INIT));
+    CLEAR_BIT(rtc->ISR, RTC_ISR_RSF);
     while (!READ_BIT(rtc->ISR, RTC_ISR_RSF))
     {
     }
 }
 
+/**
+ * @brief Read the prescaler shift-pending flag (ISR.SHPF).
+ * @param[in] rtc RTC instance pointer.
+ * @return 1 while a shift operation is pending, 0 otherwise.
+ */
 static inline uint32_t ll_rtc_get_shift_pending_flag(RTC_TypeDef *rtc)
 {
     return READ_BIT(rtc->ISR, RTC_ISR_SHPF) ? 1UL : 0UL;
+}
+
+/**
+ * @brief Get the timestamp overflow flag (ISR.TSOVF).
+ * @param[in] rtc RTC instance pointer.
+ * @return Non-zero when a second timestamp event occurred before the first one was
+ *         read (previous timestamp lost).
+ */
+static inline uint32_t ll_rtc_get_timestamp_overflow_flag(RTC_TypeDef *rtc)
+{
+    return READ_BIT(rtc->ISR, RTC_ISR_TSOVF) ? 1UL : 0UL;
+}
+
+/**
+ * @brief Get the timestamp flag (ISR.TSF).
+ * @param[in] rtc RTC instance pointer.
+ * @return Non-zero when a timestamp event occurred.
+ */
+static inline uint32_t ll_rtc_get_timestamp_flag(RTC_TypeDef *rtc)
+{
+    return READ_BIT(rtc->ISR, RTC_ISR_TSF) ? 1UL : 0UL;
+}
+
+/**
+ * @brief Clear the timestamp flag (ISR.TSF, rw0c: write 0 to clear).
+ * @param[in] rtc RTC instance pointer.
+ */
+static inline void ll_rtc_clear_timestamp_flag(RTC_TypeDef *rtc)
+{
+    CLEAR_BIT(rtc->ISR, RTC_ISR_TSF);
 }
 
 /**
@@ -332,18 +433,18 @@ static inline uint32_t ll_rtc_get_wakeup_flag(RTC_TypeDef *rtc)
 
 /**
  * @brief Clear the wakeup timer flag (ISR.WUTF, rw0c: write 0 to clear).
- * @note ISR pending flags are rw0c: writing 0 clears, writing 1 keeps. To
- *       avoid dropping a flag that becomes pending between the read and the
- *       write, write 0 only to WUTF and 1 to every other rw0c flag. The rw
- *       INIT bit is read back and preserved (mirrors the HAL clear macro).
  * @param[in] rtc RTC instance pointer.
  */
 static inline void ll_rtc_clear_wakeup_flag(RTC_TypeDef *rtc)
 {
-    WRITE_REG(rtc->ISR, ~(RTC_ISR_WUTF | RTC_ISR_INIT) |
-              (READ_REG(rtc->ISR) & RTC_ISR_INIT));
+    CLEAR_BIT(rtc->ISR, RTC_ISR_WUTF);
 }
 
+/**
+ * @brief Check whether the wakeup timer register can be written (ISR.WUTWF).
+ * @param[in] rtc RTC instance pointer.
+ * @return 1 when WUT can be written, 0 otherwise.
+ */
 static inline uint32_t ll_rtc_is_wakeup_write_allowed(RTC_TypeDef *rtc)
 {
     return READ_BIT(rtc->ISR, RTC_ISR_WUTWF) ? 1UL : 0UL;
@@ -365,38 +466,55 @@ static inline uint32_t ll_rtc_get_alarm_flag(RTC_TypeDef *rtc)
  */
 static inline void ll_rtc_clear_alarm_flag(RTC_TypeDef *rtc)
 {
-    /* rw0c: 0 clears the target, 1 keeps the other pending flags (see
-     * ll_rtc_clear_wakeup_flag). Preserve the rw INIT bit. */
-    WRITE_REG(rtc->ISR, ~(RTC_ISR_ALRMF | RTC_ISR_INIT) |
-              (READ_REG(rtc->ISR) & RTC_ISR_INIT));
+    CLEAR_BIT(rtc->ISR, RTC_ISR_ALRMF);
 }
 
+/**
+ * @brief Check whether the alarm registers can be written (ISR.ALRMWF).
+ * @param[in] rtc RTC instance pointer.
+ * @return 1 when the alarm registers can be written, 0 otherwise.
+ */
 static inline uint32_t ll_rtc_is_alarm_write_allowed(RTC_TypeDef *rtc)
 {
     return READ_BIT(rtc->ISR, RTC_ISR_ALRMWF) ? 1UL : 0UL;
 }
 
+/*==============================================================================
+ * Prescaler (PSCLR)
+ *============================================================================*/
+
 /**
- * @brief Set RTC prescaler for 1Hz clock
- * @note ck_spre = ck_rtc / ((DIVA_INT+1)*(DIVB+1)); for a 32768Hz input use
- *       async_prediv=127 and sync_prediv=255. Program in init mode.
- * @param[in] rtc          RTC instance pointer.
- * @param[in] async_prediv Asynchronous prescaler (8 bits).
- * @param[in] sync_prediv  Synchronous prescaler (10 bits, must be <= 0x3FF).
+ * @brief Set the RTC prescaler integer dividers (PSCLR.DIVA_INT / PSCLR.DIVB).
+ * @note The calendar time base is built as
+ *           ck_1s = ck_rtc / (DIVA_INT + DIVA_FRAC / 2^14) / DIVB
+ *       where DIVA is a fractional divider (8-bit integer part DIVA_INT plus
+ *       14-bit fraction DIVA_FRAC, programmed separately through
+ *       @ref ll_rtc_set_prescaler_frac) and DIVB is a 10-bit integer divider
+ *       whose internal count value is the calendar subsecond field.
+ *       With a 32768 Hz LXT32, diva_int = 128, DIVA_FRAC = 0 and divb = 256
+ *       give exactly 1 Hz (also the reset value, PSCLR = 0x80000100).
+ *       With a 9800 Hz LRC10 and divb = 256, DIVA = 9800 / 256 = 38.28125, so
+ *       diva_int = 38 and DIVA_FRAC = 0.28125 * 2^14 = 4608.
+ *       Program in init mode (@ref ll_rtc_enter_init_mode).
+ * @param[in] rtc      RTC instance pointer.
+ * @param[in] diva_int Integer part of the fractional divider DIVA (8 bits, 1..255).
+ * @param[in] divb     Integer divider DIVB (10 bits, 1..1023).
  */
-static inline void ll_rtc_set_prescaler(RTC_TypeDef *rtc, uint8_t async_prediv,
-                                        uint16_t sync_prediv)
+static inline void ll_rtc_set_prescaler(RTC_TypeDef *rtc, uint8_t diva_int,
+                                        uint16_t divb)
 {
     MODIFY_REG(rtc->PSCLR, RTC_PSCLR_DIVA_INT,
-               MAKE_REG_VAL(async_prediv, RTC_PSCLR_DIVA_INT_Msk, RTC_PSCLR_DIVA_INT_Pos));
+               MAKE_REG_VAL(diva_int, RTC_PSCLR_DIVA_INT_Msk, RTC_PSCLR_DIVA_INT_Pos));
     MODIFY_REG(rtc->PSCLR, RTC_PSCLR_DIVB,
-               MAKE_REG_VAL(sync_prediv, RTC_PSCLR_DIVB_Msk, RTC_PSCLR_DIVB_Pos));
+               MAKE_REG_VAL(divb, RTC_PSCLR_DIVB_Msk, RTC_PSCLR_DIVB_Pos));
 }
 
 /**
- * @brief Set the asynchronous prescaler fraction (PSCLR.DIVA_FRAC[23:10]).
- * @note Used together with @ref ll_rtc_set_prescaler for an exact 1 Hz from
- *       non-32768Hz clocks (e.g. LRC10). Program in init mode.
+ * @brief Set the fractional part of the DIVA divider (PSCLR.DIVA_FRAC).
+ * @note Together with @ref ll_rtc_set_prescaler it forms
+ *       DIVA = diva_int + frac / 2^14, which lets a non-32768 Hz clock (e.g. a
+ *       9800 Hz LRC10 with diva_int = 38, frac = 4608) reach an exact 1 Hz.
+ *       Program in init mode.
  * @param[in] rtc  RTC instance pointer.
  * @param[in] frac Fractional divider value (must be <= 0x3FFF).
  */
@@ -431,6 +549,10 @@ static inline uint32_t ll_rtc_get_wakeup_timer(RTC_TypeDef *rtc)
     return GET_REG_VAL2(rtc->WUTR, RTC_WUTR_WUT);
 }
 
+/*==============================================================================
+ * Alarm
+ *============================================================================*/
+
 /**
  * @brief Get the alarm time register value (raw ALRMTR).
  * @param[in] rtc RTC instance pointer.
@@ -440,10 +562,6 @@ static inline uint32_t ll_rtc_get_alarm(RTC_TypeDef *rtc)
 {
     return READ_REG(rtc->ALRMTR);
 }
-
-/*==============================================================================
- * Alarm
- *============================================================================*/
 
 /**
  * @brief Set alarm time (BCD format). The date fields are masked so the alarm
@@ -456,6 +574,11 @@ static inline uint32_t ll_rtc_get_alarm(RTC_TypeDef *rtc)
  */
 static inline void ll_rtc_set_alarm(RTC_TypeDef *rtc, uint8_t hh, uint8_t mm, uint8_t ss)
 {
+    /* ALRMTR/ALRMDR writes are ignored until ISR.ALRMWF is set */
+    while (!READ_BIT(rtc->ISR, RTC_ISR_ALRMWF))
+    {
+        CLEAR_BIT(rtc->CR, RTC_CR_ALRME);
+    }
     uint32_t tr = ((uint32_t)(hh / 10U) << RTC_ALRMTR_HT_Pos) |
                   ((uint32_t)(hh % 10U) << RTC_ALRMTR_HU_Pos) |
                   ((uint32_t)(mm / 10U) << RTC_ALRMTR_MNT_Pos) |
@@ -463,8 +586,10 @@ static inline void ll_rtc_set_alarm(RTC_TypeDef *rtc, uint8_t hh, uint8_t mm, ui
                   ((uint32_t)(ss / 10U) << RTC_ALRMTR_ST_Pos) |
                   ((uint32_t)(ss % 10U) << RTC_ALRMTR_SU_Pos);
     WRITE_REG(rtc->ALRMTR, tr);
-    /* Mask the date fields (MSK=1: field ignored) so the alarm is time-only */
+    /* Mask everything except the time fields (MSK=1: field ignored) so the
+     * alarm fires once a day at hh:mm:ss whatever masks were set before. */
     MODIFY_REG(rtc->ALRMDR,
+               RTC_ALRMDR_MSKS | RTC_ALRMDR_MSKMN | RTC_ALRMDR_MSKH |
                RTC_ALRMDR_MSKD | RTC_ALRMDR_MSKM | RTC_ALRMDR_MSKWD,
                RTC_ALRMDR_MSKD | RTC_ALRMDR_MSKM | RTC_ALRMDR_MSKWD);
 }
@@ -494,8 +619,8 @@ static inline void ll_rtc_set_alarm_mask(RTC_TypeDef *rtc, uint32_t mask)
 
 /**
  * @brief Set the alarm date (ALRMDR, BCD format).
- * @note Mask bits are not touched; use @ref ll_rtc_set_alarm_mask to select
- *       which fields participate in the comparison.
+ * @note Mask bits are not touched; use @ref ll_rtc_set_alarm_mask to select which
+ *       fields participate in the comparison.
  * @param[in] rtc RTC instance pointer.
  * @param[in] wd  Weekday (1=Monday..7=Sunday).
  * @param[in] mm  Month (1-12)
@@ -511,107 +636,6 @@ static inline void ll_rtc_set_alarm_date(RTC_TypeDef *rtc, uint8_t wd, uint8_t m
     MODIFY_REG(rtc->ALRMDR,
                RTC_ALRMDR_WD | RTC_ALRMDR_MT | RTC_ALRMDR_MU | RTC_ALRMDR_DT | RTC_ALRMDR_DU,
                dr);
-}
-
-/**
- * @brief Enable write protection (lock RTC registers)
- */
-static inline void ll_rtc_enable_write_protection(RTC_TypeDef *rtc)
-{
-    /* LL gap: SF32LB52x RTC has no WPR register — write protection not available */
-    (void)rtc;
-}
-
-static inline void ll_rtc_disable_write_protection(RTC_TypeDef *rtc)
-{
-    /* LL gap: SF32LB52x RTC has no WPR register — write protection not available */
-    (void)rtc;
-}
-
-/*==============================================================================
- * Low-Power Clock Select
- *============================================================================*/
-
-/** @defgroup LL_RTC_LPCLK RTC Low-Power Clock Source */
-/** @{ */
-#define LL_RTC_LPCLK_LRC10 0U /**< clk_rtc = clk_lrc10 (~10kHz) */
-#define LL_RTC_LPCLK_LXT32 1U /**< clk_rtc = clk_lxt32 (32.768kHz) */
-/** @} */
-
-/*==============================================================================
- * Timestamp
- *============================================================================*/
-
-/**
- * @brief Enable timestamp capture (CR.TSE).
- * @param[in] rtc RTC instance pointer.
- */
-static inline void ll_rtc_enable_timestamp(RTC_TypeDef *rtc)
-{
-    SET_BIT(rtc->CR, RTC_CR_TSE);
-}
-
-/**
- * @brief Disable timestamp capture (CR.TSE).
- * @param[in] rtc RTC instance pointer.
- */
-static inline void ll_rtc_disable_timestamp(RTC_TypeDef *rtc)
-{
-    CLEAR_BIT(rtc->CR, RTC_CR_TSE);
-}
-
-/**
- * @brief Select the clk_rtc low-power clock source (CR.LPCKSEL).
- * @param[in] rtc RTC instance pointer.
- * @param[in] src Use LL_RTC_LPCLK_xxx.
- */
-static inline void ll_rtc_set_lpclk_source(RTC_TypeDef *rtc, uint32_t src)
-{
-    MODIFY_REG(rtc->CR, RTC_CR_LPCKSEL,
-               MAKE_REG_VAL(src, RTC_CR_LPCKSEL_Msk, RTC_CR_LPCKSEL_Pos));
-}
-
-/**
- * @brief Get the clk_rtc low-power clock source (CR.LPCKSEL).
- * @param[in] rtc RTC instance pointer.
- * @return Current LPCKSEL value.
- */
-static inline uint32_t ll_rtc_get_lpclk_source(RTC_TypeDef *rtc)
-{
-    return GET_REG_VAL2(rtc->CR, RTC_CR_LPCKSEL);
-}
-
-/**
- * @brief Get the timestamp overflow flag (ISR.TSOVF).
- * @param[in] rtc RTC instance pointer.
- * @return Non-zero when a second timestamp event occurred before the first one
- *         was read (previous timestamp lost).
- */
-static inline uint32_t ll_rtc_get_timestamp_overflow_flag(RTC_TypeDef *rtc)
-{
-    return READ_BIT(rtc->ISR, RTC_ISR_TSOVF) ? 1UL : 0UL;
-}
-
-/**
- * @brief Get the timestamp flag (ISR.TSF).
- * @param[in] rtc RTC instance pointer.
- * @return Non-zero when a timestamp event occurred.
- */
-static inline uint32_t ll_rtc_get_timestamp_flag(RTC_TypeDef *rtc)
-{
-    return READ_BIT(rtc->ISR, RTC_ISR_TSF) ? 1UL : 0UL;
-}
-
-/**
- * @brief Clear the timestamp flag (ISR.TSF, rw0c: write 0 to clear).
- * @param[in] rtc RTC instance pointer.
- */
-static inline void ll_rtc_clear_timestamp_flag(RTC_TypeDef *rtc)
-{
-    /* rw0c: 0 clears the target, 1 keeps the other pending flags (see
-     * ll_rtc_clear_wakeup_flag). Preserve the rw INIT bit. */
-    WRITE_REG(rtc->ISR, ~(RTC_ISR_TSF | RTC_ISR_INIT) |
-              (READ_REG(rtc->ISR) & RTC_ISR_INIT));
 }
 
 /**
@@ -774,6 +798,32 @@ static inline void ll_rtc_set_wkup_pull_strength(RTC_TypeDef *rtc, uint32_t mask
 static inline void ll_rtc_set_wkup_input(RTC_TypeDef *rtc, uint32_t mask)
 {
     WRITE_REG(rtc->PAWK3R, mask);
+}
+
+/*==============================================================================
+ * Write Protection
+ *============================================================================*/
+
+/**
+ * @brief Enable write protection (no-op on SF32LB52x).
+ * @note SF32LB52x has no RTC write-protection register, so the call has no effect.
+ * @param[in] rtc RTC instance pointer.
+ */
+static inline void ll_rtc_enable_write_protection(RTC_TypeDef *rtc)
+{
+    /* LL gap: SF32LB52x RTC has no WPR register — write protection not available */
+    (void)rtc;
+}
+
+/**
+ * @brief Disable write protection (no-op on SF32LB52x).
+ * @note SF32LB52x has no RTC write-protection register, so the call has no effect.
+ * @param[in] rtc RTC instance pointer.
+ */
+static inline void ll_rtc_disable_write_protection(RTC_TypeDef *rtc)
+{
+    /* LL gap: SF32LB52x RTC has no WPR register — write protection not available */
+    (void)rtc;
 }
 
 #ifdef __cplusplus

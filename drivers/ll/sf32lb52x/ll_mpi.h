@@ -28,9 +28,9 @@ extern "C" {
 
 /** @defgroup LL_MPI_PROTO Protocol Mode */
 /** @{ */
-#define LL_MPI_PROTO_SPI   (0x0UL)
-#define LL_MPI_PROTO_OPI   (0x1UL)
-#define LL_MPI_PROTO_HYPER (0x2UL)
+#define LL_MPI_PROTO_XCCELA_OPI    (0x0UL)
+#define LL_MPI_PROTO_XCCELA_LEGACY (0x1UL)
+#define LL_MPI_PROTO_HYPERRAM      (0x2UL)
 /** @} */
 
 /** @defgroup LL_MPI_CS Chip Select */
@@ -49,14 +49,27 @@ extern "C" {
 #define LL_MPI_RB_SIZE_256_BYTES (0x5UL)
 /** @} */
 
-/** @defgroup LL_MPI_FIFOCR FIFO Flush */
+/** @defgroup LL_MPI_FIFOCR FIFO clear commands (write 1 to clear) */
 /** @{ */
-#define LL_MPI_FIFOCR_FLUSH (MPI_FIFOCR_RXCLR | MPI_FIFOCR_TXCLR)
+#define LL_MPI_FIFOCR_RX_CLR MPI_FIFOCR_RXCLR /**< Flush RX FIFO (bit 0) */
+#define LL_MPI_FIFOCR_TX_CLR MPI_FIFOCR_TXCLR /**< Flush TX FIFO (bit 8) */
+/** @} */
+
+/**
+ * @brief Abort the current transfer (CR.ABORT = 1).
+ * @note The bit is cleared by hardware once the transfer has been cancelled.
+ * @param[in] mpi MPI instance pointer.
+ */
 static inline void ll_mpi_abort(MPI_TypeDef *mpi)
 {
     SET_BIT(mpi->CR, MPI_CR_ABORT);
 }
 
+/**
+ * @brief Enable/disable AHB access to the memory window (CR.AHBDIS).
+ * @param[in] mpi MPI instance pointer.
+ * @param[in] en  1 = block AHB accesses, 0 = allow them.
+ */
 static inline void ll_mpi_set_ahb_access_disable(MPI_TypeDef *mpi, uint32_t en)
 {
     MODIFY_REG(mpi->CR, MPI_CR_AHBDIS, en ? MPI_CR_AHBDIS : 0UL);
@@ -72,6 +85,11 @@ static inline void ll_mpi_set_dual_flash_mode(MPI_TypeDef *mpi, uint32_t en)
     MODIFY_REG(mpi->CR, MPI_CR_DFM, en ? MPI_CR_DFM : 0UL);
 }
 
+/**
+ * @brief Enable/disable the x16 data mode (CR.MX16).
+ * @param[in] mpi MPI instance pointer.
+ * @param[in] en  1 = 16 data lines, 0 = 8 data lines.
+ */
 static inline void ll_mpi_set_x16_mode(MPI_TypeDef *mpi, uint32_t en)
 {
     MODIFY_REG(mpi->CR, MPI_CR_MX16, en ? MPI_CR_MX16 : 0UL);
@@ -83,27 +101,42 @@ static inline void ll_mpi_set_prefetch_enable(MPI_TypeDef *mpi, uint32_t en)
 }
 
 /**
- * @brief Set protocol mode (SPI / OPI / HyperBus)
+ * @brief Enable/disable OPI (octal) mode (CR.OPIE).
+ * @param[in] mpi MPI instance pointer.
+ * @param[in] en  1 = drive the octal interface, 0 = quad interface.
+ */
+static inline void ll_mpi_set_opi_mode(MPI_TypeDef *mpi, uint32_t en)
+{
+    MODIFY_REG(mpi->CR, MPI_CR_OPIE, en ? MPI_CR_OPIE : 0UL);
+}
+
+/**
+ * @brief Set the memory interface protocol.
+ * @param[in] mpi   MPI instance pointer.
+ * @param[in] proto Protocol mode: @ref LL_MPI_PROTO_XCCELA_OPI,
+ *                  @ref LL_MPI_PROTO_XCCELA_LEGACY or @ref LL_MPI_PROTO_HYPERRAM.
+ * @note DCR carries two independent protocol bits here, HYPER (bit 4) and
+ *       XLEGACY (bit 5), so the mode is decoded explicitly instead of being
+ *       written as a packed field: writing the raw value would select HyperBus
+ *       for Xccela legacy and vice versa. All three modes drive the octal
+ *       interface, so CR.OPIE is enabled; clear it with ll_mpi_set_opi_mode()
+ *       when a non-octal device is attached.
  */
 static inline void ll_mpi_set_protocol(MPI_TypeDef *mpi, uint32_t proto)
 {
-    if (proto == LL_MPI_PROTO_OPI || proto == LL_MPI_PROTO_HYPER)
+    uint32_t dcr_bits = 0UL;
+
+    if (proto == LL_MPI_PROTO_XCCELA_LEGACY)
     {
-        /* HyperBus also uses the octal (x8) interface. */
-        SET_BIT(mpi->CR, MPI_CR_OPIE);
+        dcr_bits = MPI_DCR_XLEGACY;
     }
-    else
+    else if (proto == LL_MPI_PROTO_HYPERRAM)
     {
-        CLEAR_BIT(mpi->CR, MPI_CR_OPIE);
+        dcr_bits = MPI_DCR_HYPER;
     }
-    if (proto == LL_MPI_PROTO_HYPER)
-    {
-        SET_BIT(mpi->DCR, MPI_DCR_HYPER);
-    }
-    else
-    {
-        CLEAR_BIT(mpi->DCR, MPI_DCR_HYPER);
-    }
+
+    MODIFY_REG(mpi->DCR, MPI_DCR_HYPER | MPI_DCR_XLEGACY, dcr_bits);
+    SET_BIT(mpi->CR, MPI_CR_OPIE);
 }
 
 static inline void ll_mpi_set_hardware_interface_enable(MPI_TypeDef *mpi, uint32_t en)
@@ -122,16 +155,16 @@ static inline void ll_mpi_set_status_match_mode(MPI_TypeDef *mpi, uint32_t mode)
 }
 
 /*==============================================================================
- * Chip Select & Protocol Configuration
+ * Command Slot & Protocol Configuration
  *============================================================================*/
 
 /**
  * @brief Enable or disable status-match polling for a command sequence.
  * @param[in] mpi MPI instance pointer.
- * @param[in] cs Chip select, 1 or 2.
+ * @param[in] cs Command slot, 1 or 2 (CMDR1/CMDR2).
  * @param[in] en Non-zero to enable status-match polling, zero to disable it.
- * @note Maps to CR.SME1 (CS1/CMD1) or CR.SME2 (CS2/CMD2). Invalid chip
- *       selects are ignored.
+ * @note Maps to CR.SME1 (command 1) or CR.SME2 (command 2). Invalid command slots are
+ *       ignored.
  */
 static inline void ll_mpi_set_status_match_enable(MPI_TypeDef *mpi, uint32_t cs, uint32_t en)
 {
@@ -146,7 +179,7 @@ static inline void ll_mpi_set_status_match_enable(MPI_TypeDef *mpi, uint32_t cs,
 }
 
 /**
- * @brief Enable the CMD2 (chip select 2) command execution (CR.CMD2E).
+ * @brief Enable the CMD2 command execution (CR.CMD2E).
  * @param[in] mpi MPI instance pointer.
  */
 static inline void ll_mpi_enable_command2(MPI_TypeDef *mpi)
@@ -155,7 +188,7 @@ static inline void ll_mpi_enable_command2(MPI_TypeDef *mpi)
 }
 
 /**
- * @brief Disable the CMD2 (chip select 2) command execution (CR.CMD2E).
+ * @brief Disable the CMD2 command execution (CR.CMD2E).
  * @param[in] mpi MPI instance pointer.
  */
 static inline void ll_mpi_disable_command2(MPI_TypeDef *mpi)
@@ -163,31 +196,59 @@ static inline void ll_mpi_disable_command2(MPI_TypeDef *mpi)
     CLEAR_BIT(mpi->CR, MPI_CR_CMD2E);
 }
 
+/*==============================================================================
+ * Interrupt Enable (CR)
+ *============================================================================*/
+
+/**
+ * @brief Enable the row-boundary interrupt (CR.RBXIE).
+ * @param[in] mpi MPI instance pointer.
+ */
 static inline void ll_mpi_enable_row_boundary_interrupt(MPI_TypeDef *mpi)
 {
     SET_BIT(mpi->CR, MPI_CR_RBXIE);
 }
 
+/**
+ * @brief Disable the row-boundary interrupt (CR.RBXIE = 0).
+ * @param[in] mpi MPI instance pointer.
+ */
 static inline void ll_mpi_disable_row_boundary_interrupt(MPI_TypeDef *mpi)
 {
     CLEAR_BIT(mpi->CR, MPI_CR_RBXIE);
 }
 
+/**
+ * @brief Enable the chip-select violation interrupt (CR.CSVIE).
+ * @param[in] mpi MPI instance pointer.
+ */
 static inline void ll_mpi_enable_cs_violation_interrupt(MPI_TypeDef *mpi)
 {
     SET_BIT(mpi->CR, MPI_CR_CSVIE);
 }
 
+/**
+ * @brief Disable the chip-select violation interrupt (CR.CSVIE = 0).
+ * @param[in] mpi MPI instance pointer.
+ */
 static inline void ll_mpi_disable_cs_violation_interrupt(MPI_TypeDef *mpi)
 {
     CLEAR_BIT(mpi->CR, MPI_CR_CSVIE);
 }
 
+/**
+ * @brief Enable the status match interrupt (CR.SMIE).
+ * @param[in] mpi MPI instance pointer.
+ */
 static inline void ll_mpi_enable_status_match_interrupt(MPI_TypeDef *mpi)
 {
     SET_BIT(mpi->CR, MPI_CR_SMIE);
 }
 
+/**
+ * @brief Disable the status match interrupt (CR.SMIE = 0).
+ * @param[in] mpi MPI instance pointer.
+ */
 static inline void ll_mpi_disable_status_match_interrupt(MPI_TypeDef *mpi)
 {
     CLEAR_BIT(mpi->CR, MPI_CR_SMIE);
@@ -213,21 +274,41 @@ static inline void ll_mpi_disable_fifo_underflow_interrupt(MPI_TypeDef *mpi)
     CLEAR_BIT(mpi->CR, MPI_CR_FUIE);
 }
 
+/**
+ * @brief Enable the transfer complete interrupt (CR.TCIE).
+ * @param[in] mpi MPI instance pointer.
+ */
 static inline void ll_mpi_enable_transfer_complete_interrupt(MPI_TypeDef *mpi)
 {
     SET_BIT(mpi->CR, MPI_CR_TCIE);
 }
 
+/**
+ * @brief Disable the transfer complete interrupt (CR.TCIE = 0).
+ * @param[in] mpi MPI instance pointer.
+ */
 static inline void ll_mpi_disable_transfer_complete_interrupt(MPI_TypeDef *mpi)
 {
     CLEAR_BIT(mpi->CR, MPI_CR_TCIE);
 }
 
+/**
+ * @brief Select the continuous-transfer-region (CTR) mode (CR.CTRM).
+ * @note The region itself is defined by @ref ll_mpi_set_ctr_addr and @ref
+ *       ll_mpi_set_ctr_end_addr.
+ * @param[in] mpi  MPI instance pointer.
+ * @param[in] mode 1 = enable the CTR mode bit, 0 = clear it.
+ */
 static inline void ll_mpi_set_ctr_mode(MPI_TypeDef *mpi, uint32_t mode)
 {
     MODIFY_REG(mpi->CR, MPI_CR_CTRM, mode ? MPI_CR_CTRM : 0UL);
 }
 
+/**
+ * @brief Enable/disable the continuous-transfer region (CR.CTRE).
+ * @param[in] mpi MPI instance pointer.
+ * @param[in] en  1 = enable the CTR feature, 0 = disable it.
+ */
 static inline void ll_mpi_set_ctr_enable(MPI_TypeDef *mpi, uint32_t en)
 {
     MODIFY_REG(mpi->CR, MPI_CR_CTRE, en ? MPI_CR_CTRE : 0UL);
@@ -237,21 +318,39 @@ static inline void ll_mpi_set_ctr_enable(MPI_TypeDef *mpi, uint32_t en)
  * DMA
  *============================================================================*/
 
+/**
+ * @brief Enable the DMA request (CR.DMAE).
+ * @param[in] mpi MPI instance pointer.
+ */
 static inline void ll_mpi_enable_dma(MPI_TypeDef *mpi)
 {
     SET_BIT(mpi->CR, MPI_CR_DMAE);
 }
 
+/**
+ * @brief Disable the DMA request (CR.DMAE = 0).
+ * @param[in] mpi MPI instance pointer.
+ */
 static inline void ll_mpi_disable_dma(MPI_TypeDef *mpi)
 {
     CLEAR_BIT(mpi->CR, MPI_CR_DMAE);
 }
 
+/**
+ * @brief Set the value driven by the bus hold function (CR.HOLD).
+ * @param[in] mpi   MPI instance pointer.
+ * @param[in] value Hold value, 0 or 1.
+ */
 static inline void ll_mpi_set_hold_value(MPI_TypeDef *mpi, uint32_t value)
 {
     MODIFY_REG(mpi->CR, MPI_CR_HOLD, value ? MPI_CR_HOLD : 0UL);
 }
 
+/**
+ * @brief Enable/disable the bus hold function (CR.HOLDE).
+ * @param[in] mpi MPI instance pointer.
+ * @param[in] en  1 = enable the hold function, 0 = disable it.
+ */
 static inline void ll_mpi_set_hold_enable(MPI_TypeDef *mpi, uint32_t en)
 {
     MODIFY_REG(mpi->CR, MPI_CR_HOLDE, en ? MPI_CR_HOLDE : 0UL);
@@ -261,50 +360,81 @@ static inline void ll_mpi_set_hold_enable(MPI_TypeDef *mpi, uint32_t en)
  * Write Protection
  *============================================================================*/
 
+/**
+ * @brief Clear the write-protect bit so writes are allowed (CR.WP = 0).
+ * @param[in] mpi MPI instance pointer.
+ */
 static inline void ll_mpi_enable_write(MPI_TypeDef *mpi)
 {
     CLEAR_BIT(mpi->CR, MPI_CR_WP);
 }
 
+/**
+ * @brief Set the write-protect bit (CR.WP = 1).
+ * @param[in] mpi MPI instance pointer.
+ */
 static inline void ll_mpi_disable_write(MPI_TypeDef *mpi)
 {
     SET_BIT(mpi->CR, MPI_CR_WP);
 }
 
+/**
+ * @brief Enable/disable write protection (CR.WPE).
+ * @param[in] mpi MPI instance pointer.
+ * @param[in] en  1 = enable write protection, 0 = disable it.
+ */
 static inline void ll_mpi_set_write_protect_enable(MPI_TypeDef *mpi, uint32_t en)
 {
     MODIFY_REG(mpi->CR, MPI_CR_WPE, en ? MPI_CR_WPE : 0UL);
 }
 
-/** @} */
-
 /*==============================================================================
  * Basic Control
  *============================================================================*/
 
+/**
+ * @brief Enable the MPI controller (CR.EN = 1).
+ * @param[in] mpi MPI instance pointer.
+ */
 static inline void ll_mpi_enable(MPI_TypeDef *mpi)
 {
     SET_BIT(mpi->CR, MPI_CR_EN);
 }
 
+/**
+ * @brief Disable the MPI controller (CR.EN = 0).
+ * @param[in] mpi MPI instance pointer.
+ */
 static inline void ll_mpi_disable(MPI_TypeDef *mpi)
 {
     CLEAR_BIT(mpi->CR, MPI_CR_EN);
 }
 
+/**
+ * @brief Check whether the MPI controller is enabled (CR.EN).
+ * @param[in] mpi MPI instance pointer.
+ * @return 1 when the controller is enabled, 0 otherwise.
+ */
 static inline uint32_t ll_mpi_is_enabled(MPI_TypeDef *mpi)
 {
     return READ_BIT(mpi->CR, MPI_CR_EN) ? 1UL : 0UL;
 }
 
 /**
- * @brief Get data register for indirect read/write
+ * @brief Read the data register (DR) of an indirect transfer.
+ * @param[in] mpi MPI instance pointer.
+ * @return Data word received from the device.
  */
 static inline uint32_t ll_mpi_read_data(MPI_TypeDef *mpi)
 {
     return READ_REG(mpi->DR);
 }
 
+/**
+ * @brief Write the data register (DR) of an indirect transfer.
+ * @param[in] mpi  MPI instance pointer.
+ * @param[in] data Data word to push into the transfer FIFO.
+ */
 static inline void ll_mpi_write_data(MPI_TypeDef *mpi, uint32_t data)
 {
     WRITE_REG(mpi->DR, data);
@@ -325,11 +455,12 @@ static inline void ll_mpi_set_fixed_latency(MPI_TypeDef *mpi, uint32_t en)
  *============================================================================*/
 
 /**
- * @brief Configure CS timing parameters (in MPI clock cycles)
- * @param cslmax  CS low max
- * @param cslmin  CS low min
- * @param cshmin  CS high min
- * @param trcmin  TRC min
+ * @brief Configure the chip-select timing in MPI clock cycles (DCR).
+ * @param[in] mpi    MPI instance pointer.
+ * @param[in] cslmax Maximum CS low time (CSLMAX).
+ * @param[in] cslmin Minimum CS low time (CSLMIN).
+ * @param[in] cshmin Minimum CS high time (CSHMIN).
+ * @param[in] trcmin Minimum time between two read commands (TRCMIN).
  */
 static inline void ll_mpi_set_cs_timing(MPI_TypeDef *mpi, uint32_t cslmax, uint32_t cslmin,
                                         uint32_t cshmin, uint32_t trcmin)
@@ -342,16 +473,6 @@ static inline void ll_mpi_set_cs_timing(MPI_TypeDef *mpi, uint32_t cslmax, uint3
                MAKE_REG_VAL(cshmin, MPI_DCR_CSHMIN_Msk, MPI_DCR_CSHMIN_Pos));
     MODIFY_REG(mpi->DCR, MPI_DCR_TRCMIN,
                MAKE_REG_VAL(trcmin, MPI_DCR_TRCMIN_Msk, MPI_DCR_TRCMIN_Pos));
-}
-
-/**
- * @brief Enable/disable the Xccela legacy protocol (DCR.XLEGACY).
- * @param[in] mpi MPI instance pointer.
- * @param[in] en  Non-zero to enable Xccela legacy mode, zero to disable it.
- */
-static inline void ll_mpi_set_xlegacy(MPI_TypeDef *mpi, uint32_t en)
-{
-    MODIFY_REG(mpi->DCR, MPI_DCR_XLEGACY, en ? MPI_DCR_XLEGACY : 0UL);
 }
 
 /**
@@ -398,21 +519,45 @@ static inline void ll_mpi_set_clock_div(MPI_TypeDef *mpi, uint8_t div)
     MODIFY_REG(mpi->PSCLR, MPI_PSCLR_DIV, div);
 }
 
+/*==============================================================================
+ * Status & Interrupt
+ *============================================================================*/
+
+/**
+ * @brief Check whether a transfer is in progress (SR.BUSY).
+ * @param[in] mpi MPI instance pointer.
+ * @return 1 while the controller is busy, 0 otherwise.
+ */
 static inline uint32_t ll_mpi_is_busy(MPI_TypeDef *mpi)
 {
     return READ_BIT(mpi->SR, MPI_SR_BUSY) ? 1UL : 0UL;
 }
 
+/**
+ * @brief Read the row-boundary interrupt flag (SR.RBXF).
+ * @param[in] mpi MPI instance pointer.
+ * @return 1 when the flag is set, 0 otherwise.
+ */
 static inline uint32_t ll_mpi_get_row_boundary_flag(MPI_TypeDef *mpi)
 {
     return READ_BIT(mpi->SR, MPI_SR_RBXF) ? 1UL : 0UL;
 }
 
+/**
+ * @brief Read the chip-select violation flag (SR.CSVF).
+ * @param[in] mpi MPI instance pointer.
+ * @return 1 when the flag is set, 0 otherwise.
+ */
 static inline uint32_t ll_mpi_get_cs_violation_flag(MPI_TypeDef *mpi)
 {
     return READ_BIT(mpi->SR, MPI_SR_CSVF) ? 1UL : 0UL;
 }
 
+/**
+ * @brief Read the status match flag (SR.SMF).
+ * @param[in] mpi MPI instance pointer.
+ * @return 1 when the flag is set, 0 otherwise.
+ */
 static inline uint32_t ll_mpi_get_status_match_flag(MPI_TypeDef *mpi)
 {
     return READ_BIT(mpi->SR, MPI_SR_SMF) ? 1UL : 0UL;
@@ -432,21 +577,38 @@ static inline uint32_t ll_mpi_get_fifo_underflow_flag(MPI_TypeDef *mpi)
  * Status & Interrupt
  *============================================================================*/
 
+/**
+ * @brief Read the transfer complete flag (SR.TCF).
+ * @param[in] mpi MPI instance pointer.
+ * @return 1 when the flag is set, 0 otherwise.
+ */
 static inline uint32_t ll_mpi_get_transfer_complete_flag(MPI_TypeDef *mpi)
 {
     return READ_BIT(mpi->SR, MPI_SR_TCF) ? 1UL : 0UL;
 }
 
+/**
+ * @brief Clear the row-boundary flag (SCR.RBXFC = 1).
+ * @param[in] mpi MPI instance pointer.
+ */
 static inline void ll_mpi_clear_row_boundary_flag(MPI_TypeDef *mpi)
 {
     WRITE_REG(mpi->SCR, MPI_SCR_RBXFC);
 }
 
+/**
+ * @brief Clear the chip-select violation flag (SCR.CSVFC = 1).
+ * @param[in] mpi MPI instance pointer.
+ */
 static inline void ll_mpi_clear_cs_violation_flag(MPI_TypeDef *mpi)
 {
     WRITE_REG(mpi->SCR, MPI_SCR_CSVFC);
 }
 
+/**
+ * @brief Clear the status match flag (SCR.SMFC = 1).
+ * @param[in] mpi MPI instance pointer.
+ */
 static inline void ll_mpi_clear_status_match_flag(MPI_TypeDef *mpi)
 {
     WRITE_REG(mpi->SCR, MPI_SCR_SMFC);
@@ -462,6 +624,10 @@ static inline void ll_mpi_clear_fifo_underflow_flag(MPI_TypeDef *mpi)
     WRITE_REG(mpi->SCR, MPI_SCR_FUFC);
 }
 
+/**
+ * @brief Clear the transfer complete flag (SCR.TCFC = 1).
+ * @param[in] mpi MPI instance pointer.
+ */
 static inline void ll_mpi_clear_transfer_complete_flag(MPI_TypeDef *mpi)
 {
     WRITE_REG(mpi->SCR, MPI_SCR_TCFC);
@@ -472,16 +638,24 @@ static inline void ll_mpi_clear_transfer_complete_flag(MPI_TypeDef *mpi)
  *============================================================================*/
 
 /**
- * @brief Execute indirect read/write command on specified CS
- * @param cs    Chip select (1 or 2)
- * @param cmd   Command byte
- * @param addr  Address
- * @param alt   Alternate bytes
- * @param dummy Dummy cycles
- * @param len   Data length in bytes (1..2^20)
- * @note DLR.DLEN stores len-1: the reference manual defines value n as
- *       transferring n+1 bytes (0 means one byte). Invalid chip selects and a
+ * @brief Configure one indirect read/write command slot (CMDRx/ARx/ABRx/DLRx/CCRx).
+ * @note Only a write to CMDR1 starts a command sequence. Configuring slot 2
+ *       (CMDR2) just loads command 2, which the controller issues after command 1
+ *       with a TI2 gap once CR.CMD2E is set; it never starts a transfer on its
+ *       own, so a caller waiting for completion after selecting slot 2 waits
+ *       forever. Use @ref ll_mpi_enable_command2 and trigger the sequence by
+ *       writing CMDR1 (see @ref ll_mpi_set_command_byte).
+ * @note DLR.DLEN stores len - 1: the reference manual defines value n as
+ *       transferring n + 1 bytes (0 means one byte). Invalid command slots and a
  *       zero length are ignored.
+ * @param[in] mpi   MPI instance pointer.
+ * @param[in] cs    Command slot, one of @ref LL_MPI_CS_1 / @ref LL_MPI_CS_2
+ *                  (CMDR1/CMDR2, not a physical chip select).
+ * @param[in] cmd   Command byte written to CMDR.
+ * @param[in] addr  Address written to AR.
+ * @param[in] alt   Alternate bytes written to ABR.
+ * @param[in] dummy Number of dummy cycles (CCR.DCYC).
+ * @param[in] len   Transfer length in bytes, 1..2^20.
  */
 static inline void ll_mpi_set_command(MPI_TypeDef *mpi, uint32_t cs, uint8_t cmd, uint32_t addr,
                                       uint8_t alt, uint8_t dummy, uint32_t len)
@@ -515,9 +689,9 @@ static inline void ll_mpi_set_command(MPI_TypeDef *mpi, uint32_t cs, uint8_t cmd
 }
 
 /**
- * @brief Set the command byte for a chip select (CMDRx).
+ * @brief Set the command byte for a command slot (CMDRx).
  * @param[in] mpi MPI instance pointer.
- * @param[in] cs  Chip select, 1 or 2.
+ * @param[in] cs  Command slot, 1 or 2 (CMDR1/CMDR2).
  * @param[in] cmd Command byte.
  */
 static inline void ll_mpi_set_command_byte(MPI_TypeDef *mpi, uint32_t cs, uint8_t cmd)
@@ -533,9 +707,9 @@ static inline void ll_mpi_set_command_byte(MPI_TypeDef *mpi, uint32_t cs, uint8_
 }
 
 /**
- * @brief Set the address for a chip select (ARx).
+ * @brief Set the address for a command slot (ARx).
  * @param[in] mpi  MPI instance pointer.
- * @param[in] cs   Chip select, 1 or 2.
+ * @param[in] cs   Command slot, 1 or 2 (CMDR1/CMDR2).
  * @param[in] addr Address value.
  */
 static inline void ll_mpi_set_address(MPI_TypeDef *mpi, uint32_t cs, uint32_t addr)
@@ -551,9 +725,9 @@ static inline void ll_mpi_set_address(MPI_TypeDef *mpi, uint32_t cs, uint32_t ad
 }
 
 /**
- * @brief Set the alternate bytes for a chip select (ABRx).
+ * @brief Set the alternate bytes for a command slot (ABRx).
  * @param[in] mpi MPI instance pointer.
- * @param[in] cs  Chip select, 1 or 2.
+ * @param[in] cs  Command slot, 1 or 2 (CMDR1/CMDR2).
  * @param[in] alt Alternate byte value.
  */
 static inline void ll_mpi_set_alt_bytes(MPI_TypeDef *mpi, uint32_t cs, uint32_t alt)
@@ -569,11 +743,11 @@ static inline void ll_mpi_set_alt_bytes(MPI_TypeDef *mpi, uint32_t cs, uint32_t 
 }
 
 /**
- * @brief Set the data length for a chip select (DLRx.DLEN, stores len-1).
- * @note DLR.DLEN stores len-1: the reference manual defines value n as
- *       transferring n+1 bytes (0 means one byte).
+ * @brief Set the data length for a command slot (DLRx.DLEN, stores len-1).
+ * @note DLR.DLEN stores len-1: the reference manual defines value n as transferring
+ *       n+1 bytes (0 means one byte).
  * @param[in] mpi MPI instance pointer.
- * @param[in] cs  Chip select, 1 or 2.
+ * @param[in] cs  Command slot, 1 or 2 (CMDR1/CMDR2).
  * @param[in] len Data length in bytes (must be > 0).
  */
 static inline void ll_mpi_set_data_length(MPI_TypeDef *mpi, uint32_t cs, uint32_t len)
@@ -591,9 +765,10 @@ static inline void ll_mpi_set_data_length(MPI_TypeDef *mpi, uint32_t cs, uint32_
 }
 
 /**
- * @brief Write the raw communication configuration register (CCR) for a chip select.
+ * @brief Write the raw communication configuration register (CCR) for a chip
+ *        select.
  * @param[in] mpi MPI instance pointer.
- * @param[in] cs  Chip select, 1 or 2.
+ * @param[in] cs  Command slot, 1 or 2 (CMDR1/CMDR2).
  * @param[in] ccr Raw CCR value (pre-encoded protocol fields).
  */
 static inline void ll_mpi_write_command_config(MPI_TypeDef *mpi, uint32_t cs, uint32_t ccr)
@@ -609,9 +784,10 @@ static inline void ll_mpi_write_command_config(MPI_TypeDef *mpi, uint32_t cs, ui
 }
 
 /**
- * @brief Configure the communication configuration register (CCR) for a chip select.
+ * @brief Configure the communication configuration register (CCR) for a chip
+ *        select.
  * @param[in] mpi MPI instance pointer.
- * @param[in] cs Chip select, 1 or 2.
+ * @param[in] cs Command slot, 1 or 2 (CMDR1/CMDR2).
  * @param[in] imode Instruction mode.
  * @param[in] admode Address mode.
  * @param[in] adsize Address size.
@@ -735,11 +911,18 @@ static inline void ll_mpi_set_ahb_write_config(MPI_TypeDef *mpi, uint32_t ccr)
  *============================================================================*/
 
 /**
- * @brief Flush FIFO
+ * @brief Flush both TX and RX FIFOs (FIFOCR.TXCLR, FIFOCR.RXCLR).
+ * @note RXCLR (bit 0) and TXCLR (bit 8) are two independent write-1-to-clear
+ *       commands. TXSLOTS (bits 14:10) holds the TX FIFO DMA request threshold
+ *       and must be preserved, while RXE/TXF (bits 1 and 9) are read-only
+ *       status bits and are not written back.
+ * @param[in] mpi MPI instance pointer.
  */
 static inline void ll_mpi_flush_fifo(MPI_TypeDef *mpi)
 {
-    WRITE_REG(mpi->FIFOCR, LL_MPI_FIFOCR_FLUSH);
+    uint32_t fifocr = READ_REG(mpi->FIFOCR) & MPI_FIFOCR_TXSLOTS;
+
+    WRITE_REG(mpi->FIFOCR, fifocr | LL_MPI_FIFOCR_RX_CLR | LL_MPI_FIFOCR_TX_CLR);
 }
 
 /**
@@ -753,11 +936,21 @@ static inline void ll_mpi_set_fifo_tx_slots(MPI_TypeDef *mpi, uint32_t slots)
                MAKE_REG_VAL(slots, MPI_FIFOCR_TXSLOTS_Msk, MPI_FIFOCR_TXSLOTS_Pos));
 }
 
+/**
+ * @brief Check whether the TX FIFO is full (FIFOCR.TXF).
+ * @param[in] mpi MPI instance pointer.
+ * @return 1 when the TX FIFO is full, 0 otherwise.
+ */
 static inline uint32_t ll_mpi_is_tx_fifo_full(MPI_TypeDef *mpi)
 {
     return READ_BIT(mpi->FIFOCR, MPI_FIFOCR_TXF) ? 1UL : 0UL;
 }
 
+/**
+ * @brief Check whether the RX FIFO is empty (FIFOCR.RXE).
+ * @param[in] mpi MPI instance pointer.
+ * @return 1 when the RX FIFO is empty, 0 otherwise.
+ */
 static inline uint32_t ll_mpi_is_rx_fifo_empty(MPI_TypeDef *mpi)
 {
     return READ_BIT(mpi->FIFOCR, MPI_FIFOCR_RXE) ? 1UL : 0UL;
@@ -799,7 +992,7 @@ static inline void ll_mpi_set_rx_clk_invert(MPI_TypeDef *mpi, uint32_t invert)
 }
 
 /**
- * @brief Set the DQS delay (MISCR.DQSDLY).
+ * @brief Set the DQS delay of the receive path (MISCR.DQSDLY).
  * @param[in] mpi MPI instance pointer.
  * @param[in] dly DQS delay value.
  */
@@ -906,11 +1099,21 @@ static inline void ll_mpi_set_comm_interval(MPI_TypeDef *mpi, uint32_t val)
     WRITE_REG(mpi->CIR, val & (MPI_CIR_INTERVAL2 | MPI_CIR_INTERVAL1));
 }
 
+/**
+ * @brief Set the status match value (SMR).
+ * @param[in] mpi   MPI instance pointer.
+ * @param[in] value Value compared against the device status word.
+ */
 static inline void ll_mpi_set_status_match_value(MPI_TypeDef *mpi, uint32_t value)
 {
     WRITE_REG(mpi->SMR, value);
 }
 
+/**
+ * @brief Set the status match mask (SMKR).
+ * @param[in] mpi  MPI instance pointer.
+ * @param[in] mask Bits set in the mask are compared, cleared bits are ignored.
+ */
 static inline void ll_mpi_set_status_match_mask(MPI_TypeDef *mpi, uint32_t mask)
 {
     WRITE_REG(mpi->SMKR, mask);
@@ -926,6 +1129,11 @@ static inline void ll_mpi_set_timing(MPI_TypeDef *mpi, uint32_t val)
     WRITE_REG(mpi->TIMR, val);
 }
 
+/**
+ * @brief Read the watchdog timeout flag (WDTR.TOF).
+ * @param[in] mpi MPI instance pointer.
+ * @return 1 when the watchdog timed out, 0 otherwise.
+ */
 static inline uint32_t ll_mpi_get_watchdog_timeout_flag(MPI_TypeDef *mpi)
 {
     return READ_BIT(mpi->WDTR, MPI_WDTR_TOF) ? 1UL : 0UL;
@@ -1057,6 +1265,11 @@ static inline void ll_mpi_set_apm32_tcphr(MPI_TypeDef *mpi, uint32_t tcphr)
                MAKE_REG_VAL(tcphr, MPI_APM32CR_TCPHR_Msk, MPI_APM32CR_TCPHR_Pos));
 }
 
+/**
+ * @brief Set the loop-command count of the command 2 transfer (CR2.LOOP).
+ * @param[in] mpi  MPI instance pointer.
+ * @param[in] loop Loop count value.
+ */
 static inline void ll_mpi_set_loop_command(MPI_TypeDef *mpi, uint32_t loop)
 {
     MODIFY_REG(mpi->CR2, MPI_CR2_LOOP,

@@ -15,6 +15,15 @@ extern "C" {
 #endif
 
 /**
+ * @file ll_sdmmc.h
+ * @brief Header-only low-level SD/MMC controller (SDMMC) APIs for SF32LB52x.
+ *
+ *        The controller drives SD/MMC/eMMC cards over 1/4/8-wire buses, with a
+ *        command/response engine, block/stream data transfer, optional CE-ATA mode
+ *        and an AHB cache for read acceleration.
+ */
+
+/**
  * @brief Disable the Command Complete Signal (CCR.CCS_DISABLE, CE-ATA).
  * @param[in] SDx SD instance pointer.
  */
@@ -109,15 +118,6 @@ static inline void ll_sdmmc_start_cmd(SD_TypeDef *SDx)
 {
     SET_BIT(SDx->CCR, SD_CCR_CMD_START);
 }
-
-/**
- * @file ll_sdmmc.h
- * @brief Header-only low-level SD/MMC controller (SDMMC) APIs for SF32LB52x.
- *
- * The controller drives SD/MMC/eMMC cards over 1/4/8-wire buses, with a
- * command/response engine, block/stream data transfer, optional CE-ATA mode
- * and an AHB cache for read acceleration.
- */
 
 /*==============================================================================
  * Command Path (CCR / CAR / RIR / RARx)
@@ -244,7 +244,7 @@ static inline uint32_t ll_sdmmc_get_block_tran_num(SD_TypeDef *SDx)
  * @brief Set the data length (DLR.DATA_LEN, value - 1, multiple of block size).
  * @param[in] SDx  SD instance pointer.
  * @param[in] len  Data length in bytes minus 1 (16-bit field, 0x0..0xFFFF;
- *                 see UM52 DLR.DATA_LEN, max transfer 63.5 KB).
+ *                 max transfer 63.5 KB).
  */
 static inline void ll_sdmmc_set_data_len(SD_TypeDef *SDx, uint32_t len)
 {
@@ -394,8 +394,10 @@ static inline void ll_sdmmc_disable_irq(SD_TypeDef *SDx, uint32_t mask)
 #define LL_SDMMC_IRQ_CARD_REMOVE      SD_IER_CARD_REMOVE_INT_MASK
 #define LL_SDMMC_IRQ_SDIO             SD_IER_SDIO_MASK
 #define LL_SDMMC_IRQ_CACHE_ERR        SD_IER_CACHE_ERR_INT_MASK
+/** @} */
+
 /*==============================================================================
- * Debug & Misc (TOR / DBGR1 / DBGR2 / DSR)
+ * Debug, Timeout & IRQ Mask (TOR / DBGRx / IER)
  *============================================================================*/
 
 /**
@@ -407,8 +409,6 @@ static inline void ll_sdmmc_set_timeout(SD_TypeDef *SDx, uint32_t count)
 {
     WRITE_REG(SDx->TOR, count);
 }
-
-/** @} */
 
 /**
  * @brief Get the interrupt mask register (IER).
@@ -782,7 +782,7 @@ static inline void ll_sdmmc_set_clk_config(SD_TypeDef *SDx, uint32_t half)
  */
 static inline void ll_sdmmc_cache_flush(SD_TypeDef *SDx)
 {
-    SET_BIT(SDx->CASR, SD_CASR_CACHE_FLUSH);
+    WRITE_REG(SDx->CASR, SD_CASR_CACHE_FLUSH);
 }
 
 /**
@@ -801,7 +801,7 @@ static inline uint32_t ll_sdmmc_is_cache_busy(SD_TypeDef *SDx)
  */
 static inline void ll_sdmmc_clear_sd_busy(SD_TypeDef *SDx)
 {
-    SET_BIT(SDx->CASR, SD_CASR_SD_BUSY);
+    WRITE_REG(SDx->CASR, SD_CASR_SD_BUSY);
 }
 
 /**
@@ -810,7 +810,7 @@ static inline void ll_sdmmc_clear_sd_busy(SD_TypeDef *SDx)
  */
 static inline void ll_sdmmc_request_sd_access(SD_TypeDef *SDx)
 {
-    SET_BIT(SDx->CASR, SD_CASR_SD_REQ);
+    WRITE_REG(SDx->CASR, SD_CASR_SD_REQ);
 }
 
 /*==============================================================================
@@ -854,7 +854,8 @@ static inline void ll_sdmmc_cache_to_disable(SD_TypeDef *SDx)
 }
 
 /**
- * @brief Force the cache to finish reads before new fetches (CACR.CACHE_FORCE_READ).
+ * @brief Force the cache to finish reads before new fetches
+ *        (CACR.CACHE_FORCE_READ).
  * @param[in] SDx SD instance pointer.
  */
 static inline void ll_sdmmc_cache_force_read(SD_TypeDef *SDx)

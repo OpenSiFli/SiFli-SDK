@@ -15,6 +15,19 @@ extern "C" {
 #endif
 
 /**
+ * @file ll_pdm.h
+ * @brief Header-only low-level PDM-to-PCM (PDM) APIs for SF32LB52x.
+ *
+ * The PDM module decimates one/two PDM microphone bitstreams into PCM data
+ * through a processing chain: SINC filter, high-pass filter (HPF), PGA gain
+ * stage and low-pass filter (LPF), then feeds a FIFO readable via AHB or DMA.
+ */
+
+/*==============================================================================
+ * Channel Control (CFG0)
+ *============================================================================*/
+
+/**
  * @brief Swap the right and left channels (CFG0.SWAP_EN).
  * @param[in] PDMx PDM instance pointer.
  */
@@ -108,17 +121,8 @@ static inline void ll_pdm_select_clock(PDM_TypeDef *PDMx, uint32_t use_dll)
                use_dll ? PDM_CFG0_CLK_SEL : 0U);
 }
 
-/**
- * @file ll_pdm.h
- * @brief Header-only low-level PDM-to-PCM (PDM) APIs for SF32LB52x.
- *
- * The PDM module decimates one/two PDM microphone bitstreams into PCM data
- * through a processing chain: SINC filter, high-pass filter (HPF), PGA gain
- * stage and low-pass filter (LPF), then feeds a FIFO readable via AHB or DMA.
- */
-
 /*==============================================================================
- * Core Control (CFG0)
+ * Core Enable & Sample Delay (CFG0)
  *============================================================================*/
 
 /**
@@ -176,6 +180,10 @@ static inline void ll_pdm_set_buf_delay(PDM_TypeDef *PDMx, uint32_t dly)
                MAKE_REG_VAL(dly, PDM_CFG1_BUF_DLY_Msk, PDM_CFG1_BUF_DLY_Pos));
 }
 
+/*==============================================================================
+ * SINC Filter (SINC_CFG)
+ *============================================================================*/
+
 /**
  * @brief Select the SINC filter order (SINC_CFG.SINC_ORDER_SEL).
  * @param[in] PDMx  PDM instance pointer.
@@ -187,10 +195,6 @@ static inline void ll_pdm_set_sinc_order(PDM_TypeDef *PDMx, uint32_t order)
                order ? PDM_SINC_CFG_SINC_ORDER_SEL : 0U);
 }
 
-/*==============================================================================
- * SINC Filter (SINC_CFG)
- *============================================================================*/
-
 /**
  * @brief Set the SINC decimation rate (SINC_CFG.SINC_RATE).
  * @param[in] PDMx  PDM instance pointer.
@@ -201,6 +205,10 @@ static inline void ll_pdm_set_sinc_rate(PDM_TypeDef *PDMx, uint32_t rate)
     MODIFY_REG(PDMx->SINC_CFG, PDM_SINC_CFG_SINC_RATE,
                MAKE_REG_VAL(rate, PDM_SINC_CFG_SINC_RATE_Msk, PDM_SINC_CFG_SINC_RATE_Pos));
 }
+
+/*==============================================================================
+ * High-Pass Filter (HPF_CFG)
+ *============================================================================*/
 
 /**
  * @brief Reset the high-pass filter (HPF_CFG.HPF_RST).
@@ -238,10 +246,6 @@ static inline void ll_pdm_hpf_enable(PDM_TypeDef *PDMx)
     CLEAR_BIT(PDMx->HPF_CFG, PDM_HPF_CFG_HPF_BYPASS);
 }
 
-/*==============================================================================
- * High-Pass Filter (HPF_CFG)
- *============================================================================*/
-
 /**
  * @brief Set the HPF coefficient (HPF_CFG.HPF_COEFF).
  * @param[in] PDMx PDM instance pointer.
@@ -253,6 +257,10 @@ static inline void ll_pdm_set_hpf_coeff(PDM_TypeDef *PDMx, uint32_t coeff)
                MAKE_REG_VAL(coeff, PDM_HPF_CFG_HPF_COEFF_Msk, PDM_HPF_CFG_HPF_COEFF_Pos));
 }
 
+/*==============================================================================
+ * PGA Gain (PGA_CFG)
+ *============================================================================*/
+
 /**
  * @brief Set the right-channel PGA gain (PGA_CFG.PGA_GAIN_R).
  * @param[in] PDMx PDM instance pointer.
@@ -263,10 +271,6 @@ static inline void ll_pdm_set_pga_gain_r(PDM_TypeDef *PDMx, uint32_t gain)
     MODIFY_REG(PDMx->PGA_CFG, PDM_PGA_CFG_PGA_GAIN_R,
                MAKE_REG_VAL(gain, PDM_PGA_CFG_PGA_GAIN_R_Msk, PDM_PGA_CFG_PGA_GAIN_R_Pos));
 }
-
-/*==============================================================================
- * PGA Gain (PGA_CFG)
- *============================================================================*/
 
 /**
  * @brief Set the left-channel PGA gain (PGA_CFG.PGA_GAIN_L).
@@ -318,6 +322,10 @@ static inline void ll_pdm_lpf_ds_disable(PDM_TypeDef *PDMx)
 {
     CLEAR_BIT(PDMx->LPF_CFG6, PDM_LPF_CFG6_LPF_DS);
 }
+
+/*==============================================================================
+ * FIFO Configuration & Data (FIFO_CFG / DATA_L / DATA_R)
+ *============================================================================*/
 
 /**
  * @brief Exchange the left/right FIFO data order (FIFO_CFG.LR_CHG).
@@ -395,10 +403,6 @@ static inline void ll_pdm_set_byte_trunc(PDM_TypeDef *PDMx, uint32_t trunc)
     MODIFY_REG(PDMx->FIFO_CFG, PDM_FIFO_CFG_BYTE_TRUNC,
                MAKE_REG_VAL(trunc, PDM_FIFO_CFG_BYTE_TRUNC_Msk, PDM_FIFO_CFG_BYTE_TRUNC_Pos));
 }
-
-/*==============================================================================
- * FIFO Configuration & Data (FIFO_CFG / DATA_L / DATA_R)
- *============================================================================*/
 
 /**
  * @brief Combine left and right channels into one FIFO word (FIFO_CFG.BYTE_CON).
@@ -588,7 +592,7 @@ static inline void ll_pdm_unmask_it_overflow_r(PDM_TypeDef *PDMx)
  */
 static inline void ll_pdm_clear_flag_overflow_l(PDM_TypeDef *PDMx)
 {
-    SET_BIT(PDMx->INT_CLR, PDM_INT_CLR_INT_CLR_L);
+    WRITE_REG(PDMx->INT_CLR, PDM_INT_CLR_INT_CLR_L);
 }
 
 /**
@@ -597,7 +601,7 @@ static inline void ll_pdm_clear_flag_overflow_l(PDM_TypeDef *PDMx)
  */
 static inline void ll_pdm_clear_flag_overflow_r(PDM_TypeDef *PDMx)
 {
-    SET_BIT(PDMx->INT_CLR, PDM_INT_CLR_INT_CLR_R);
+    WRITE_REG(PDMx->INT_CLR, PDM_INT_CLR_INT_CLR_R);
 }
 
 #ifdef __cplusplus

@@ -260,7 +260,6 @@ static inline void ll_gpadc_config_slot(GPADC_TypeDef *GPADCx,
                ((cfg->slot_enable != 0U) ? GPADC_ADC_SLOT0_REG_SLOT_EN : 0U));
 }
 
-
 /**
  * @brief Read ADC_RDATA0 register.
  * @param[in] GPADCx GPADC instance pointer.
@@ -567,7 +566,7 @@ static inline void ll_gpadc_request_start(GPADC_TypeDef *GPADCx)
 /**
  * @brief Get currently converting slot index.
  * @param[in] GPADCx GPADC instance pointer.
- * @return CUR_SLOT field value in range 0..7.
+ * @return CUR_SLOT field value, 0..7 (8 slots).
  */
 static inline uint32_t ll_gpadc_get_current_slot(GPADC_TypeDef *GPADCx)
 {

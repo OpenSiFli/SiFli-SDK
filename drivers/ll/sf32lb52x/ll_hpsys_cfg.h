@@ -1224,8 +1224,8 @@ static inline uint32_t ll_cfg_get_lpirq_flag(HPSYS_CFG_TypeDef *CFGx, uint32_t i
 
 /**
  * @brief Clear the LCPU interrupt status flag (LPIRQ.IF0/IF1, write 1 to clear).
- * @note Both SEL0 and SEL1 (rw source-select fields) are preserved; only the
- *       target rw1c IF bit is written.
+ * @note Both SEL0 and SEL1 (rw source-select fields) are preserved; only the target
+ *       rw1c IF bit is written (writing 0 to the other IF bit is a no-op).
  * @param[in] CFGx HPSYS_CFG instance pointer.
  * @param[in] idx  Interrupt index, 0 or 1.
  */
@@ -1239,10 +1239,9 @@ static inline void ll_cfg_clear_lpirq_flag(HPSYS_CFG_TypeDef *CFGx, uint32_t idx
 
 /**
  * @brief Set the LCPU interrupt source selection (LPIRQ.SEL0/SEL1).
- * @note IF0/IF1 are rw1c (write 1 clears a pending flag). A plain read-modify-
- *       write would write a pending IF bit back as 1 and clear it, so both IF
- *       bits are forced to 0 here (a no-op for W1C) while the target rw SEL
- *       field is updated. The other SEL field is preserved.
+ * @note IF0/IF1 are rw1c; a plain read-modify-write would write a pending IF bit
+ *       back as 1 and clear it, so both IF bits are forced to 0 here (a no-op for
+ *       W1C) while the target rw SEL field is updated.
  * @param[in] CFGx HPSYS_CFG instance pointer.
  * @param[in] idx  Interrupt index, 0 or 1.
  * @param[in] sel  Source select (6 bits).

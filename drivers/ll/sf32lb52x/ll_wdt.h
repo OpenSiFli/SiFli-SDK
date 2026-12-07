@@ -18,8 +18,8 @@ extern "C" {
  * @file ll_wdt.h
  * @brief Header-only low-level Watchdog Timer (WDT) APIs for SF32LB52x.
  *
- * WDT features a 24-bit downcounter with configurable timeout and reset/interrupt
- * response modes.
+ *        WDT features a 24-bit downcounter with configurable timeout and reset/interrupt
+ *        response modes.
  */
 
 /** @defgroup LL_WDT_RESPONSE WDT Response Mode */
@@ -62,6 +62,8 @@ extern "C" {
 #define LL_WDT_WP_LOCK_VALUE   (0x58AB99FCUL)
 /** Write to WDT_WP to release write protection (see reference manual 9.5.2.2). */
 #define LL_WDT_WP_UNLOCK_VALUE (0x51FF8621UL)
+/** @} */
+
 /*==============================================================================
  * Timeout Configuration
  *============================================================================*/
@@ -133,8 +135,6 @@ static inline void ll_wdt_set_reset_length(WDT_TypeDef *wdt, uint32_t len)
                MAKE_REG_VAL(len, WDT_WDT_CR_RESET_LENGTH_Msk, WDT_WDT_CR_RESET_LENGTH_Pos));
 }
 
-/** @} */
-
 /*==============================================================================
  * Control
  *============================================================================*/
@@ -165,8 +165,8 @@ static inline void ll_wdt_disable(WDT_TypeDef *wdt)
 
 /**
  * @brief Feed (restart) the watchdog counter (write 0x76 to WDT_CCR).
- * @note In two-stage mode (LL_WDT_RESPONSE_INTERRUPT), feeding during the 2nd
- *       stage returns the WDT to the 1st stage (see reference manual 9.5.2).
+ * @note In two-stage mode (LL_WDT_RESPONSE_INTERRUPT), feeding during the 2nd stage
+ *       returns the WDT to the 1st stage (see reference manual 9.5.2).
  * @param[in] wdt WDT instance pointer.
  */
 static inline void ll_wdt_feed(WDT_TypeDef *wdt)
@@ -175,13 +175,13 @@ static inline void ll_wdt_feed(WDT_TypeDef *wdt)
 }
 
 /*==============================================================================
- * Interrupt
+ * Interrupt & Status
  *============================================================================*/
 
 /**
  * @brief Clear the WDT interrupt (WDT_ICR.int_clr, write 1 to clear).
- * @note In two-stage mode, clearing the interrupt returns the WDT to the 1st
- *       stage (see reference manual 9.5.2).
+ * @note In two-stage mode, clearing the interrupt returns the WDT to the 1st stage
+ *       (see reference manual 9.5.2).
  * @param[in] wdt WDT instance pointer.
  */
 static inline void ll_wdt_clear_interrupt(WDT_TypeDef *wdt)
@@ -241,16 +241,6 @@ static inline void ll_wdt_unlock(WDT_TypeDef *wdt)
 static inline uint32_t ll_wdt_is_write_protected(WDT_TypeDef *wdt)
 {
     return READ_BIT(wdt->WDT_WP, WDT_WDT_WP_WRPT_ST) ? 1UL : 0UL;
-}
-
-/**
- * @brief Read the write-protection response value (WDT_WP.wrpt).
- * @param[in] wdt WDT instance pointer.
- * @return Write-protection response value.
- */
-static inline uint32_t ll_wdt_get_write_protection_value(WDT_TypeDef *wdt)
-{
-    return GET_REG_VAL2(wdt->WDT_WP, WDT_WDT_WP_WRPT);
 }
 
 /**

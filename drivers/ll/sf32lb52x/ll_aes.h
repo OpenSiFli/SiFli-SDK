@@ -101,6 +101,10 @@ typedef struct
     uint32_t bypass;  /**< Bypass control, use @ref LL_AES_BYPASS_DISABLE or @ref LL_AES_BYPASS_ENABLE. */
 } ll_aes_core_config_t;
 
+/*==============================================================================
+ * Control & Status (COMMAND / SR)
+ *============================================================================*/
+
 /**
  * @brief Enable HASH auto clock gating (COMMAND.AUTO_GATE).
  * @param[in] AESx AES instance pointer.
@@ -136,10 +140,6 @@ static inline void ll_aes_hash_release_reset(AES_ACC_TypeDef *AESx)
 {
     CLEAR_BIT(AESx->COMMAND, AES_ACC_COMMAND_HASH_RESET);
 }
-
-/*==============================================================================
- * HASH control
- *============================================================================*/
 
 /**
  * @brief Start HASH accelerator (COMMAND.HASH_START, write 1 to trigger).
@@ -227,6 +227,10 @@ static inline void ll_aes_clear_irq(AES_ACC_TypeDef *AESx, uint32_t irq_mask)
     WRITE_REG(AESx->IRQ, irq_mask);
 }
 
+/*==============================================================================
+ * Interrupt control (SETTING.*_MASK, 0 = mask, 1 = unmask)
+ *============================================================================*/
+
 /**
  * @brief Enable HASH PAD_ERR interrupt (SETTING.HASH_PAD_ERR_MASK).
  * @param[in] AESx AES instance pointer.
@@ -262,10 +266,6 @@ static inline void ll_aes_hash_disable_it_bus_err(AES_ACC_TypeDef *AESx)
 {
     CLEAR_BIT(AESx->SETTING, AES_ACC_SETTING_HASH_BUS_ERR_MASK);
 }
-
-/*==============================================================================
- * HASH interrupt control (SETTING.HASH_*_MASK, 0=mask, 1=unmask)
- *============================================================================*/
 
 /**
  * @brief Enable HASH DONE interrupt (SETTING.HASH_DONE_MASK).
@@ -339,6 +339,10 @@ static inline void ll_aes_disable_it_done(AES_ACC_TypeDef *AESx)
     CLEAR_BIT(AESx->SETTING, AES_ACC_SETTING_DONE_IRQ_MASK);
 }
 
+/*==============================================================================
+ * Core configuration (AES_SETTING)
+ *============================================================================*/
+
 /**
  * @brief Configure AES core fields in AES_SETTING with one MODIFY_REG transaction.
  * @param[in] AESx AES instance pointer.
@@ -367,6 +371,10 @@ static inline void ll_aes_set_op_mode(AES_ACC_TypeDef *AESx, uint32_t enc)
     MODIFY_REG(AESx->AES_SETTING, AES_ACC_AES_SETTING_AES_OP_MODE,
                enc ? AES_ACC_AES_SETTING_AES_OP_MODE : 0UL);
 }
+
+/*==============================================================================
+ * DMA configuration
+ *============================================================================*/
 
 /**
  * @brief Set AES DMA input address register.
@@ -409,6 +417,10 @@ static inline void ll_aes_hash_set_dma_data_size(AES_ACC_TypeDef *AESx, uint32_t
     WRITE_REG(AESx->HASH_DMA_DATA, size);
 }
 
+/*==============================================================================
+ * IV / Key words
+ *============================================================================*/
+
 /**
  * @brief Set IV words to IV_W0..IV_W3.
  * @param[in] AESx AES instance pointer.
@@ -427,7 +439,9 @@ static inline void ll_aes_set_iv_words(AES_ACC_TypeDef *AESx,
  * @brief Set external key words to EXT_KEY_W0..EXT_KEY_W7.
  * @param[in] AESx AES instance pointer.
  * @param[in] key_words Pointer to key words.
- * @param[in] key_word_count Number of key words to write.
+ * @param[in] key_word_count Number of key words to write: 4, 6 or 8
+ *                            (AES-128/192/256). Must not exceed 8, the number
+ *                            of implemented EXT_KEY_Wn registers.
  */
 static inline void ll_aes_set_key_words(AES_ACC_TypeDef *AESx,
                                         const uint32_t *key_words,
@@ -442,8 +456,13 @@ static inline void ll_aes_set_key_words(AES_ACC_TypeDef *AESx,
     }
 }
 
+/*==============================================================================
+ * HASH configuration
+ *============================================================================*/
+
 /**
- * @brief Load HASH length from HASH_LEN_L/H registers (HASH_SETTING.HASH_LEN_LOAD, w1t).
+ * @brief Load HASH length from HASH_LEN_L/H registers (HASH_SETTING.HASH_LEN_LOAD,
+ *        w1t).
  * @param[in] AESx AES instance pointer.
  */
 static inline void ll_aes_hash_len_load(AES_ACC_TypeDef *AESx)
@@ -468,8 +487,7 @@ static inline void ll_aes_hash_iv_load(AES_ACC_TypeDef *AESx)
 static inline void ll_aes_hash_set_result_endian(AES_ACC_TypeDef *AESx, uint32_t endian)
 {
     MODIFY_REG(AESx->HASH_SETTING, AES_ACC_HASH_SETTING_RESULT_ENDIAN,
-               MAKE_REG_VAL(endian, AES_ACC_HASH_SETTING_RESULT_ENDIAN_Msk,
-                            AES_ACC_HASH_SETTING_RESULT_ENDIAN_Pos));
+               endian & AES_ACC_HASH_SETTING_RESULT_ENDIAN_Msk);
 }
 
 /**
@@ -519,10 +537,6 @@ static inline void ll_aes_hash_padding_disable(AES_ACC_TypeDef *AESx)
 {
     CLEAR_BIT(AESx->HASH_SETTING, AES_ACC_HASH_SETTING_DO_PADDING);
 }
-
-/*==============================================================================
- * HASH configuration
- *============================================================================*/
 
 /**
  * @brief Set HASH mode (HASH_SETTING.HASH_MODE).

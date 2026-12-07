@@ -118,6 +118,9 @@ static inline void ll_pinmux_config_pad(HPSYS_PINMUX_TypeDef *PINMUXx,
              HPSYS_PINMUX_PAD_SA00_FSEL_Msk) |
             cfg->input_en | cfg->pull | cfg->input_type | cfg->slew |
             cfg->drive;
+    /* MODIFY_REG writes SETMASK as-is: limit it to the fields of this API so a
+     * stray bit in a cfg field cannot reach POE or any other PAD bit. */
+    value &= mask;
 
     MODIFY_REG(*pad_reg, mask, value);
 }
@@ -139,9 +142,10 @@ static inline void ll_pinmux_config_drive(HPSYS_PINMUX_TypeDef *PINMUXx,
     }
 
     pad_reg = ll_pinmux_get_pad_reg(PINMUXx, pad_index);
+    /* MODIFY_REG writes SETMASK as-is, so keep only the drive field bits. */
     MODIFY_REG(*pad_reg,
                HPSYS_PINMUX_PAD_SA00_DS0_Msk | HPSYS_PINMUX_PAD_SA00_DS1_Msk,
-               drive);
+               drive & (HPSYS_PINMUX_PAD_SA00_DS0_Msk | HPSYS_PINMUX_PAD_SA00_DS1_Msk));
 }
 
 /**
@@ -161,7 +165,8 @@ static inline void ll_pinmux_set_slew_rate(HPSYS_PINMUX_TypeDef *PINMUXx,
     }
 
     pad_reg = ll_pinmux_get_pad_reg(PINMUXx, pad_index);
-    MODIFY_REG(*pad_reg, HPSYS_PINMUX_PAD_SA00_SR_Msk, slew);
+    MODIFY_REG(*pad_reg, HPSYS_PINMUX_PAD_SA00_SR_Msk,
+               slew & HPSYS_PINMUX_PAD_SA00_SR_Msk);
 }
 
 /**
@@ -182,7 +187,8 @@ static inline void ll_pinmux_set_input_type(HPSYS_PINMUX_TypeDef *PINMUXx,
     }
 
     pad_reg = ll_pinmux_get_pad_reg(PINMUXx, pad_index);
-    MODIFY_REG(*pad_reg, HPSYS_PINMUX_PAD_SA00_IS_Msk, input_type);
+    MODIFY_REG(*pad_reg, HPSYS_PINMUX_PAD_SA00_IS_Msk,
+               input_type & HPSYS_PINMUX_PAD_SA00_IS_Msk);
 }
 
 /**
@@ -262,7 +268,7 @@ static inline void ll_pinmux_config_pull(HPSYS_PINMUX_TypeDef *PINMUXx,
     pad_reg = ll_pinmux_get_pad_reg(PINMUXx, pad_index);
     MODIFY_REG(*pad_reg,
                HPSYS_PINMUX_PAD_SA00_PE_Msk | HPSYS_PINMUX_PAD_SA00_PS_Msk,
-               pull);
+               pull & (HPSYS_PINMUX_PAD_SA00_PE_Msk | HPSYS_PINMUX_PAD_SA00_PS_Msk));
 }
 
 /**
