@@ -2986,6 +2986,7 @@ def PrepareBuilding(env, has_libcpu=False, remove_components=[], buildlib=None):
 
     # register ptab tool
     env.Tool('ptab', toolpath=[os.path.dirname(__file__)])
+    env.Tool('ptm', toolpath=[os.path.dirname(__file__)])
 
 
     # add font converter builder
