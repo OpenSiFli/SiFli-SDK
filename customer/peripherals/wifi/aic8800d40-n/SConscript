@@ -82,13 +82,14 @@ CPPDEFINES = [
 ]
 
 # ---- Class B: Kconfig option mapping ----
-# Chip model: same D80N chip, u02 / u02c firmware sub-branch. The host library
-# picks the set at runtime by chip_sub_id, so the board only chooses what is
-# compiled into the image.
+# Chip family: D80N u02/u02c (the host library picks the set at runtime by
+# chip_sub_id), D80 5G for D40L-N, and 8800DW whose firmware branch is shared
+# with 8800DC. The board only chooses which sets are compiled into the image.
 chip_variants = [name for name in (
     'CHIP_SELECT_AIC8800D40N_U02_ONLY',
     'CHIP_SELECT_AIC8800D40N_U02C',
     'CHIP_SELECT_AIC8800D40L_N',
+    'CHIP_SELECT_AIC8800DW_N',
 ) if GetDepend(name)]
 if len(chip_variants) > 1:
     raise RuntimeError('Conflicting AIC8800 chip selections: ' + ', '.join(chip_variants))
@@ -106,6 +107,10 @@ if GetDepend('CHIP_SELECT_AIC8800D40N_U02C') or GetDepend('CHIP_SELECT_AIC8800D4
 # Legacy D40L-N uses the D80 5 GHz firmware set.
 if GetDepend('CHIP_SELECT_AIC8800D40L_N'):
     CPPDEFINES += ['CONFIG_AIC8800D80', 'CONFIG_AIC8800D80_H']
+
+# Legacy DW module; the firmware branch is shared with 8800DC.
+if GetDepend('CHIP_SELECT_AIC8800DW_N'):
+    CPPDEFINES += ['CONFIG_AIC8800DW']
 
 # Firmware load method: innermode(2) by default; flashmode(1)/filemode(0) need ptab/filesystem support.
 if GetDepend('AIC8800_FW_LOAD_FLASH'):

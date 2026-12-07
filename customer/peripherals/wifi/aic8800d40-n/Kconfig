@@ -8,34 +8,42 @@
 
 menu "AIC8800D40-N Parameter"
 
-    # Legacy board configdefault assignments require ordinary bool symbols.
+    # One firmware set per image. A choice keeps the members mutually exclusive;
+    # boards pick their default by reopening this named choice.
+    choice CHIP_SELECT_AIC8800
+        prompt "AIC8800 chip family"
+        default CHIP_SELECT_AIC8800D40N
 
-    # Keep the legacy option's both-firmware behavior for existing configs.
-    config CHIP_SELECT_AIC8800D40N
-        bool "AIC8800D40N (D80N, legacy U02 + U02C firmware set)"
-        depends on !CHIP_SELECT_AIC8800D40N_U02_ONLY && !CHIP_SELECT_AIC8800D40N_U02C && !CHIP_SELECT_AIC8800D40L_N
-        default y
-        help
-          Preserve firmware coverage of existing board configurations by
-          compiling both U02 and U02C firmware sets.
+        config CHIP_SELECT_AIC8800D40N
+            bool "AIC8800D40N (D80N, legacy U02 + U02C firmware set)"
+            help
+              Preserve firmware coverage of existing board configurations by
+              compiling both U02 and U02C firmware sets.
 
-    config CHIP_SELECT_AIC8800D40N_U02_ONLY
-        bool "AIC8800D40N (U02 firmware only)"
-        help
-          Use only for modules confirmed to have chip_sub_id == 1. Omits
-          the U02C firmware set to reduce image size.
+        config CHIP_SELECT_AIC8800D40N_U02_ONLY
+            bool "AIC8800D40N (U02 firmware only)"
+            help
+              Use only for modules confirmed to have chip_sub_id == 1. Omits
+              the U02C firmware set to reduce image size.
 
-    config CHIP_SELECT_AIC8800D40N_U02C
-        bool "AIC8800D40N (U02C module, U02 + U02C firmware set)"
-        help
-          D40N modules with chip_sub_id != 1 (U02C, e.g. D40LS-N2C).
-          Includes the base U02 firmware as required by the host interface.
+        config CHIP_SELECT_AIC8800D40N_U02C
+            bool "AIC8800D40N (U02C module, U02 + U02C firmware set)"
+            help
+              D40N modules with chip_sub_id != 1 (U02C, e.g. D40LS-N2C).
+              Includes the base U02 firmware as required by the host interface.
 
-    config CHIP_SELECT_AIC8800D40L_N
-        bool "AIC8800D40L-N (D80 chip, 5 GHz firmware)"
-        help
-          Preserve the legacy D40L-N board configuration using the D80
-          5 GHz firmware.
+        config CHIP_SELECT_AIC8800D40L_N
+            bool "AIC8800D40L-N (D80 chip, 5 GHz firmware)"
+            help
+              Preserve the legacy D40L-N board configuration using the D80
+              5 GHz firmware.
+
+        config CHIP_SELECT_AIC8800DW_N
+            bool "AIC8800DW (8800DW chip)"
+            help
+              Legacy DW module (8800DW chip). SConscript injects
+              CONFIG_AIC8800DW; the firmware branch is shared with 8800DC.
+    endchoice
 
     config AIC8800_USE_RT_WLAN
         bool "connect to RT-Thread Wi-Fi framework (rt_wlan + SDK netif)"

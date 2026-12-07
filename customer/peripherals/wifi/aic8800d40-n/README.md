@@ -25,17 +25,28 @@
 `customer/peripherals/wifi/aic8800d40-n/SConscript` 中：
 
 ```python
-if GetDepend('CHIP_SELECT_AIC8800D40N') or GetDepend('CHIP_SELECT_AIC8800D40N_U02C'):
+if (GetDepend('CHIP_SELECT_AIC8800D40N') or
+        GetDepend('CHIP_SELECT_AIC8800D40N_U02_ONLY') or
+        GetDepend('CHIP_SELECT_AIC8800D40N_U02C')):
     CPPDEFINES += ['CONFIG_AIC8800D80N']
-if GetDepend('CHIP_SELECT_AIC8800D40N_U02C'):
+if (GetDepend('CHIP_SELECT_AIC8800D40N') or
+        GetDepend('CHIP_SELECT_AIC8800D40N_U02C')):
     CPPDEFINES += ['CONFIG_AIC8800D80N_U02C']
+if GetDepend('CHIP_SELECT_AIC8800DW_N'):
+    CPPDEFINES += ['CONFIG_AIC8800DW']
 ```
 
-- `CHIP_SELECT_AIC8800D40N`（默认）：只编入 u02 固件，适合 `chip_sub_id == 1`（D40L-N）。
-- `CHIP_SELECT_AIC8800D40N_U02C`：额外编入 u02c 固件，适合 `chip_sub_id != 1`（如 D40LS-N2C），
-  额外 Flash 开销约 79KB（u02c 的 patch 21,888 + patch_tbl 640 + cinit 18,056 + calib 40,128 字节）。
-- 两个开关是同一颗 D80N 芯片的不同固件子分支，板级在 `Kconfig.board` 的
-  `if BOARD_USING_WIFI` 下用 `configdefault` 选一个即可；u02c 板会同时带上基础符号。
+- `CHIP_SELECT_AIC8800D40N`（legacy 默认）：同时编入 u02 + u02c，既有配置在两种
+  `chip_sub_id` 的模组上都能启动。
+- `CHIP_SELECT_AIC8800D40N_U02C`：与 legacy 固件覆盖相同，用于显式声明 u02c 板
+  （`chip_sub_id != 1`，如 D40LS-N2C）。
+- `CHIP_SELECT_AIC8800D40N_U02_ONLY`：只编入 u02，适合确认 `chip_sub_id == 1` 的板，
+  比 legacy 少约 79KB（u02c 的 patch 21,888 + patch_tbl 640 + cinit 18,056 +
+  calib 40,128 字节）。
+- `CHIP_SELECT_AIC8800D40L_N`：D80 5G 固件（`CONFIG_AIC8800D80` +
+  `CONFIG_AIC8800D80_H`）。
+- `CHIP_SELECT_AIC8800DW_N`：8800DW（`CONFIG_AIC8800DW`，固件与 8800DC 共用）。
+- 任一显式选项选中时 legacy 自动关闭；多个显式选项同时打开会被 SConscript 拒绝。
 
 ### 1.3 固件选择发生在哪一步（重要：不是 CIS）
 
@@ -90,8 +101,9 @@ if GetDepend('CHIP_SELECT_AIC8800D40N_U02C'):
   （SDK 的 arm-none-eabi 配置默认已带，无需额外配置）。
 - `CONFIG_RX_NOCOPY` 会改变 `sdio_def.h` 中 `aic_wifi_rxdata_t` 的成员布局，
   预编译库按“开启”编译，因此该宏在 `SConscript` 中写死，不可做成 Kconfig 选项。
-- 芯片型号宏 `CONFIG_AIC8800D80N` / `CONFIG_AIC8800D80N_U02C` 由
-  `CHIP_SELECT_AIC8800D40N` 映射注入，上层统一使用 D40-N 命名即可。
+- 芯片型号宏由芯片族选项映射注入：D40N 系列 → `CONFIG_AIC8800D80N`
+  （u02c 子分支再加 `CONFIG_AIC8800D80N_U02C`），D40L-N → `CONFIG_AIC8800D80` +
+  `CONFIG_AIC8800D80_H`，DW → `CONFIG_AIC8800DW`；上层统一使用 D40-N 命名即可。
 
 ### 2.2 SDIO 时钟固定 48MHz
 
