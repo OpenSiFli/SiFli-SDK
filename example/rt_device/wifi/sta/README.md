@@ -8,13 +8,22 @@
 
 ## 支持的开发板
 
-本示例可在以下开发板上运行：
+Wi-Fi 模块、SDIO 总线与上电/唤醒引脚都由板级配置决定，本示例不区分具体模块。以下开发板可直接运行：
 
-* sf32lb52-wlan-core
-* sf32lb56-wlan-core
-* sf32lb58-core
+* sf32lb52-wlan系列（SWT6621，单 wlan 设备）
+* sf32lb56-wlan系列（SWT6621，单 wlan 设备）
+* sf32lb58-core_n16r32n1_swt6621（SWT6621）
+* sf32lb58-core_n16r32n1_aic8800mc（AIC8800MC）
+* sf32lb58-core_n16r32n1_aic8800d40（AIC8800D40）
+* sf32lb55-lcd_n16r4n4（AIC8800D40-N，u02 固件）
+* sf32lb57-lcd_n16r8（AIC8800D40-N，u02c 固件）
 
 ## 代码执行逻辑
+
+启动时先从芯片 UID（efuse offset 0，128 bit）派生 STA MAC：
+* `02:00:00` + UID 的 FNV-1a 24 位哈希，经 `rt_wlan_set_mac()` 写入驱动 RAM，并同步 `w0` 的 hwaddr。
+* UID 读取失败或为全 0/全 FF 时保留驱动默认 MAC，只打印告警。
+
 app代码中调用wlan的rt_wlan_scan_sync接口，执行扫描操作
 * 扫描成功后输出 SSID、MAC、RSSI、信道等信息。
 
@@ -26,6 +35,8 @@ app代码中调用wlan的调用 rt_wlan_connect(ssid, password)，执行连接�
 * 使用 weather 命令发起 HTTP 请求（依赖 mbedTLS + lwIP）。
 
 ## 示例使用方法
+
+关于编译、下载的详细步骤，请参考[快速入门](/quickstart/get-started.md)的相关介绍。
 
 以 sf32lb52-wlan-core 为例：
 
@@ -43,72 +54,55 @@ app代码中调用wlan的调用 rt_wlan_connect(ssid, password)，执行连接�
 
 ### menuconfig 配置
 
-* 默认情况下已经配置好了
+默认配置已包含所需开关。板级项位于 `customer/boards/<board>/Kconfig.board`（`if BOARD_USING_WIFI` 内）和板级 `board.conf`，例程项位于本示例 `proj.conf`。
+
+1. **Wi-Fi 总开关（例程）**
+    - 宏开关：`CONFIG_BOARD_USING_WIFI`
+    - 作用：打开后由板级自动选择 Wi-Fi 模块、SDIO 总线和控制引脚，例程切换板卡不需要改代码
+
+2. **选择 Wi-Fi 模块（板级）**
+    - 路径：Select board peripherals
+    - 宏开关：`BSP_WIFI_SWT6621`（SWT6621）/ `AIC_WLAN_AIC8800D40N` + `CHIP_SELECT_AIC8800D40N`（u02）或 `CHIP_SELECT_AIC8800D40N_U02C`（u02c）（AIC8800D40-N）/ `WIFI_USING_AIC8800MC`（AIC8800MC）
+    - 作用：选择板载模块及对应驱动/固件
+
+3. **SDIO 总线（板级）**
+    - 路径：On-chip Peripherals → SDIO
+    - 宏开关：`BSP_USING_SDIO` + `BSP_USING_SDMMC1`（52/56-wlan）或 `BSP_USING_SDMMC2`（55/57-lcd、58-core）+ `SDIO*_CARD_MODE=2`
+    - 作用：指定模组挂载的 SDIO 控制器与卡模式（0=SDCARD / 1=EMMC / 2=SDIO）
+
+4. **上电/唤醒/复位引脚（板级）**
+    - 路径：Select board peripherals（SWT）/ Peripherals → Wi-Fi（AIC）
+    - 宏开关：SWT `WIFI_WAKEUP_OUT_PIN` / `WIFI_WAKEUP_IN_PIN` / `WIFI_POWER_PIN`；AIC `AIC_WIRELESS_PWR_GPIO` / `AIC_WIRELESS_CHIP_EN_GPIO` / `AIC_DEV_AIC8800_WLAN0_RST_GPIO`
+    - 作用：模组电源与唤醒/复位时序，`-1` 表示该脚未连接
+
+5. **板级 RTC（`board.conf`）**
+    - 宏开关：`CONFIG_BSP_USING_ONCHIP_RTC`
+    - 作用：wpa_supplicant 的 `gettimeofday()` 依赖 RTC 设备，未打开会在关联阶段断言
+
+6. **lwIP 协议栈（例程）**
+    - 路径：RTOS → RT-Thread Components → Network
+    - 宏开关：`RT_USING_LWIP` / `RT_USING_LWIP212`
+    - 作用：网络协议栈，固定使用 lwIP 2.1.2
+
+7. **RT-Thread Wi-Fi 框架（例程）**
+    - 路径：RTOS → RT-Thread Components → Device Drivers → Using WIFI
+    - 宏开关：`RT_USING_WIFI`
+    - 作用：提供 `rt_wlan_scan/connect` 等接口
+
+8. **wpa_supplicant（板级按模块选择）**
+    - 路径：Third party packages
+    - 宏开关：`PKG_USING_WPA_SUPPLICANT`
+    - 作用：SWT6621 通过该框架获取 Wi-Fi 状态；AIC 模组使用驱动自带 WPA，不需要该包
+
+9. **mbedTLS（例程）**
+    - 路径：Third party packages
+    - 宏开关：`PKG_USING_MBEDTLS`（weather 还依赖 `PKG_USING_MBEDTLS_USE_ALL_CERTS`、`PKG_USING_MBEDTLS_USER_CERTS`）
+    - 作用：HTTPS 证书校验及 wpa_supplicant port
 
 ```bash
-// 在本示例项目下执行指令
+// 在本示例项目下执行（默认配置即可直接编译）
 sdk.py menuconfig --board=sf32lb52-wlan-core_n16r16
 ```
-
-1. **打开 SDIO/SDHCI 接口**
-    - 路径：On chip Peripheral RTOS Drivers → Enable SDIO（SDIO 路径） / On-chip Peripheral RTOS Drivers → Enable SDIO → Enable SD Host Control Interface → Enable SDHCI Handle 2（SDHCI 路径）
-    - 开启：Enable SDIO
-        - 宏开关：`CONFIG_BSP_USING_SD_LINE`（SDIO 宏开关） / `CONFIG_BSP_USING_SDHCI` `CONFIG_BSP_USING_SDHCI2` `CONFIG_SDIO2_CARD_MODE`（SDHCI 宏开关）
-        - 作用：打开 SDIO 相关配置，根据硬件选择 SDIO 或 SDHCI 接口（如果采用的是 SDHCI IP，需要在此选择 SDIO 模式，原生 SDIO IP 无需该设置）
-
-2. **使能 SWT6621SL Wi-Fi 模块**
-    - 路径：Select board peripherals
-    - 开启：Enable swt 6621 wifi mode
-        - 宏开关：`CONFIG_BSP_WIFI_SWT6621SL`
-        - 作用：使能 SWT6621SL Wi-Fi 模块，确保 Wi-Fi 模块能够被正确识别和使用
-
-3. **配置电源/睡眠/唤醒引脚（根据开发板设计进行选择）**
-    - 路径：Select board peripherals → Enable swt 6621 wifi mode
-    - 开启：SWT6621 WAKEUP OUT pin number / SWT6621 WAKEUP IN pin number / SWT6621 POWER pin number
-        - 宏开关：`CONFIG_WIFI_WAKEUP_OUT_PIN` `CONFIG_WIFI_WAKEUP_IN` `CONFIG_WIFI_POWER_PIN`
-        - 作用：定义 Wi-Fi 模块的电源控制和睡眠/唤醒引脚，确保模块在不同工作状态下能够高效运行并降低功耗
-
-| 开发板名称 | 电源引脚 | 睡眠/唤醒输入引脚 | 睡眠/唤醒输出引脚 |
-| -- | -- | -- | -- |
-| sf32lb52-wlan-core | PA_30 | PA_25 | PA_24 |
-| sf32lb56-wlan-core | PA_53 | PA_05 | PA_02 |
-| sf32lb58-core | PA_85 | PA_68 | PA_69 |
-
-4. **使能 wpa_supplicant 应用框架**
-    - 路径：Third party packages
-    - 开启：Enable WPA Supplicant
-        - 宏开关：`PKG_USING_WPA_SUPPLICANT`
-        - 作用：使能 wpa_supplicant 应用框架，确保模块能够与 wpa_supplicant 应用进行通信，并获取正确的 Wi-Fi 状态信息
-
-5. **选择 wpa 使用的网卡（SWT6621SL 默认网卡为 m0）**
-    - 路径：Third party packages
-    - 开启：wpa net device name
-        - 宏开关：`PKG_USING_WPA_NET_NAME`
-        - 作用：选择 wpa 网卡，默认为 m0
-
-6. **打开 lwIP 协议栈**
-    - 路径：RTOS → RT-Thread Components → Network
-    - 开启：lwIP: light weight TCP/IP stack
-        - 宏开关：`NET_USING_LWIP`
-        - 作用：打开 lwIP 协议栈，确保模块能够与 lwIP 协议栈进行通信，并获取正确的 Wi-Fi 状态信息
-
-7. **选择 lwIP 版本（版本选择为 2.1.2）**
-    - 路径：RTOS → RT-Thread Components → Network → light weight TCP/IP stack
-    - 开启：lwIP v2.1.2
-        - 宏开关：`RT_USING_LWIP212`
-        - 作用：为了明确指定使用 lwIP 2.1.2 版本，从而保证 Wi-Fi 示例能够正常运行并实现网络通信功能
-
-8. **打开 rt-thread Wi-Fi 框架**
-    - 路径：RTOS → RT-Thread Components → Device Drivers → Using WIFI
-    - 开启：Using Wi-Fi framework
-        - 宏开关：`RT_USING_WIFI`
-        - 作用：启用 RT-Thread 的 Wi-Fi 框架，从而支持 Wi-Fi 模块的基本功能和高级特性
-
-9. **打开 mbedtls 加密组件**
-    - 路径：Third party packages
-    - 开启：Seleted MBedTLS / Use ALL cert provided by mbedtld / User provided cert
-        - 宏开关：`PKG_USING_MBEDTLS``PKG_USING_MBEDTLS_USER_ALL_CERTS` `PKG_USING_MBEDTLS_USER_CURTS`
-        - 作用：启用 mbedtls 加密库以支持安全通信；加载默认证书链以验证公共服务器；允许用户自定义证书以满足特殊需求
 
 ### 编译和下载
 
@@ -154,6 +148,9 @@ build_sf32lb52-wlan-core_n16r16_hcpu\uart_download.bat
 01-29 15:44:16:156    get_wpa_s_handle 123 ifname: m01,dev->num=2
 01-29 15:44:16:157    wlan_set_regiontable 1642 
 01-29 15:44:16:159    l2_packet_init: iface m01 ifindex 2
+//MAC 派生（来自芯片 UID，写入驱动 RAM）
+[WiFi] UID: 2504a1b3..9f6c, hash24: 5d3a17, MAC: 02:00:00:5d:3a:17
+[WiFi] Driver MAC: 02:00:00:5d:3a:17
 //扫描部分
 01-29 15:44:30:153    [32m[572402] I/NO_TAG: scan quiet window: fill tail results 1->20
 01-29 15:44:30:160    [0m[32m[572450] I/NO_TAG: scan quiet window elapsed, emit SCAN_DONE (total=20)
@@ -261,8 +258,13 @@ build_sf32lb52-wlan-core_n16r16_hcpu\uart_download.bat
 如果未能出现预期的日志，可以从以下方面进行故障排查：
 
 * 检查 Wi-Fi 是否已经上电
-* 检查 SDIO/SDHCI 相关配置是否正确打开
+* 确认板级 `Kconfig.board` 已绑定正确的 Wi-Fi 模块与 SDIO 控制器（56X 只有 SDMMC1，不能选 SDMMC2）
 * 检查软件 pinmux 配置是否与原理图一致
-* 检查 SDIO/SDHCI 寄存器是否已正确使能
-* 若使用 SDHCI 模式，确认已配置为 SDIO 模式（参考前文 menuconfig 配置）
+* 确认板级已打开 `CONFIG_BSP_USING_ONCHIP_RTC=y`，否则 wpa_supplicant 的 `gettimeofday()` 会断言
+* 若日志出现 "Chip UID invalid (all 0 / all FF)"，说明该板 efuse UID 未烧录，会退回驱动默认 MAC
 * 检查 Host 端与 Wi-Fi 芯片连接的两个 GPIO 的方向是否正确（一个为输入，一个为输出）
+
+## 参考文档
+
+- [SiFli-SDK 快速入门](https://docs.sifli.com/projects/sdk/latest/sf32lb52x/quickstart/index.html)
+- [RT-Thread Wi-Fi 框架](https://www.rt-thread.org/document/site/#/rt-thread-version/rt-thread-standard/programming-manual/device/wlan/wlan)

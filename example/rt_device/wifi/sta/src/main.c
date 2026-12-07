@@ -17,6 +17,8 @@
 #include <wlan_mgnt.h>
 #include <wlan_cfg.h>
 #include <wlan_prot.h>
+#include <lwip/netif.h>
+#include "mac_addr.h"
 
 #ifndef FS_REGION_START_ADDR
     #error "Need to define file system start address!"
@@ -28,8 +30,20 @@
 /* ============================================================
  *  User Configuration - Modify the macros below to set WiFi
  * ============================================================ */
-#define WIFI_SSID       "wifi_ssid"     /* WiFi SSID to connect */
-#define WIFI_PASSWORD   "wifi_password"         /* WiFi password, set to RT_NULL if open */
+#define WIFI_SSID         "wifi_ssid"             /* WiFi SSID to connect */
+#define WIFI_PASSWORD     "wifi_password"         /* WiFi password, set to RT_NULL if open */
+
+/* Local STA MAC derived from the chip UID (efuse offset 0, 128 bit).
+ * The D40-N driver falls back to a hardcoded 88:00:33:77:69:22 when the module efuse is
+ * empty, so every board would otherwise use the same address and two boards cannot talk
+ * to each other.
+ * Derivation: FNV-1a hash over the 16 UID bytes -> low 24 bit, combined with a fixed
+ * locally-administered unicast prefix.
+ * The MAC is only written into the driver RAM; never program the efuse. */
+#define WIFI_UID_LEN            16
+#define WIFI_MAC_UID_PREFIX_0   0x02        /* locally administered, unicast */
+#define WIFI_MAC_UID_PREFIX_1   0x00
+#define WIFI_MAC_UID_PREFIX_2   0x00
 
 /* Delay(ms) after boot to wait for WiFi driver initialization */
 #define WIFI_READY_WAIT_MS      5000
@@ -139,8 +153,6 @@ static int wifi_do_scan(void)
             rt_kprintf("%3d ", scan_result->info[index].channel);
             rt_kprintf("%4d\n", scan_result->info[index].datarate / 1000000);
         }
-
-        rt_wlan_scan_result_clean();
     }
     else
     {
@@ -176,6 +188,100 @@ static rt_err_t wifi_do_connect(const char *ssid, const char *password)
 }
 
 /**
+ * @brief  Check whether the chip UID is programmed (not all-0 and not all-FF)
+ */
+static rt_bool_t wifi_uid_valid(const rt_uint8_t *uid, rt_size_t len)
+{
+    rt_uint8_t all_or = 0;
+    rt_uint8_t all_and = 0xFF;
+    rt_size_t i;
+
+    for (i = 0; i < len; i++)
+    {
+        all_or |= uid[i];
+        all_and &= uid[i];
+    }
+
+    return (all_or != 0) && (all_and != 0xFF);
+}
+
+/**
+ * @brief  FNV-1a 32 bit hash over the whole UID, truncated to 24 bit
+ */
+static rt_uint32_t wifi_uid_hash24(const rt_uint8_t *uid, rt_size_t len)
+{
+    rt_uint32_t hash = 2166136261u;
+    rt_size_t i;
+
+    for (i = 0; i < len; i++)
+    {
+        hash ^= uid[i];
+        hash *= 16777619u;
+    }
+
+    return hash & 0xFFFFFFu;
+}
+
+/**
+ * @brief  Build the STA MAC from the chip UID and write it into the driver RAM
+ *
+ * Every board has a unique chip UID, so the derived address is unique per board. Only
+ * RAM is updated; the module efuse is never programmed.
+ *
+ * The w0 eth device and its lwIP netif are created by rt_wlan_set_mode() inside
+ * aic_wifi_demo_test() (INIT_APP_EXPORT), i.e. before main(). The driver only keeps one
+ * base MAC in RAM, so after rt_wlan_set_mac() the netif hwaddr has to be refreshed here,
+ * otherwise DHCP/ARP frames still carry the old source address and the AP drops them.
+ */
+static void wifi_mac_apply(void)
+{
+    rt_uint8_t uid[WIFI_UID_LEN];
+    rt_uint8_t mac[MAC_ADDR_LEN];
+    rt_uint8_t readback[MAC_ADDR_LEN];
+    rt_uint32_t hash;
+    struct netif *nif;
+
+    rt_memset(uid, 0, sizeof(uid));
+    if ((HAL_EFUSE_Read(0, uid, WIFI_UID_LEN) != WIFI_UID_LEN) ||
+            !wifi_uid_valid(uid, sizeof(uid)))
+    {
+        rt_kprintf("[WiFi] Chip UID invalid (all 0 / all FF), keep driver MAC\n");
+        return;
+    }
+
+    hash = wifi_uid_hash24(uid, sizeof(uid));
+    mac[0] = WIFI_MAC_UID_PREFIX_0;
+    mac[1] = WIFI_MAC_UID_PREFIX_1;
+    mac[2] = WIFI_MAC_UID_PREFIX_2;
+    mac[3] = (hash >> 16) & 0xFF;
+    mac[4] = (hash >> 8) & 0xFF;
+    mac[5] = hash & 0xFF;
+    rt_kprintf("[WiFi] UID: %02x%02x%02x%02x..%02x%02x, hash24: %06x, MAC: " MACSTR "\n",
+               uid[0], uid[1], uid[2], uid[3], uid[14], uid[15], hash, MAC2STR(mac));
+
+    if (!mac_addr_is_valid(mac))
+    {
+        rt_kprintf("[WiFi] Derived MAC invalid, keep driver MAC\n");
+        return;
+    }
+
+    if (rt_wlan_set_mac(mac) != RT_EOK)
+    {
+        rt_kprintf("[WiFi] rt_wlan_set_mac failed, keep driver MAC\n");
+        return;
+    }
+
+    if (rt_wlan_get_mac(readback) == RT_EOK)
+        rt_kprintf("[WiFi] Driver MAC: " MACSTR "\n", MAC2STR(readback));
+
+    nif = netif_find("w0");
+    if (nif)
+        rt_memcpy(nif->hwaddr, mac, sizeof(mac));
+    else
+        rt_kprintf("[WiFi] netif w0 not found, hwaddr not synced\n");
+}
+
+/**
  * @brief  WiFi auto scan and connect thread entry
  */
 static void wifi_auto_connect_thread(void *parameter)
@@ -185,6 +291,9 @@ static void wifi_auto_connect_thread(void *parameter)
     /* Wait for WiFi driver initialization */
     rt_kprintf("\n[WiFi] Waiting for driver init (%d ms)...\n", WIFI_READY_WAIT_MS);
     rt_thread_mdelay(WIFI_READY_WAIT_MS);
+
+    /* Derive the STA MAC from the chip UID and apply it before scan/connect */
+    wifi_mac_apply();
 
     /* Step 1: Scan */
     scan_num = wifi_do_scan();

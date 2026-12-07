@@ -8,13 +8,25 @@ This example demonstrates how to use Wi-Fi networking to ping websites and retri
 
 ## Supported Boards
 
-This example can run on the following boards:
+The Wi-Fi module, SDIO bus and power/wakeup pins are all decided by the board configuration, so
+this example is module-agnostic. The following boards run it out of the box:
 
-* sf32lb52-wlan-core
-* sf32lb56-wlan-core
-* sf32lb58-core
+* sf32lb52-wlan Series (SWT6621)
+* sf32lb56-wlan-core Series (SWT6621)
+* sf32lb58-core_n16r32n1_swt6621 (SWT6621)
+* sf32lb58-core_n16r32n1_aic8800mc (AIC8800MC)
+* sf32lb58-core_n16r32n1_aic8800d40 (AIC8800D40)
+* sf32lb55-lcd_n16r4n4 (AIC8800D40-N, u02 firmware)
+* sf32lb57-lcd_n16r8 (AIC8800D40-N, u02c firmware)
 
 ## Code Execution Logic
+
+Before scanning, the example derives the STA MAC from the chip UID (efuse offset 0, 128 bit):
+* `02:00:00` plus the low 24 bits of an FNV-1a hash over the UID, applied with `rt_wlan_set_mac()`
+  and copied into the `w0` netif hwaddr.
+* Every AIC module reports the same default MAC `88:00:33:77:69:22`; without the derivation two
+  boards cannot talk to each other (a station cannot associate with a BSSID equal to its own MAC).
+* If the UID cannot be read or is all-0/all-FF, the driver MAC is kept and a warning is printed.
 
 The application code calls the WLAN API `rt_wlan_scan_sync` to perform a scan operation:  
 * Upon successful scanning, information such as SSID, MAC address, RSSI, and channel is printed.
@@ -27,6 +39,9 @@ Subsequent test functionalities:
 * Use the `weather` command to initiate an HTTP request (relies on mbedTLS + lwIP).
 
 ## Usage Guide
+
+For detailed steps on compilation and downloading, please refer to the relevant introduction in
+[Getting Started](/quickstart/get-started.md).
 
 Taking sf32lb52-wlan-core as an example:
 
@@ -44,72 +59,62 @@ Taking sf32lb52-wlan-core as an example:
 
 ### menuconfig Configuration
 
-* The default configuration is already set up
+The default configuration already contains the required switches. Board items live in
+`customer/boards/<board>/Kconfig.board` (inside `if BOARD_USING_WIFI`) and the board `board.conf`;
+project items live in this example's `proj.conf`.
+
+1. **Wi-Fi master switch (project)**
+    - Macro: `CONFIG_BOARD_USING_WIFI`
+    - Purpose: the board then selects the Wi-Fi module, SDIO bus and control pins automatically, so
+      switching boards needs no code change
+
+2. **Wi-Fi module (board)**
+    - Path: Select board peripherals
+    - Macro: `BSP_WIFI_SWT6621` (SWT6621) / `AIC_WLAN_AIC8800D40N` + `CHIP_SELECT_AIC8800D40N` (u02)
+      or `CHIP_SELECT_AIC8800D40N_U02C` (u02c) (AIC8800D40-N) / `WIFI_USING_AIC8800MC` (AIC8800MC)
+    - Purpose: select the on-board module and its driver/firmware
+
+3. **SDIO bus (board)**
+    - Path: On-chip Peripherals → SDIO
+    - Macro: `BSP_USING_SDIO` + `BSP_USING_SDMMC1` (52/56-wlan) or `BSP_USING_SDMMC2`
+      (55/57-lcd, 58-core) + `SDIO*_CARD_MODE=2`
+    - Purpose: select the SDIO controller and card mode (0=SDCARD / 1=EMMC / 2=SDIO)
+
+4. **Power/wakeup/reset pins (board)**
+    - Path: Select board peripherals (SWT) / Peripherals → Wi-Fi (AIC)
+    - Macro: SWT `WIFI_WAKEUP_OUT_PIN` / `WIFI_WAKEUP_IN_PIN` / `WIFI_POWER_PIN`; AIC
+      `AIC_WIRELESS_PWR_GPIO` / `AIC_WIRELESS_CHIP_EN_GPIO` / `AIC_DEV_AIC8800_WLAN0_RST_GPIO`
+    - Purpose: module power and wakeup/reset sequence; `-1` means the pin is not connected
+
+5. **Board RTC (`board.conf`)**
+    - Macro: `CONFIG_BSP_USING_ONCHIP_RTC`
+    - Purpose: wpa_supplicant's `gettimeofday()` needs an RTC device, otherwise it asserts during association
+
+6. **lwIP stack (project)**
+    - Path: RTOS → RT-Thread Components → Network
+    - Macro: `RT_USING_LWIP` / `RT_USING_LWIP212`
+    - Purpose: network stack, pinned to lwIP 2.1.2
+
+7. **RT-Thread Wi-Fi framework (project)**
+    - Path: RTOS → RT-Thread Components → Device Drivers → Using WIFI
+    - Macro: `RT_USING_WIFI`
+    - Purpose: provides `rt_wlan_scan/connect` and friends
+
+8. **wpa_supplicant (board, per module)**
+    - Path: Third party packages
+    - Macro: `PKG_USING_WPA_SUPPLICANT`
+    - Purpose: SWT6621 obtains Wi-Fi status through it; AIC modules use the driver's own WPA and do not need it
+
+9. **mbedTLS (project)**
+    - Path: Third party packages
+    - Macro: `PKG_USING_MBEDTLS` (the weather command also needs `PKG_USING_MBEDTLS_USE_ALL_CERTS`
+      and `PKG_USING_MBEDTLS_USER_CERTS`)
+    - Purpose: HTTPS certificate verification and the wpa_supplicant port
 
 ```bash
-// Run the following command under this example project
+// Run under this example project (the default configuration builds as is)
 sdk.py menuconfig --board=sf32lb52-wlan-core_n16r16
 ```
-
-1. **Enable SDIO/SDHCI Interface**
-    - Path: On chip Peripheral RTOS Drivers → Enable SDIO (SDIO path) / On-chip Peripheral RTOS Drivers → Enable SDIO → Enable SD Host Control Interface → Enable SDHCI Handle 2 (SDHCI path)
-    - Enable: Enable SDIO
-        - Macro: `CONFIG_BSP_USING_SD_LINE` (SDIO macro) / `CONFIG_BSP_USING_SDHCI` `CONFIG_BSP_USING_SDHCI2` `CONFIG_SDIO2_CARD_MODE` (SDHCI macro)
-        - Purpose: Enable SDIO-related configuration, select SDIO or SDHCI interface based on hardware (if using SDHCI IP, SDIO mode must be selected here; native SDIO IP does not require this setting)
-
-2. **Enable SWT6621SL Wi-Fi Module**
-    - Path: Select board peripherals
-    - Enable: Enable swt 6621 wifi mode
-        - Macro: `CONFIG_BSP_WIFI_SWT6621SL`
-        - Purpose: Enable the SWT6621SL Wi-Fi module to ensure it can be properly recognized and used
-
-3. **Configure Power/Sleep/Wakeup Pins (select based on board design)**
-    - Path: Select board peripherals → Enable swt 6621 wifi mode
-    - Enable: SWT6621 WAKEUP OUT pin number / SWT6621 WAKEUP IN pin number / SWT6621 POWER pin number
-        - Macro: `CONFIG_WIFI_WAKEUP_OUT_PIN` `CONFIG_WIFI_WAKEUP_IN` `CONFIG_WIFI_POWER_PIN`
-        - Purpose: Define Wi-Fi module power control and sleep/wakeup pins to ensure efficient operation and low power consumption
-
-| Board Name | Power Pin | Sleep/Wakeup Input Pin | Sleep/Wakeup Output Pin |
-| -- | -- | -- | -- |
-| sf32lb52-wlan-core | PA_30 | PA_25 | PA_24 |
-| sf32lb56-wlan-core | PA_53 | PA_05 | PA_02 |
-| sf32lb58-core | PA_85 | PA_68 | PA_69 |
-
-4. **Enable wpa_supplicant Framework**
-    - Path: Third party packages
-    - Enable: Enable WPA Supplicant
-        - Macro: `PKG_USING_WPA_SUPPLICANT`
-        - Purpose: Enable the wpa_supplicant application framework to ensure the module can communicate with wpa_supplicant and obtain correct Wi-Fi status information
-
-5. **Select Network Interface for wpa (SWT6621SL default is m0)**
-    - Path: Third party packages
-    - Enable: wpa net device name
-        - Macro: `PKG_USING_WPA_NET_NAME`
-        - Purpose: Select the wpa network interface, default is m0
-
-6. **Enable lwIP Protocol Stack**
-    - Path: RTOS → RT-Thread Components → Network
-    - Enable: lwIP: light weight TCP/IP stack
-        - Macro: `NET_USING_LWIP`
-        - Purpose: Enable the lwIP protocol stack to ensure the module can communicate via the lwIP stack and obtain correct Wi-Fi status information
-
-7. **Select lwIP Version (version 2.1.2)**
-    - Path: RTOS → RT-Thread Components → Network → light weight TCP/IP stack
-    - Enable: lwIP v2.1.2
-        - Macro: `RT_USING_LWIP212`
-        - Purpose: Explicitly specify lwIP 2.1.2 to ensure the Wi-Fi example runs properly and achieves network communication
-
-8. **Enable RT-Thread Wi-Fi Framework**
-    - Path: RTOS → RT-Thread Components → Device Drivers → Using WIFI
-    - Enable: Using Wi-Fi framework
-        - Macro: `RT_USING_WIFI`
-        - Purpose: Enable the RT-Thread Wi-Fi framework to support basic and advanced Wi-Fi module features
-
-9. **Enable mbedtls Encryption Component**
-    - Path: Third party packages
-    - Enable: Selected MBedTLS / Use ALL cert provided by mbedtls / User provided cert
-        - Macro: `PKG_USING_MBEDTLS` `PKG_USING_MBEDTLS_USER_ALL_CERTS` `PKG_USING_MBEDTLS_USER_CURTS`
-        - Purpose: Enable mbedtls encryption library for secure communication; load default certificate chain to verify public servers; allow user-defined certificates for special requirements
 
 ### Build and Download
 
@@ -155,6 +160,9 @@ build_sf32lb52-wlan-core_n16r16_hcpu\uart_download.bat
 01-29 15:44:16:156    get_wpa_s_handle 123 ifname: m01,dev->num=2
 01-29 15:44:16:157    wlan_set_regiontable 1642 
 01-29 15:44:16:159    l2_packet_init: iface m01 ifindex 2
+// MAC derivation (from the chip UID, written into the driver RAM)
+[WiFi] UID: 2504a1b3..9f6c, hash24: 5d3a17, MAC: 02:00:00:5d:3a:17
+[WiFi] Driver MAC: 02:00:00:5d:3a:17
 // WiFi Scan
 01-29 15:44:30:153    [32m[572402] I/NO_TAG: scan quiet window: fill tail results 1->20
 01-29 15:44:30:160    [0m[32m[572450] I/NO_TAG: scan quiet window elapsed, emit SCAN_DONE (total=20)
@@ -262,8 +270,16 @@ build_sf32lb52-wlan-core_n16r16_hcpu\uart_download.bat
 If the expected logs do not appear, check the following:
 
 * Verify that the Wi-Fi module is powered on
-* Verify that SDIO/SDHCI configuration is correctly enabled
+* Verify that the board `Kconfig.board` binds the right Wi-Fi module and SDIO controller
+  (56X only has SDMMC1, not SDMMC2)
 * Verify that software pinmux configuration matches the schematic
-* Verify that SDIO/SDHCI registers are properly enabled
-* If using SDHCI mode, confirm it is configured as SDIO mode (refer to menuconfig configuration above)
+* Confirm `CONFIG_BSP_USING_ONCHIP_RTC=y` on the board; otherwise wpa_supplicant's `gettimeofday()`
+  asserts
+* If the log shows "Chip UID invalid (all 0 / all FF)", the efuse UID is not programmed and the
+  driver default MAC is kept
 * Verify that the two GPIOs connecting the Host and Wi-Fi chip have correct directions (one input, one output)
+
+## Reference
+
+- [SiFli-SDK Getting Started](https://docs.sifli.com/projects/sdk/latest/sf32lb52x/quickstart/index.html)
+- [RT-Thread Wi-Fi Framework](https://www.rt-thread.org/document/site/#/rt-thread-version/rt-thread-standard/programming-manual/device/wlan/wlan)
