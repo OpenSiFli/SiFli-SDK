@@ -58,10 +58,7 @@ typedef struct
     __IO uint32_t IPLSR; /**< Low-level or falling-edge set register. */
     __IO uint32_t IPLCR; /**< Low-level or falling-edge clear register. */
     __IO uint32_t ISR;   /**< Interrupt status register (write 1 to clear). */
-    __IO uint32_t IER_EXT;  /**< Extended interrupt enable register. */
-    __IO uint32_t IESR_EXT; /**< Extended interrupt enable set register. */
-    __IO uint32_t IECR_EXT; /**< Extended interrupt enable clear register. */
-    __IO uint32_t ISR_EXT;  /**< Extended interrupt status register. */
+    __IO uint32_t RSVD3[4]; /**< Reserved (0x50-0x5C), no extended IRQ in 52x. */
     __IO uint32_t OEMR;  /**< Output mode register. */
     __IO uint32_t OEMSR; /**< Output mode set register. */
     __IO uint32_t OEMCR; /**< Output mode clear register. */
@@ -340,61 +337,6 @@ static inline void ll_gpio_bank_clear_irq_pending(ll_gpio_bank_t *bank,
 }
 
 /**
- * @brief Query extended interrupt enable state for selected pins.
- * @param[in] bank GPIO bank pointer.
- * @param[in] pin_mask Bit mask of target pins.
- * @return Non-zero for pins with extended interrupt enabled.
- */
-static inline uint32_t ll_gpio_bank_is_ext_irq_enabled(ll_gpio_bank_t *bank,
-        uint32_t pin_mask)
-{
-    return bank->IER_EXT & pin_mask;
-}
-
-/**
- * @brief Enable the extended GPIO interrupt path for selected pins.
- * @param[in] bank GPIO bank pointer.
- * @param[in] pin_mask Bit mask of target pins.
- */
-static inline void ll_gpio_bank_enable_ext_irq(ll_gpio_bank_t *bank,
-        uint32_t pin_mask)
-{
-    bank->IESR_EXT = pin_mask;
-}
-
-/**
- * @brief Disable the extended GPIO interrupt path for selected pins.
- * @param[in] bank GPIO bank pointer.
- * @param[in] pin_mask Bit mask of target pins.
- */
-static inline void ll_gpio_bank_disable_ext_irq(ll_gpio_bank_t *bank,
-        uint32_t pin_mask)
-{
-    bank->IECR_EXT = pin_mask;
-}
-
-/**
- * @brief Read extended interrupt pending flags.
- * @param[in] bank GPIO bank pointer.
- * @return Extended interrupt pending bitmap.
- */
-static inline uint32_t ll_gpio_bank_get_ext_irq_pending(ll_gpio_bank_t *bank)
-{
-    return bank->ISR_EXT;
-}
-
-/**
- * @brief Clear extended interrupt pending flags.
- * @param[in] bank GPIO bank pointer.
- * @param[in] pin_mask Bit mask of pending flags to clear.
- */
-static inline void ll_gpio_bank_clear_ext_irq_pending(ll_gpio_bank_t *bank,
-        uint32_t pin_mask)
-{
-    bank->ISR_EXT = pin_mask;
-}
-
-/**
  * @brief Read output mode register of the full bank.
  * @param[in] bank GPIO bank pointer.
  * @return 32-bit output mode value.
@@ -571,63 +513,6 @@ static inline void ll_gpio_bank_clear_irq_pending_pin(ll_gpio_bank_t *bank,
 }
 
 /**
- * @brief Enable extended interrupt by pin index.
- * @param[in] bank GPIO bank pointer.
- * @param[in] pin Pin index in the bank.
- */
-static inline void ll_gpio_bank_enable_ext_irq_pin(ll_gpio_bank_t *bank,
-        uint32_t pin)
-{
-    ll_gpio_bank_enable_ext_irq(bank, ll_gpio_pin_to_mask(pin));
-}
-
-/**
- * @brief Disable extended interrupt by pin index.
- * @param[in] bank GPIO bank pointer.
- * @param[in] pin Pin index in the bank.
- */
-static inline void ll_gpio_bank_disable_ext_irq_pin(ll_gpio_bank_t *bank,
-        uint32_t pin)
-{
-    ll_gpio_bank_disable_ext_irq(bank, ll_gpio_pin_to_mask(pin));
-}
-
-/**
- * @brief Query extended interrupt enable status by pin index.
- * @param[in] bank GPIO bank pointer.
- * @param[in] pin Pin index in the bank.
- * @return Non-zero when extended interrupt is enabled.
- */
-static inline uint32_t ll_gpio_bank_is_ext_irq_enabled_pin(ll_gpio_bank_t *bank,
-        uint32_t pin)
-{
-    return ll_gpio_bank_is_ext_irq_enabled(bank, ll_gpio_pin_to_mask(pin));
-}
-
-/**
- * @brief Query extended interrupt pending status by pin index.
- * @param[in] bank GPIO bank pointer.
- * @param[in] pin Pin index in the bank.
- * @return Non-zero when extended interrupt is pending.
- */
-static inline uint32_t ll_gpio_bank_is_ext_irq_pending_pin(ll_gpio_bank_t *bank,
-        uint32_t pin)
-{
-    return ll_gpio_bank_get_ext_irq_pending(bank) & ll_gpio_pin_to_mask(pin);
-}
-
-/**
- * @brief Clear extended interrupt pending status by pin index.
- * @param[in] bank GPIO bank pointer.
- * @param[in] pin Pin index in the bank.
- */
-static inline void ll_gpio_bank_clear_ext_irq_pending_pin(ll_gpio_bank_t *bank,
-        uint32_t pin)
-{
-    ll_gpio_bank_clear_ext_irq_pending(bank, ll_gpio_pin_to_mask(pin));
-}
-
-/**
  * @brief Configure interrupt trigger by pin index.
  * @param[in] bank GPIO bank pointer.
  * @param[in] pin Pin index in the bank.
@@ -661,7 +546,6 @@ static inline void ll_gpio_bank_clear_output_mode_pin(ll_gpio_bank_t *bank,
 {
     ll_gpio_bank_clear_output_mode(bank, ll_gpio_pin_to_mask(pin));
 }
-
 
 #ifdef __cplusplus
 }
