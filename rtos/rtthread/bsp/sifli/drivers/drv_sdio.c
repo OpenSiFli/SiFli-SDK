@@ -715,6 +715,24 @@ IRQ_MASK:
         }
         //LOG_D("0x%08x\n",HAL_SDMMC_GET_STA(instance));
     }
+    else if (RT_NULL != data)
+    {
+#ifdef SDIO_USING_DMA
+        int dma_res;
+
+        /* the command failed, so this transfer can never complete: abort it
+         * to release the channel for the next request */
+        if (data->flags & DATA_DIR_WRITE)
+        {
+            dma_res = HAL_DMA_Abort(&sdio->dma.handle_tx);
+        }
+        else if (data->flags & DATA_DIR_READ)
+        {
+            dma_res = HAL_DMA_Abort(&sdio->dma.handle_rx);
+        }
+        HAL_ASSERT(HAL_OK == dma_res);
+#endif /* SDIO_USING_DMA */
+    }
 
     /* close irq, keep sdio irq ??? */
     //instance->mask = instance->mask & HW_SDIO_IT_SDIOIT ? HW_SDIO_IT_SDIOIT : 0x00;
