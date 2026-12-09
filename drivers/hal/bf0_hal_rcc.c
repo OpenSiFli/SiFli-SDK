@@ -80,12 +80,22 @@ static const uint32_t hpsys_dll2_limit[HPSYS_DVFS_MODE_NUM] =
     [HPSYS_DVFS_MODE_S1] = 288000000,
 };
 
-/* HPSYS is powered off in standby, so the hardware is back in S0 after wakeup.
- * The standby boot path calls HAL_RCC_HCPU_ResetDvfsMode() before the first
- * clock configuration to keep this cache in step with the hardware.
+typedef struct
+{
+    HPSYS_DvfsModeTypeDef mode;     /**< current HPSYS DVFS mode */
+    uint32_t freq_in_mhz;           /**< HCLK for the current mode, 0 = unknown */
+    uint32_t xt48_req_cnt;          /**< outstanding HAL_RCC_HCPU_RequestXT48() calls */
+} HPSYS_DvfsStateTypeDef;
+
+/* HPSYS loses power in standby, so the DVFS mode and frequency come back at
+ * their defaults and are reset by the standby boot path. The XT48 request bit
+ * sits in HPSYS_AON, which is retained, so xt48_req_cnt is kept as is and
+ * HXT48 is enabled again after wakeup.
  */
-static HPSYS_DvfsModeTypeDef curr_dvfs_mode = HPSYS_DVFS_MODE_S0;
-static uint32_t curr_freq_in_mhz;
+static HPSYS_DvfsStateTypeDef hpsys_dvfs_state =
+{
+    .mode = HPSYS_DVFS_MODE_S0,
+};
 
 #endif /* (SF32LB52X || SF32LB57X) && SOC_BF0_HCPU */
 
@@ -2733,7 +2743,7 @@ static HAL_StatusTypeDef HAL_RCC_HCPU_ConfigDvfs(uint32_t freq_in_mhz, HPSYS_Dvf
     uint8_t div;
     uint32_t dll2_limit;
 
-    switch (curr_dvfs_mode)
+    switch (hpsys_dvfs_state.mode)
     {
     case HPSYS_DVFS_MODE_S0:
     case HPSYS_DVFS_MODE_S1:
@@ -2794,7 +2804,7 @@ static HAL_StatusTypeDef HAL_RCC_HCPU_ConfigDvfs(uint32_t freq_in_mhz, HPSYS_Dvf
         {
             r = HAL_RCC_HCPU_SwitchDvfsD2S(new_dvfs_mode, freq_in_mhz);
         }
-        else if (new_dvfs_mode == curr_dvfs_mode)
+        else if (new_dvfs_mode == hpsys_dvfs_state.mode)
         {
             HAL_RCC_HCPU_SetDiv((48 / freq_in_mhz), -1, -1);
         }
@@ -2817,8 +2827,8 @@ static HAL_StatusTypeDef HAL_RCC_HCPU_ConfigDvfs(uint32_t freq_in_mhz, HPSYS_Dvf
     }
     }
 
-    curr_dvfs_mode = new_dvfs_mode;
-    curr_freq_in_mhz = freq_in_mhz;
+    hpsys_dvfs_state.mode = new_dvfs_mode;
+    hpsys_dvfs_state.freq_in_mhz = freq_in_mhz;
     HAL_Delay_us(0);
 
 __EXIT:
@@ -2899,13 +2909,13 @@ __EXIT:
 
 HPSYS_DvfsModeTypeDef HAL_RCC_HCPU_GetCurrentDvfsMode(void)
 {
-    return curr_dvfs_mode;
+    return hpsys_dvfs_state.mode;
 }
 
 void HAL_RCC_HCPU_ResetDvfsMode(void)
 {
-    curr_dvfs_mode = HPSYS_DVFS_MODE_S0;
-    curr_freq_in_mhz = 0;
+    hpsys_dvfs_state.mode = HPSYS_DVFS_MODE_S0;
+    hpsys_dvfs_state.freq_in_mhz = 0;
 }
 
 #endif /* (SF32LB52X || SF32LB57X) && SOC_BF0_HCPU */
