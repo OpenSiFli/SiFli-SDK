@@ -921,6 +921,22 @@ HAL_StatusTypeDef HAL_RCC_HCPU_ConfigHCLKByMode(uint32_t freq_in_mhz, HPSYS_Dvfs
  */
 HPSYS_DvfsModeTypeDef HAL_RCC_HCPU_GetCurrentDvfsMode(void);
 
+/**
+ * @brief  Reset the cached HPSYS DVFS mode to the hardware power-on default
+ *
+ * HPSYS is powered off in standby, so on wakeup the PMU is back at its default
+ * DVFS mode (S0) while the mode cached in retained SRAM still holds the
+ * pre-sleep value. Call this once after such a power cycle and before the first
+ * HAL_RCC_HCPU_ConfigHCLK*() call, so the transition starts from the real
+ * hardware state.
+ *
+ * This resets software state only; it does not touch the hardware. The cached
+ * frequency is cleared to 0 (unknown) as well. Calling it when the domain did
+ * not power-cycle makes the cached state wrong, so it must be tied to the
+ * power-cycle event, not to a sleep/resume event in general.
+ */
+void HAL_RCC_HCPU_ResetDvfsMode(void);
+
 #endif /* (SF32LB52X || SF32LB57X)  && SOC_BF0_HCPU*/
 
 

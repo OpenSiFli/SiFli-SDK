@@ -691,6 +691,14 @@ void SystemInitFromStandby(void)
 
     g_pwron_mode = PM_STANDBY_BOOT;
 
+#if defined(SF32LB52X) || defined(SF32LB57X)
+    /* HPSYS was powered off, so the PMU is back at its default DVFS mode while
+     * the cache kept by the HAL still holds the pre-sleep one. Reset it before
+     * HAL_Init() restores the clock and consumes the cache.
+     */
+    HAL_RCC_HCPU_ResetDvfsMode();
+#endif
+
     // Recovery VHP at the very beginning
     HAL_HPAON_ENABLE_VHP();
 

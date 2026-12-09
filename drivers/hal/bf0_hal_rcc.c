@@ -80,7 +80,10 @@ static const uint32_t hpsys_dll2_limit[HPSYS_DVFS_MODE_NUM] =
     [HPSYS_DVFS_MODE_S1] = 288000000,
 };
 
-//TODO: will restored to default S0 mode when wakeup from standby
+/* HPSYS is powered off in standby, so the hardware is back in S0 after wakeup.
+ * The standby boot path calls HAL_RCC_HCPU_ResetDvfsMode() before the first
+ * clock configuration to keep this cache in step with the hardware.
+ */
 static HPSYS_DvfsModeTypeDef curr_dvfs_mode = HPSYS_DVFS_MODE_S0;
 static uint32_t curr_freq_in_mhz;
 
@@ -2897,6 +2900,12 @@ __EXIT:
 HPSYS_DvfsModeTypeDef HAL_RCC_HCPU_GetCurrentDvfsMode(void)
 {
     return curr_dvfs_mode;
+}
+
+void HAL_RCC_HCPU_ResetDvfsMode(void)
+{
+    curr_dvfs_mode = HPSYS_DVFS_MODE_S0;
+    curr_freq_in_mhz = 0;
 }
 
 #endif /* (SF32LB52X || SF32LB57X) && SOC_BF0_HCPU */
