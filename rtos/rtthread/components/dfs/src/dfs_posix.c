@@ -87,6 +87,17 @@ int close(int fd)
     int result;
     struct dfs_fd *d;
 
+#if defined(RT_USING_DFS_DEVFS) && defined(RT_USING_POSIX)
+    /* Under POSIX devfs, fd_get(0..2) aliases to libc_stdio_get_console().
+     * Reject invalid close(0..2) so a caller closing an uninitialized/freed fd
+     * cannot tear down the shared UART console device. */
+    if ((0 <= fd) && (fd <= 2))
+    {
+        rt_set_errno(-EBADF);
+        return -1;
+    }
+#endif
+
     d = fd_get(fd);
     if (d == NULL)
     {
