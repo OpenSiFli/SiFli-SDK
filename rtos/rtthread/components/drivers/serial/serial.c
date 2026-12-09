@@ -119,13 +119,20 @@ static int serial_fops_open(struct dfs_fd *fd)
 static int serial_fops_close(struct dfs_fd *fd)
 {
     rt_device_t device;
+    rt_base_t level;
+    rt_err_t ret;
 
     device = (rt_device_t)fd->data;
+    ret = rt_device_close(device);
 
-    rt_device_set_rx_indicate(device, RT_NULL);
-    rt_device_close(device);
+    level = rt_hw_interrupt_disable();
+    if ((device->ref_count == 0) && (device->rx_indicate == serial_fops_rx_ind))
+    {
+        device->rx_indicate = RT_NULL;
+    }
+    rt_hw_interrupt_enable(level);
 
-    return 0;
+    return (ret == RT_EOK) ? 0 : ret;
 }
 
 static int serial_fops_ioctl(struct dfs_fd *fd, int cmd, void *args)
