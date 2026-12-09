@@ -510,8 +510,17 @@ __HAL_ROM_USED void HAL_HPAON_DisableRC(void)
 
 __HAL_ROM_USED void HAL_HPAON_EnableXT48(void)
 {
+    uint32_t level;
+
+    /* ACR is shared with the other clock request bits: update it atomically. */
+    level = HAL_DisableInterrupt();
     hwp_hpsys_aon->ACR |= HPSYS_AON_ACR_HXT48_REQ;
-    while (0 == (hwp_hpsys_aon->ACR & HPSYS_AON_ACR_HXT48_RDY))
+    HAL_EnableInterrupt(level);
+
+    /* The ready wait has no timeout; it ends early if another context drops
+     * the request meanwhile. */
+    while ((hwp_hpsys_aon->ACR & HPSYS_AON_ACR_HXT48_REQ)
+            && (0 == (hwp_hpsys_aon->ACR & HPSYS_AON_ACR_HXT48_RDY)))
     {
         /* wait until HXT48 ready */
     }
@@ -519,7 +528,11 @@ __HAL_ROM_USED void HAL_HPAON_EnableXT48(void)
 
 __HAL_ROM_USED void HAL_HPAON_DisableXT48(void)
 {
+    uint32_t level;
+
+    level = HAL_DisableInterrupt();
     hwp_hpsys_aon->ACR &= ~HPSYS_AON_ACR_HXT48_REQ;
+    HAL_EnableInterrupt(level);
 }
 
 HAL_StatusTypeDef HAL_GTIMER_Check(uint32_t start, uint32_t timeout_count)

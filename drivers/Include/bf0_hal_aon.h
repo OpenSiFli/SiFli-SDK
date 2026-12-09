@@ -596,12 +596,19 @@ void HAL_HPAON_DisableRC(void);
 
 /**
  * @brief  Enable XTAL48 from HPSYS
+ *
+ * @note Thread-safe: concurrent calls to the XT48 helpers are serialized. The
+ *       call waits for the crystal to be ready.
+ *
  * @retval void
  */
 void HAL_HPAON_EnableXT48(void);
 
 /**
  * @brief  Revoke XTAL48 from HPSYS
+ *
+ * @note Thread-safe: concurrent calls to the XT48 helpers are serialized.
+ *
  * @retval void
  */
 void HAL_HPAON_DisableXT48(void);
