@@ -611,6 +611,23 @@ def console(dut: Union[Dut, DutGroup]) -> RemoteConsole:
     return dut.console
 
 
+@pytest.fixture(scope="session")
+def lvgl(dut: Union[Dut, DutGroup]):
+    """Session-scoped LVGL automated test helper bound to ``dut``.
+
+    Provides touch/key/encoder injection, widget-tree inspection, frame-rate
+    and memory queries, and RGB565 screen snapshot decoding over MSH.
+    """
+    if isinstance(dut, DutGroup):
+        raise RuntimeError(
+            "this is a paired run, so there is no single lvgl session; wrap "
+            'the desired role explicitly with LvglSession(dut["<role>"])'
+        )
+    from .suite_helpers.lvgl import LvglSession
+
+    return LvglSession(dut)
+
+
 def _resolved_data() -> Dict[str, Any]:
     """The runner-written params document, read fresh each time it is asked for.
 

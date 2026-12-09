@@ -93,6 +93,8 @@ class ConsoleConfig:
 
     port: str
     baud: int = 1000000
+    dtr: bool = False
+    rts: bool = False
 
 
 @dataclass
@@ -249,6 +251,7 @@ class TestInstance:
     integration_platforms: List[str] = field(default_factory=list)
     depends_on: List[str] = field(default_factory=list)
     extra_args: List[str] = field(default_factory=list)
+    extra_configs: List[str] = field(default_factory=list)
     build_only: bool = False
     skip: bool = False
     platform: Optional[str] = None

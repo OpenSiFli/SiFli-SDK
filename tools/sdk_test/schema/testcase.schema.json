@@ -146,6 +146,7 @@
         "integration_platforms": { "$ref": "#/$defs/stringList" },
         "depends_on": { "$ref": "#/$defs/stringList" },
         "extra_args": { "$ref": "#/$defs/stringList" },
+        "extra_configs": { "$ref": "#/$defs/stringList" },
         "build_only": { "type": "boolean" },
         "skip": { "type": "boolean" },
         "project_dir": {
@@ -180,6 +181,7 @@
         "timeout": { "type": "integer", "minimum": 1 },
         "depends_on": { "$ref": "#/$defs/stringList" },
         "extra_args": { "$ref": "#/$defs/stringList" },
+        "extra_configs": { "$ref": "#/$defs/stringList" },
         "build_only": { "type": "boolean" },
         "skip": { "type": "boolean" },
         "params": { "$ref": "#/$defs/paramsDeclaration" },

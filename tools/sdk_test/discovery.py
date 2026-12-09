@@ -454,6 +454,36 @@ def _platform_sets(
     return sets
 
 
+_CONFIG_UNSET_RE = re.compile(r"^#\s*CONFIG_[A-Za-z0-9_]+\s+is\s+not\s+set$")
+_CONFIG_ASSIGN_RE = re.compile(r"^(CONFIG_)?([A-Za-z0-9_]+)=(.*)$")
+
+
+def _extra_configs(entry: Dict[str, Any], test_id: str) -> List[str]:
+    """Read and normalize ``extra_configs`` Kconfig override lines."""
+    raw_items = _as_list(entry.get("extra_configs"), "extra_configs")
+    normalized: List[str] = []
+    for raw_line in raw_items:
+        line = str(raw_line).strip()
+        if not line or "\n" in line or "\r" in line:
+            raise DiscoveryError(
+                f'"{test_id}": extra_configs entries must be single non-empty '
+                f"Kconfig lines, got {raw_line!r}"
+            )
+        if _CONFIG_UNSET_RE.match(line):
+            normalized.append(line)
+            continue
+        match = _CONFIG_ASSIGN_RE.match(line)
+        if not match:
+            raise DiscoveryError(
+                f'"{test_id}": invalid extra_configs entry {raw_line!r}; '
+                'expected "CONFIG_SYMBOL=value" or "# CONFIG_SYMBOL is not set"'
+            )
+        prefix, name, value = match.groups()
+        symbol = f"{prefix or 'CONFIG_'}{name}"
+        normalized.append(f"{symbol}={value}")
+    return normalized
+
+
 def _build_instance(
     entry: Dict[str, Any],
     tests_key: str,
@@ -515,6 +545,7 @@ def _build_instance(
         ),
         depends_on=_as_list(entry.get("depends_on"), "depends_on"),
         extra_args=_as_list(entry.get("extra_args"), "extra_args"),
+        extra_configs=_extra_configs(entry, test_id),
         build_only=bool(entry.get("build_only", False)),
         skip=bool(entry.get("skip", False)),
         project_dir=entry.get("project_dir"),

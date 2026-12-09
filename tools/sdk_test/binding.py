@@ -99,7 +99,13 @@ def _parse_console(value: Any, where: str) -> Optional[ConsoleConfig]:
         baud = int(mapping.get("baud", DEFAULT_BAUD))
     except (TypeError, ValueError) as exc:
         raise BindingError(f'{where}.baud must be an integer') from exc
-    return ConsoleConfig(port=str(port), baud=baud)
+    dtr = mapping.get("dtr", False)
+    if not isinstance(dtr, bool):
+        raise BindingError(f"{where}.dtr must be a boolean")
+    rts = mapping.get("rts", False)
+    if not isinstance(rts, bool):
+        raise BindingError(f"{where}.rts must be a boolean")
+    return ConsoleConfig(port=str(port), baud=baud, dtr=dtr, rts=rts)
 
 
 #: Keys a ``consoles:`` entry may carry. Unlike the testbed entry, whose extra

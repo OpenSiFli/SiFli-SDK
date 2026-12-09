@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 import time
 from dataclasses import dataclass
 from dataclasses import field
@@ -1381,29 +1382,51 @@ class TestRunner:
         # duration of the call so the compiler (and everything it spawns)
         # cannot see them.
         outputs: List[str] = []
-        for target in planned.build_targets():
-            if target.role:
-                # Named before the call too: a build that fails must still say
-                # whose project it was.
-                outputs.append(f'role "{target.role}" ({target.platform}):')
-            try:
-                with params.stripped_param_environment():
-                    output = self._build_fn(
-                        target.project_dir,
-                        target.board or target.platform,
-                        list(planned.instance.extra_args),
-                        self.options.jobs,
-                    )
-            except BuildError as exc:
-                # Keep what earlier roles produced and this role's own compiler
-                # output: the runner files this whole string as build.log.
-                if exc.output:
-                    outputs.append(exc.output)
-                detail = (
-                    f'role "{target.role}": {exc}' if target.role else str(exc)
+        extra_conf_file: Optional[str] = None
+        try:
+            if planned.instance.extra_configs:
+                fd, extra_conf_file = tempfile.mkstemp(
+                    prefix="sdk_test_extra_", suffix=".conf"
                 )
-                raise BuildError(detail, output="\n".join(outputs)) from exc
-            outputs.append(output)
+                with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+                    for line in planned.instance.extra_configs:
+                        stripped = str(line).strip()
+                        if stripped:
+                            handle.write(stripped + "\n")
+
+            build_args = list(planned.instance.extra_args)
+            if extra_conf_file is not None:
+                build_args.append(f"--extra-conf={extra_conf_file}")
+
+            for target in planned.build_targets():
+                if target.role:
+                    # Named before the call too: a build that fails must still say
+                    # whose project it was.
+                    outputs.append(f'role "{target.role}" ({target.platform}):')
+                try:
+                    with params.stripped_param_environment():
+                        output = self._build_fn(
+                            target.project_dir,
+                            target.board or target.platform,
+                            list(build_args),
+                            self.options.jobs,
+                        )
+                except BuildError as exc:
+                    # Keep what earlier roles produced and this role's own compiler
+                    # output: the runner files this whole string as build.log.
+                    if exc.output:
+                        outputs.append(exc.output)
+                    detail = (
+                        f'role "{target.role}": {exc}' if target.role else str(exc)
+                    )
+                    raise BuildError(detail, output="\n".join(outputs)) from exc
+                outputs.append(output)
+        finally:
+            if extra_conf_file is not None:
+                try:
+                    os.remove(extra_conf_file)
+                except OSError:
+                    pass
         return "\n".join(outputs)
 
     def run(self) -> RunSummary:

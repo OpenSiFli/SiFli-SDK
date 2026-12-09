@@ -1232,6 +1232,72 @@ class TestBuildLog(EndToEndCase):
         result = summary.results[0]
         self.assertFalse(os.path.exists(os.path.join(result.out_dir, "build.log")))
 
+    def test_extra_configs_materialize_temp_conf_and_clean_up(self):
+        suite = self.make_project(
+            testcase_yaml="""
+            tests:
+              - id: lvgl.smoke
+                harness: console
+                extra_args:
+                  - --verbose
+                extra_configs:
+                  - CONFIG_LVGL_USING_AUTOTEST=y
+                  - LV_USE_SNAPSHOT=y
+                harness_config:
+                  record: ["Hello world!"]
+            """,
+            suffix="lvgl_demo",
+        )
+        seen = {}
+
+        def recording_build(project_dir, board, extra_args, jobs):
+            seen["extra_args"] = list(extra_args)
+            conf_args = [arg for arg in extra_args if arg.startswith("--extra-conf=")]
+            self.assertEqual(len(conf_args), 1)
+            conf_path = conf_args[0].split("=", 1)[1]
+            seen["conf_path"] = conf_path
+            with open(conf_path, "r", encoding="utf-8") as handle:
+                seen["conf_text"] = handle.read()
+            return "scons ok\n"
+
+        summary = self.runner(
+            suite, build_fn=recording_build, build=True
+        ).run()
+        self.assertEqual(summary.results[0].status, PASSED, summary.results[0].message)
+        self.assertIn("--verbose", seen["extra_args"])
+        self.assertEqual(
+            seen["conf_text"],
+            "CONFIG_LVGL_USING_AUTOTEST=y\nCONFIG_LV_USE_SNAPSHOT=y\n",
+        )
+        self.assertFalse(os.path.exists(seen["conf_path"]))
+
+    def test_extra_configs_temp_file_is_cleaned_up_when_build_fails(self):
+        suite = self.make_project(
+            testcase_yaml="""
+            tests:
+              - id: lvgl.fail_build
+                harness: console
+                extra_configs:
+                  - CONFIG_LVGL_USING_AUTOTEST=y
+                harness_config:
+                  record: ["Hello world!"]
+            """,
+            suffix="lvgl_fail",
+        )
+        seen = {}
+
+        def failing_build(_project_dir, _board, extra_args, _jobs):
+            conf_args = [arg for arg in extra_args if arg.startswith("--extra-conf=")]
+            seen["conf_path"] = conf_args[0].split("=", 1)[1]
+            raise BuildError("scons failed", "compiler error\n")
+
+        summary = self.runner(
+            suite, build_fn=failing_build, build=True
+        ).run()
+        self.assertEqual(summary.results[0].status, ERROR)
+        self.assertTrue(seen.get("conf_path"))
+        self.assertFalse(os.path.exists(seen["conf_path"]))
+
 
 if __name__ == "__main__":
     unittest.main()

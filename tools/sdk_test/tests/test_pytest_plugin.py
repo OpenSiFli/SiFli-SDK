@@ -128,5 +128,17 @@ class RolePrefixTest(unittest.TestCase):
         self.assertTrue(str(caught.exception).startswith("expected /"))
 
 
+class LvglFixtureRegistrationTest(unittest.TestCase):
+    def test_lvgl_fixture_wraps_dut_into_lvgl_session(self):
+        from sdk_test import pytest_plugin
+        from sdk_test.suite_helpers.lvgl import LvglSession
+
+        dut = Dut(FakeConsole("msh />"))
+        fn = getattr(pytest_plugin.lvgl, "__wrapped__", pytest_plugin.lvgl)
+        session = fn(dut)
+        self.assertIsInstance(session, LvglSession)
+        self.assertIs(session.dut, dut)
+
+
 if __name__ == "__main__":
     unittest.main()

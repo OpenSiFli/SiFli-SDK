@@ -19,7 +19,7 @@ from sdk_test.instruments import registry
 
 class TestRegistry(SdkTestCase):
     def test_dut_and_console_are_reserved(self):
-        for name in ("dut", "console"):
+        for name in ("dut", "console", "lvgl", "params"):
             with self.assertRaises(ValueError) as caught:
                 registry.register_instrument(name, object)
             self.assertIn("collides", str(caught.exception))

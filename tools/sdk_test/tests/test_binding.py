@@ -96,6 +96,42 @@ class TestConsoleValidation(SdkTestCase):
             )
         self.assertIn("baud must be an integer", str(caught.exception))
 
+    def test_dtr_and_rts_default_to_false_and_accept_booleans(self):
+        testbeds = binding.parse_binding(MINIMAL)
+        self.assertFalse(testbeds[0].console.dtr)
+        self.assertFalse(testbeds[0].console.rts)
+
+        overridden = binding.parse_binding(
+            {
+                "testbed": [
+                    {
+                        "id": "t",
+                        "platform": "p",
+                        "console": {"port": "COM9", "dtr": True, "rts": False},
+                    }
+                ]
+            }
+        )
+        self.assertTrue(overridden[0].console.dtr)
+        self.assertFalse(overridden[0].console.rts)
+
+    def test_non_boolean_dtr_or_rts_is_reported(self):
+        for field_name, bad_val in (("dtr", 1), ("rts", "false")):
+            with self.subTest(field_name=field_name):
+                with self.assertRaises(BindingError) as caught:
+                    binding.parse_binding(
+                        {
+                            "testbed": [
+                                {
+                                    "id": "t",
+                                    "platform": "p",
+                                    "console": {"port": "COM9", field_name: bad_val},
+                                }
+                            ]
+                        }
+                    )
+                self.assertIn(f".{field_name} must be a boolean", str(caught.exception))
+
 
 class TestNamedConsoles(SdkTestCase):
     """``consoles:`` -- the DUT's second UART, named by role.

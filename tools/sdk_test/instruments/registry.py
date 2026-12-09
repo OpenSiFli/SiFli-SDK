@@ -30,7 +30,9 @@ RESERVED_NAMES = frozenset(
     {
         "dut",
         "console",
+        "params",
         "usb_host",
+        "lvgl",
         "request",
         "tmp_path",
         "tmp_path_factory",

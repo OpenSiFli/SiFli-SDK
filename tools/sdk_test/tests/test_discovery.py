@@ -33,6 +33,7 @@ class TestAllowedKeys(SdkTestCase):
             "platform_exclude",
             "depends_on",
             "extra_args",
+            "extra_configs",
             "build_only",
             "skip",
         ):
@@ -921,6 +922,82 @@ class TestMultiDut(SdkTestCase):
         self.assertEqual(instance.duts, [])
         self.assertEqual(instance.start_order, [])
         self.assertEqual(instance.platform_sets, [])
+
+
+class TestExtraConfigs(SdkTestCase):
+    def test_extra_configs_are_parsed_and_normalized(self):
+        self.write(
+            "ui/testcase.yaml",
+            """
+            tests:
+              - id: lvgl.smoke
+                harness: pytest
+                extra_configs:
+                  - CONFIG_LVGL_USING_AUTOTEST=y
+                  - LV_USE_SNAPSHOT=y
+                  - "# CONFIG_ULOG_USING_COLOR is not set"
+            """,
+        )
+        instance = discovery.discover(self.root)[0]
+        self.assertEqual(
+            instance.extra_configs,
+            [
+                "CONFIG_LVGL_USING_AUTOTEST=y",
+                "CONFIG_LV_USE_SNAPSHOT=y",
+                "# CONFIG_ULOG_USING_COLOR is not set",
+            ],
+        )
+
+    def test_common_extra_configs_inherit_and_per_test_wins(self):
+        self.write(
+            "ui/testcase.yaml",
+            """
+            common:
+              extra_configs:
+                - CONFIG_LVGL_USING_AUTOTEST=y
+            tests:
+              - id: alpha
+              - id: beta
+                extra_configs:
+                  - CONFIG_CUSTOM_MODE=1
+            """,
+        )
+        by_id = {item.id: item for item in discovery.discover(self.root)}
+        self.assertEqual(
+            by_id["ui/alpha"].extra_configs, ["CONFIG_LVGL_USING_AUTOTEST=y"]
+        )
+        self.assertEqual(by_id["ui/beta"].extra_configs, ["CONFIG_CUSTOM_MODE=1"])
+
+    def test_malformed_extra_config_is_rejected(self):
+        self.write(
+            "ui/testcase.yaml",
+            """
+            tests:
+              - id: bad
+                extra_configs:
+                  - NOT_A_KCONFIG_ASSIGNMENT
+            """,
+        )
+        with self.assertRaises(DiscoveryError) as caught:
+            discovery.discover(self.root)
+        self.assertIn("extra_configs", str(caught.exception))
+
+    def test_paired_case_also_accepts_extra_configs(self):
+        self.write(
+            "pair/testcase.yaml",
+            """
+            tests:
+              - id: link
+                harness: pytest
+                extra_configs:
+                  - CONFIG_LVGL_USING_AUTOTEST=y
+                dut:
+                  - {role: master}
+                  - {role: slave}
+            """,
+        )
+        instance = discovery.discover(self.root)[0]
+        self.assertEqual(instance.extra_configs, ["CONFIG_LVGL_USING_AUTOTEST=y"])
 
 
 if __name__ == "__main__":

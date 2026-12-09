@@ -37,6 +37,7 @@ dependencies = [
   # `unity` harnesses -- and the test framework's own self-tests -- are pure
   # standard library, so this is not required to use the framework, only to run
   # a suite that brings its own Python.
+  "pillow",
   "pytest",
 ]
 
