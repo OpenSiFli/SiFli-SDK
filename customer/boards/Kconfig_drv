@@ -311,6 +311,15 @@ menu "On-chip Peripherals"
                     depends on BF0_ACPU
             endchoice
 
+            config DRV_EPIC_SHADOW_CACHE_IN_PSRAM
+                bool "Place EPIC shadow mask cache in PSRAM"
+                depends on DRV_EPIC_NEW_API && BF0_HCPU && BSP_USING_PSRAM
+                default y
+                help
+                    Place the 16 KiB EPIC shadow mask cache in PSRAM.
+                    Disable this option to place the cache in SRAM.
+                    In dual-core mode, HCPU allocates the cache for ACPU rendering.
+
             menu "Arc image configuration"
                 depends on DRV_EPIC_NEW_API
 
