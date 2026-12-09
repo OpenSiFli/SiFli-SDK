@@ -113,7 +113,10 @@ static void update_sec_flash(struct sec_configuration *sec_config)
         size = (size + 4096) / 4096 * 4096;
     }
     g_flash_erase(flash_addr, size);
-    g_flash_read(flash_addr, (const int8_t *)sec_config, sizeof(struct sec_configuration));
+    g_flash_write(flash_addr, (const int8_t *)sec_config, sizeof(struct sec_configuration));
+
+    SCB_InvalidateDCache_by_Addr((void *)flash_addr, size);
+    SCB_InvalidateICache_by_Addr((void *)flash_addr, size);
 }
 
 static void select_boot()
