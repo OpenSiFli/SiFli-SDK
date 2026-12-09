@@ -4,6 +4,8 @@ HAL_RCC (Reset and Clock Control) module can control system and peripheral clock
 
 SF32LB52X and SF32LB57X support dynamic frequency and voltage scaling to reduce power consumption, with corresponding interface `HAL_RCC_HCPU_ConfigHCLK`. This interface selects the appropriate voltage mode based on the frequency to be configured. When the set frequency is higher than 48MHz, DLL1 will automatically be used as the system clock. When the set frequency is lower than or equal to 48MHz, other DLLs except DLL1 need to be disabled before calling this function, and DLL1 will be automatically disabled by the function.
 
+When the system clock falls back to HRC48 (D0/D1, or an S mode at 48MHz and below), HXT48 is switched off. A consumer that still needs the crystal, for example HP_PERI clocked from HXT48, calls `HAL_RCC_HCPU_RequestXT48()` before such a switch and `HAL_RCC_HCPU_ReleaseXT48()` when it no longer does. Requests are counted, and the crystal is only switched off when the last one is released while SYSCLK runs from HRC48.
+
 ## Using RCC
 
 ```c

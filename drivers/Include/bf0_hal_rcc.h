@@ -931,11 +931,46 @@ HPSYS_DvfsModeTypeDef HAL_RCC_HCPU_GetCurrentDvfsMode(void);
  * hardware state.
  *
  * This resets software state only; it does not touch the hardware. The cached
- * frequency is cleared to 0 (unknown) as well. Calling it when the domain did
- * not power-cycle makes the cached state wrong, so it must be tied to the
- * power-cycle event, not to a sleep/resume event in general.
+ * frequency is cleared to 0 (unknown). The XT48 request count is kept: its
+ * request bit lives in the retained AON domain, so HXT48 is enabled again
+ * after wakeup. Calling it when the domain did not power-cycle makes the
+ * cached state wrong, so it must be tied to the power-cycle event, not to a
+ * sleep/resume event in general.
  */
 void HAL_RCC_HCPU_ResetDvfsMode(void);
+
+/**
+ * @brief  Keep HXT48 running across DVFS mode switches
+ *
+ * HAL_RCC_HCPU_ConfigHCLK*() turns HXT48 off when the system clock moves to
+ * HRC48 (D0/D1, or an S mode at 48MHz or below). Call this before such a
+ * switch when another consumer still needs the crystal, for example HP_PERI
+ * selected from HXT48.
+ *
+ * Requests are counted: the crystal is only turned off again when the last
+ * release happens while SYSCLK runs from HRC48. Requests survive a standby
+ * power cycle -- the request bit lives in the retained AON domain -- so HXT48
+ * is enabled again after wakeup and a consumer does not request again, unless
+ * the board's standby boot path clears the request; such a board has to
+ * restore it itself. Requests are bounded; exceeding the limit is a caller
+ * error and traps. Call from thread context; it waits for the crystal to be
+ * ready.
+ */
+void HAL_RCC_HCPU_RequestXT48(void);
+
+/**
+ * @brief  Release a request made by HAL_RCC_HCPU_RequestXT48()
+ *
+ * When the last request is released and SYSCLK already runs from HRC48, HXT48
+ * is turned off to restore the default power behaviour. With SYSCLK on HXT48
+ * or DLL1 the crystal is left running because it is still the clock source.
+ *
+ * Must not run concurrently with HAL_RCC_HCPU_ConfigHCLK*() from another
+ * context: the switch enables the crystal and then enables DLL1 without
+ * holding a request of its own, so a release in that window can leave the
+ * DLL1 wait without a clock.
+ */
+void HAL_RCC_HCPU_ReleaseXT48(void);
 
 #endif /* (SF32LB52X || SF32LB57X)  && SOC_BF0_HCPU*/
 
