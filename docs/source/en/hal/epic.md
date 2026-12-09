@@ -24,7 +24,7 @@ The HAL EPIC module provides an abstract software interface to operate the hardw
 | Rotation         | Except EZIP, JPG, YUV formats                | [0 ~ 3600], unit is 0.1 degree                         | Same as 55X                                                           | Same as 55X | Same as 55X | Same as 55X                                                             |
 | Horizontal Mirror| All color formats supported by the chip      | Supported                                               | Supported                                                             | Supported   | Supported   | Supported                                                               |
 | Vertical Mirror  | Except EZIP, JPG formats                     | Not supported                                           | Not supported                                                         | Not supported | Supported | Supported                                                               |
-| Transform Matrix | Except EZIP, JPG, YUV formats                | Not supported                                           | Not supported                                                         | Not supported | Not supported | Supported                                                           |
+| Transform Matrix | RGB565, RGB888, ARGB8888, ARGB8565           | Not supported                                           | Not supported                                                         | Not supported | Not supported | Supported                                                           |
 
 ```{note}
 - Rotation and scaling can be performed simultaneously with the same anchor point, and arbitrary anchor points are supported.

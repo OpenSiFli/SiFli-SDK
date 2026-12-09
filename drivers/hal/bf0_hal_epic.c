@@ -4077,6 +4077,15 @@ static HAL_StatusTypeDef EPIC_ConfigMatrixTransLayer(EPIC_HandleTypeDef *hepic,
     uint32_t layer_color_format;
     int16_t layer_x_offset = config->x_offset;
     int16_t layer_y_offset = config->y_offset;
+    uint8_t matrix_format_supported = (EPIC_COLOR_RGB565 == config->color_mode)
+                                      || (EPIC_COLOR_RGB888 == config->color_mode)
+                                      || (EPIC_COLOR_ARGB8888 == config->color_mode)
+                                      || (EPIC_COLOR_ARGB8565 == config->color_mode);
+
+    if (!matrix_format_supported)
+    {
+        RETURN_ERROR(hepic, HAL_ERROR);
+    }
 
 
     //Check overflow
@@ -4130,32 +4139,7 @@ static HAL_StatusTypeDef EPIC_ConfigMatrixTransLayer(EPIC_HandleTypeDef *hepic,
     }
     layer_x->CFG |= MAKE_REG_VAL(alpha, EPIC_L0_CFG_ALPHA_Msk, EPIC_L0_CFG_ALPHA_Pos);
 
-#ifdef HAL_EZIP_MODULE_ENABLED
-    if (IS_EZIP_COLOR_MODE(config->color_mode))
-    {
-        RETURN_ERROR(hepic, HAL_ERROR);
-    }
-#endif /* HAL_EZIP_MODULE_ENABLED */
-
-#if defined(EPIC_SUPPORT_YUV)
-    if (IS_YUV_COLOR_MODE(config->color_mode))
-    {
-        RETURN_ERROR(hepic, HAL_ERROR);
-    }
-#endif /* SF32LB56X */
-
-#ifdef EPIC_SUPPORT_JPEGD
-    if (IS_JPEG_COLOR_MODE(config->color_mode))
-    {
-        RETURN_ERROR(hepic, HAL_ERROR);
-    }
-#endif /* EPIC_SUPPORT_JPEGD */
-
-    if (IS_Ax_COLOR_MODE(config->color_mode))
-    {
-        RETURN_ERROR(hepic, HAL_ERROR);
-    }
-    else if (config->color_en)
+    if (config->color_en)
     {
         layer_x->CFG |= EPIC_L0_CFG_FILTER_EN;
         layer_x->FILTER = MAKE_REG_VAL(0x0, EPIC_L0_FILTER_FILTER_MASK_Msk, EPIC_L0_FILTER_FILTER_MASK_Pos)
