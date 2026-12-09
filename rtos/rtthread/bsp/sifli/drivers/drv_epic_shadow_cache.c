@@ -7,7 +7,6 @@
 #include "drv_epic.h"
 #include "drv_epic_shadow_cache.h"
 #include "drv_epic_private.h"
-#include "mem_section.h"
 #include <stdbool.h>
 #include "string.h"
 
@@ -21,7 +20,6 @@
 #endif
 
 #define SHADOW_CACHE_ENTRY_COUNT 8       /* Maximum number of cached shapes. */
-#define SHADOW_CACHE_MAX_BYTES   (16 * 1024) /* Fixed SRAM pool size. */
 
 /* A cache entry stores an offset because the static pool may be compacted. */
 typedef struct
@@ -54,11 +52,6 @@ typedef struct
 static shadow_cache_stats_t cache_stats;
 #endif
 
-/* Keep generated masks in a fixed SRAM pool, independent of render-list lifetime. */
-L1_NON_RET_BSS_SECT_BEGIN(drv_epic_shadow_cache)
-L1_NON_RET_BSS_SECT(drv_epic_shadow_cache, ALIGN(RT_ALIGN_SIZE) static uint8_t cache_data[SHADOW_CACHE_MAX_BYTES]);
-L1_NON_RET_BSS_SECT_END
-
 static bool key_equal(const drv_epic_shadow_cache_key_t *a, const drv_epic_shadow_cache_key_t *b)
 {
     return a->width == b->width && a->radius == b->radius &&
@@ -78,6 +71,7 @@ static void evict_entry(shadow_cache_entry_t *entry)
 static void compact_cache(void)
 {
     size_t scan_offset = 0;
+    uint8_t *cache_data = gp_drv_epic->shadow_cache_data;
     size_t write_offset = 0;
 
     for (size_t n = 0; n < SHADOW_CACHE_ENTRY_COUNT; n++)
@@ -119,6 +113,8 @@ rt_err_t drv_epic_shadow_cache_acquire(const drv_epic_shadow_cache_key_t *key,
 {
     RT_ASSERT(key != NULL && generate != NULL && mask != NULL && bytes > 0);
 
+    uint8_t *cache_data = gp_drv_epic->shadow_cache_data;
+
     rt_err_t err = rt_mutex_take(&cache_mutex, RT_WAITING_FOREVER);
     RT_ASSERT(err == RT_EOK);
 
@@ -149,16 +145,16 @@ rt_err_t drv_epic_shadow_cache_acquire(const drv_epic_shadow_cache_key_t *key,
     }
 
 #if DRV_EPIC_SHADOW_CACHE_DEBUG
-    if (bytes > SHADOW_CACHE_MAX_BYTES)
+    if (bytes > EPIC_SHADOW_CACHE_BYTES)
         cache_stats.fallback_oversize++;
     else if (cache_in_use)
         cache_stats.fallback_busy++;
 #endif
 
-    if (!cache_in_use && bytes <= SHADOW_CACHE_MAX_BYTES)
+    if (!cache_in_use && bytes <= EPIC_SHADOW_CACHE_BYTES)
     {
         shadow_cache_entry_t *slot = NULL;
-        while (cache_bytes + bytes > SHADOW_CACHE_MAX_BYTES || !slot)
+        while (cache_bytes + bytes > EPIC_SHADOW_CACHE_BYTES || !slot)
         {
             slot = NULL;
             shadow_cache_entry_t *oldest = NULL;
@@ -175,12 +171,12 @@ rt_err_t drv_epic_shadow_cache_acquire(const drv_epic_shadow_cache_key_t *key,
                 }
             }
 
-            if (cache_bytes + bytes <= SHADOW_CACHE_MAX_BYTES && slot) break;
+            if (cache_bytes + bytes <= EPIC_SHADOW_CACHE_BYTES && slot) break;
             if (!oldest) break;
             evict_entry(oldest);
         }
 
-        if (slot && cache_bytes + bytes <= SHADOW_CACHE_MAX_BYTES)
+        if (slot && cache_bytes + bytes <= EPIC_SHADOW_CACHE_BYTES)
         {
             compact_cache();
             slot = NULL;
@@ -220,7 +216,7 @@ rt_err_t drv_epic_shadow_cache_acquire(const drv_epic_shadow_cache_key_t *key,
     }
 
 #if DRV_EPIC_SHADOW_CACHE_DEBUG
-    if (!cache_in_use && bytes <= SHADOW_CACHE_MAX_BYTES)
+    if (!cache_in_use && bytes <= EPIC_SHADOW_CACHE_BYTES)
         cache_stats.fallback_capacity++;
 #endif
     uint8_t *temporary = epic_malloc(bytes);
@@ -256,6 +252,8 @@ void drv_epic_shadow_cache_release(uint8_t *mask)
 {
     if (!mask) return;
 
+    const uint8_t *cache_data = gp_drv_epic->shadow_cache_data;
+
     rt_err_t err = rt_mutex_take(&cache_mutex, RT_WAITING_FOREVER);
     RT_ASSERT(err == RT_EOK);
 
@@ -276,7 +274,7 @@ void drv_epic_shadow_cache_release(uint8_t *mask)
 }
 
 #if DRV_EPIC_SHADOW_CACHE_DEBUG && defined(RT_USING_FINSH)
-/* Print cache hits, insertions, heap fallback reasons, and current SRAM use. */
+/* Print cache hits, insertions, heap fallback reasons, and current pool usage. */
 static void epic_shadow_cache_stat(void)
 {
     shadow_cache_stats_t stats;
@@ -293,7 +291,7 @@ static void epic_shadow_cache_stat(void)
     rt_mutex_release(&cache_mutex);
 
     rt_kprintf("EPIC shadow cache: %u/%u bytes, %u/%u entries\n",
-               (unsigned)used_bytes, (unsigned)SHADOW_CACHE_MAX_BYTES,
+               (unsigned)used_bytes, (unsigned)EPIC_SHADOW_CACHE_BYTES,
                (unsigned)entries, (unsigned)SHADOW_CACHE_ENTRY_COUNT);
     rt_kprintf("hits=%u inserts=%u heap_fallback(oversize=%u busy=%u capacity=%u) "
                "heap_alloc_fail=%u generate_fail=%u\n",

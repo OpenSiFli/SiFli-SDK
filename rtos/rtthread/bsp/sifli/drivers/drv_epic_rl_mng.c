@@ -83,6 +83,17 @@ L2_NON_RET_BSS_SECT_END
 
 
 
+/* HCPU owns the pool and shares it with ACPU in dual-core mode. */
+#ifdef DRV_EPIC_SHADOW_CACHE_IN_PSRAM
+L2_NON_RET_BSS_SECT_BEGIN(drv_epic_shadow_cache)
+L2_NON_RET_BSS_SECT(drv_epic_shadow_cache, ALIGN(RT_ALIGN_SIZE) static uint8_t drv_epic_shadow_cache_data[EPIC_SHADOW_CACHE_BYTES]);
+L2_NON_RET_BSS_SECT_END
+#else
+L1_NON_RET_BSS_SECT_BEGIN(drv_epic_shadow_cache)
+L1_NON_RET_BSS_SECT(drv_epic_shadow_cache, ALIGN(RT_ALIGN_SIZE) static uint8_t drv_epic_shadow_cache_data[EPIC_SHADOW_CACHE_BYTES]);
+L1_NON_RET_BSS_SECT_END
+#endif
+
 static void print_rl(priv_render_list_t *rl)
 {
     LOG_E("\n\n\nPrint Render list");
@@ -1256,6 +1267,7 @@ rt_err_t drv_epic_render_list_init(void)
         drv_epic.render_list_pool = &drv_epic_render_list_pool[0];
         drv_epic.mask_buf_pool = &drv_epic_mask_buf_pool[0];
         drv_epic.mask_buf2_pool = &drv_epic_mask_buf2_pool[0];
+        drv_epic.shadow_cache_data = drv_epic_shadow_cache_data;
 #if (rotate_buf_bytes > 0)
         drv_epic.rotate_buf = &drv_epic_rotate_buf[0];
 #endif

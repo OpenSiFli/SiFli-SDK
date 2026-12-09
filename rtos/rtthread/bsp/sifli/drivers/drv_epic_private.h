@@ -76,6 +76,7 @@ extern "C" {
 #else
 #define mask_buf_max_bytes      (16*1024)
 #endif
+#define EPIC_SHADOW_CACHE_BYTES (16 * 1024)
 #ifdef DRV_EPIC_ARC_CAP_MASK_BUF_SIZE
 #define mask_buf2_max_bytes     DRV_EPIC_ARC_CAP_MASK_BUF_SIZE
 #else
@@ -231,6 +232,7 @@ typedef struct
 
     uint8_t *mask_buf_pool; //Pool for draw mask
     uint8_t *mask_buf2_pool; //Pool2 for circle mask
+    uint8_t *shadow_cache_data; //Shadow mask cache pool
     uint8_t *rotate_buf;
 
     EPIC_HandleTypeDef *using_epic;
