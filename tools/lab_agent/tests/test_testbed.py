@@ -25,6 +25,7 @@ from lab_agent.errors import AllocationError
 from lab_agent.errors import LabAgentError
 from lab_agent.errors import RelayNotAvailable
 from lab_agent.errors import TestbedError
+from lab_agent.errors import TransportError
 from lab_agent.testbed import LabManager
 from lab_agent.testbed import allocate_request_from_mapping
 
@@ -1928,6 +1929,137 @@ class _ConcurrencyProbe:
         with self._lock:
             self.active -= 1
         return bytes(length)
+
+
+class TestSftoolSingleUsbBench(LabTestCase):
+    """Single-USB benches use sftool for both flashing and resetting over the console UART."""
+
+    SFTOOL_BENCH_CONFIG = """
+    runner:
+      name: uart-only-runner
+      host: 127.0.0.1
+      port: 0
+      console_poll: 0.005
+
+    testbed:
+      - id: tb_uart
+        platform: sf32lb52-lcd_n16r8
+        console:
+          port: COM13
+          dtr: false
+          rts: false
+        flash:
+          method: sftool
+          sftool: sftool
+        reset:
+          method: sftool
+    """
+
+    def test_pure_sftool_bench_does_not_require_jlink(self):
+        manager = self.make_manager(self.SFTOOL_BENCH_CONFIG)
+        runtime = manager.get("tb_uart")
+        self.assertEqual(runtime.flash_method(), "sftool")
+        self.assertEqual(runtime.reset_mode(), "sftool")
+        self.assertFalse(runtime.needs_jlink())
+
+    def test_sftool_reset_temporarily_releases_open_console_preserving_cursor(self):
+        manager = self.make_manager(self.SFTOOL_BENCH_CONFIG)
+        runtime = allocate_one(manager, {"testbed_id": "tb_uart", "holder": "lvgl-job"})
+        try:
+            transport = FakeSerialTransport("boot-before-reset\r\n", chunk=64)
+            manager.transports["tb_uart"] = transport
+            runtime._console_factory = lambda _tb: transport
+
+            runtime.console_open()
+            deadline = time.monotonic() + 1.0
+            chunk1, cur1 = "", 0
+            while "boot-before-reset" not in chunk1 and time.monotonic() < deadline:
+                piece, cur1 = runtime.console_read(cur1, timeout=0.1)
+                chunk1 += piece
+            self.assertIn("boot-before-reset", chunk1)
+            self.assertEqual(transport.opened, 1)
+            self.assertEqual(transport.closed, 0)
+
+            observed_port_closed_during_sftool = []
+
+            def fake_sftool_reset(_self_tx, **_kwargs):
+                # While sftool runs on the shared COM port, ConsoleStream must
+                # have closed the underlying serial handle.
+                observed_port_closed_during_sftool.append(
+                    transport.closed == 1 and transport.opened == 1
+                )
+                transport.script += "boot-after-reset\r\nmsh />"
+                return "sftool soft_reset ok"
+
+            with mock.patch.object(
+                testbed_module.SftoolTransport, "reset", fake_sftool_reset
+            ):
+                out = runtime.reset(requester="lvgl-job")
+
+            self.assertEqual(out, "sftool soft_reset ok")
+            self.assertEqual(observed_port_closed_during_sftool, [True])
+            self.assertEqual(transport.closed, 1)
+            self.assertEqual(transport.opened, 2)
+
+            deadline = time.monotonic() + 1.0
+            chunk2, cur2 = "", cur1
+            while "boot-after-reset" not in chunk2 and time.monotonic() < deadline:
+                piece, cur2 = runtime.console_read(cur2, timeout=0.1)
+                chunk2 += piece
+            self.assertIn("boot-after-reset", chunk2)
+            self.assertGreater(cur2, cur1)
+            self.assertIn("boot-before-reset", runtime.console_transcript)
+            self.assertIn("boot-after-reset", runtime.console_transcript)
+        finally:
+            manager.release("tb_uart", "lvgl-job")
+
+    def test_sftool_reset_error_is_not_masked_when_console_reopen_also_fails(self):
+        class _FailOnReopenTransport(FakeSerialTransport):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.block_reopen = True
+
+            def open(self, *, flush_input: bool = True) -> None:
+                if self.block_reopen and self.opened >= 1:
+                    raise TransportError("COM13 busy on reopen")
+                super().open()
+
+        manager = self.make_manager(self.SFTOOL_BENCH_CONFIG)
+        runtime = allocate_one(manager, {"testbed_id": "tb_uart", "holder": "lvgl-job"})
+        try:
+            transport = _FailOnReopenTransport("boot\r\n", chunk=64)
+            manager.transports["tb_uart"] = transport
+            runtime._console_factory = lambda _tb: transport
+            runtime.console_open()
+
+            def failing_sftool_reset(_self_tx, **_kwargs):
+                raise TransportError("sftool timed out after 30s on COM13")
+
+            with mock.patch.object(
+                testbed_module.SftoolTransport, "reset", failing_sftool_reset
+            ):
+                with self.assertRaises(TransportError) as caught:
+                    runtime.reset(requester="lvgl-job")
+
+            self.assertIn("sftool timed out", str(caught.exception))
+            with self.assertRaises(TransportError) as read_caught:
+                runtime.console_read(0, timeout=0.05)
+            self.assertIn("COM13 busy on reopen", str(read_caught.exception))
+
+            # Once the port is free again, console_open() recovers the existing stream
+            # without losing its retained transcript.
+            transport.block_reopen = False
+            transport.script += "recovered\r\n"
+            runtime.console_open()
+            deadline = time.monotonic() + 1.0
+            out, cur = "", 0
+            while "recovered" not in out and time.monotonic() < deadline:
+                piece, cur = runtime.console_read(cur, timeout=0.05)
+                out += piece
+            self.assertIn("boot", out)
+            self.assertIn("recovered", out)
+        finally:
+            manager.release("tb_uart", "lvgl-job")
 
 
 if __name__ == "__main__":

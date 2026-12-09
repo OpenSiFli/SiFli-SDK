@@ -24,7 +24,9 @@ runner:
   console_poll: 0.2        # seconds a console read waits between polls
   max_buffer: 4194304      # console transcript retained per testbed, in chars
   jlink_timeout: 60.0      # per J-Link invocation
-  # jlink_exe: C:\Program Files\SEGGER\JLink\JLink.exe   # if not on PATH
+  # jlink_exe: C:\Program Files\SEGGER\JLink\JLink.exe   # Windows (if not auto-detected)
+  # jlink_exe: /Applications/SEGGER/JLink/JLinkExe       # macOS   (if not auto-detected)
+  # jlink_exe: /opt/SEGGER/JLink/JLinkExe                # Linux   (if not auto-detected)
   #
   # sdk.py debug --agent-url ... drives this bench outside a test run, through
   # /debug/*. Both switches default to refusing; the API has no authentication.
@@ -42,9 +44,13 @@ testbed:
 
     # The console. Baud defaults to 1000000 (the SDK console's rate), so it can
     # normally be omitted -- it is spelled out here to make the default visible.
+    # `dtr` and `rts` both default to false so opening single-USB CH343P ports
+    # does not pulse RESET/BOOT into ROM download mode.
     console:
-      port: COM13
+      port: COM13          # Windows: COM13 | macOS: /dev/cu.usbmodem* | Linux: /dev/ttyACM0 | or USB serial number
       baud: 1000000
+      # dtr: false
+      # rts: false
 
     # The same board's additional UARTs, named by the role they serve (`lcpu`,
     # `acpu`) and never by the UART instance. One physical port carries one
@@ -111,6 +117,15 @@ testbed:
     reset:
       method: jlink    # jlink  = reset through the probe, before the test runs.
                        #          jlink.wdt_script, if set, runs first.
+                       #
+                       # sftool = reset over UART via `sftool` (default_reset +
+                       #          soft_reset) for single-USB benches without a
+                       #          J-Link probe (pair with `flash.method: sftool`;
+                       #          uses `reset.port`, `flash.port`, or `console.port`
+                       #          in that order). If the reset port is also the
+                       #          open console port, Lab Agent temporarily
+                       #          releases and reopens the console while keeping
+                       #          its retained transcript and read cursors.
                        #
                        # auto   = nothing resets the board, and nothing needs to:
                        #          the boot is the download's -- a UART download

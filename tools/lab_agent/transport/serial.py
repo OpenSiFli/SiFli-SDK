@@ -20,6 +20,7 @@ The default baud rate is 1 Mbaud, matching `customer/peripherals/console`.
 
 from __future__ import annotations
 
+import os
 import time
 from dataclasses import dataclass
 from typing import List
@@ -68,6 +69,29 @@ def list_ports() -> List[SerialPortInfo]:
     ]
 
 
+def _disable_posix_hupcl(handle: object) -> None:
+    """Clear ``termios.HUPCL`` on POSIX so closing the port preserves DTR/RTS.
+
+    POSIX TTY drivers enable hang-up-on-close by default, which drops or pulses
+    modem control lines when ``close()`` releases a shared console port before
+    ``sftool`` or teardown. Best-effort: virtual TTYs without ``termios``
+    support are left untouched.
+    """
+    if os.name != "posix":
+        return
+    fd = getattr(handle, "fd", None)
+    if not isinstance(fd, int):
+        return
+    try:
+        import termios
+
+        attrs = termios.tcgetattr(fd)
+        attrs[2] &= ~termios.HUPCL
+        termios.tcsetattr(fd, termios.TCSANOW, attrs)
+    except Exception:
+        pass
+
+
 class SerialTransport:
     """A serial port, opened lazily and closed best-effort."""
 
@@ -85,11 +109,11 @@ class SerialTransport:
         self.read_timeout = read_timeout
         self.write_timeout = write_timeout
         # ``None`` means "do not drive this line from here"; the state the
-        # driver applies when the port opens still applies. An explicit value
-        # is for the bench script that needs to hold a target in reset or
-        # select a mode.
-        self.dtr = dtr
-        self.rts = rts
+        # driver applies when the port opens still applies. Testbed consoles
+        # pass explicit ``False`` defaults from ``ConsoleConfig`` so single-USB
+        # CH343P boards are not pulsed into reset or ROM download mode on open.
+        self.dtr = None if dtr is None else bool(dtr)
+        self.rts = None if rts is None else bool(rts)
         self._serial = None
 
     # -- lifecycle -----------------------------------------------------------
@@ -98,7 +122,7 @@ class SerialTransport:
     def is_open(self) -> bool:
         return self._serial is not None
 
-    def open(self) -> None:
+    def open(self, *, flush_input: bool = True) -> None:
         """Open the port. Idempotent."""
         if self._serial is not None:
             return
@@ -148,10 +172,26 @@ class SerialTransport:
             raise TransportError(
                 f'Cannot open serial port "{self.port}" at {self.baud} baud: {exc}'
             ) from exc
+
+        if self.dtr is not None or self.rts is not None:
+            _disable_posix_hupcl(handle)
+            # Re-apply desired modem line levels individually after OS
+            # open/termios setup in case the USB-UART driver altered them.
+            if self.dtr is not None:
+                try:
+                    handle.dtr = bool(self.dtr)
+                except Exception:
+                    pass
+            if self.rts is not None:
+                try:
+                    handle.rts = bool(self.rts)
+                except Exception:
+                    pass
         self._serial = handle
 
         try:
-            self._serial.reset_input_buffer()
+            if flush_input:
+                self._serial.reset_input_buffer()
             self._serial.reset_output_buffer()
         except Exception:
             # Not all drivers implement these; a stale buffer is survivable
@@ -166,8 +206,10 @@ class SerialTransport:
         try:
             if dtr is not None:
                 handle.dtr = bool(dtr)
+                self.dtr = bool(dtr)
             if rts is not None:
                 handle.rts = bool(rts)
+                self.rts = bool(rts)
         except Exception as exc:
             raise TransportError(
                 f'Setting DTR/RTS on "{self.port}" failed: {exc}'
@@ -178,6 +220,13 @@ class SerialTransport:
         handle, self._serial = self._serial, None
         if handle is None:
             return
+        try:
+            if self.dtr is not None:
+                handle.dtr = bool(self.dtr)
+            if self.rts is not None:
+                handle.rts = bool(self.rts)
+        except Exception:
+            pass
         try:
             handle.close()
         except Exception:

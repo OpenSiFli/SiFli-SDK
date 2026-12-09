@@ -743,5 +743,166 @@ class TestPairsAtLoad(LabTestCase):
             parse_runner_config(document, source="cfg.yaml", sdk_root=self.root)
 
 
+class TestHostOsAutoDetection(LabTestCase):
+    """Cross-platform serial port and J-Link commander resolution on Windows, macOS, and Linux."""
+
+    @mock.patch("serial.tools.list_ports.comports")
+    def test_macos_linux_and_url_ports_pass_through_without_descriptor_scan(
+        self, comports
+    ):
+        from lab_agent import config as config_module
+
+        for fake_os, port in (
+            ("macos", "/dev/cu.usbmodem0000696023921"),
+            ("linux", "/dev/ttyACM0"),
+            ("windows", r"\\.\COM13"),
+            ("linux", "rfc2217://127.0.0.1:4000"),
+        ):
+            with self.subTest(host_os=fake_os, port=port), mock.patch.object(
+                config_module, "_host_os", return_value=fake_os
+            ):
+                cfg = self.make_config(
+                    f"""
+                    testbed:
+                      - id: tb
+                        platform: sf32lb58-lcd_n16r32n1_dpi
+                        console:
+                          port: '{port}'
+                    """
+                )
+                self.assertEqual(cfg.by_id("tb").console.port, port)
+        comports.assert_not_called()
+
+    @mock.patch("serial.tools.list_ports.comports")
+    def test_macos_descriptor_lookup_prefers_cu_callout_device(self, comports):
+        from lab_agent import config as config_module
+
+        comports.return_value = [
+            mock.Mock(
+                device="/dev/tty.usbmodem696023921",
+                serial_number="69602392",
+                description="J-Link CDC",
+            ),
+            mock.Mock(
+                device="/dev/cu.usbmodem696023921",
+                serial_number="69602392",
+                description="J-Link CDC",
+            ),
+        ]
+        with mock.patch.object(config_module, "_host_os", return_value="macos"):
+            cfg = self.make_config(
+                """
+                testbed:
+                  - id: tb
+                    platform: sf32lb58-lcd_n16r32n1_dpi
+                    console: {port: "69602392"}
+                """
+            )
+        self.assertEqual(cfg.by_id("tb").console.port, "/dev/cu.usbmodem696023921")
+
+    def test_macos_check_warns_on_blocking_dev_tty_but_accepts_dev_cu(self):
+        from lab_agent import config as config_module
+
+        with mock.patch.object(config_module, "_host_os", return_value="macos"):
+            good = self.make_config(
+                """
+                testbed:
+                  - id: tb_cu
+                    platform: sf32lb58-lcd_n16r32n1_dpi
+                    console: {port: /dev/cu.usbmodem0000696023921}
+                """
+            )
+            self.assertEqual(good.check(), [])
+
+            bad = self.make_config(
+                """
+                testbed:
+                  - id: tb_tty
+                    platform: sf32lb58-lcd_n16r32n1_dpi
+                    console: {port: /dev/tty.usbmodem0000696023921}
+                """
+            )
+            warnings = bad.check()
+            self.assertEqual(len(warnings), 1, warnings)
+            self.assertIn("/dev/cu.*", warnings[0])
+
+    def test_find_jlink_auto_discovers_macos_and_linux_default_installs(self):
+        from lab_agent import config as config_module
+
+        with mock.patch.object(
+            config_module, "_host_os", return_value="macos"
+        ), mock.patch.object(
+            config_module.shutil, "which", return_value=None
+        ), mock.patch.object(
+            config_module.glob,
+            "glob",
+            return_value=[
+                "/Applications/SEGGER/JLink_V796/JLinkExe",
+                "/Applications/SEGGER/JLink_V1000/JLinkExe",
+            ],
+        ), mock.patch.object(
+            config_module.os.path,
+            "isfile",
+            side_effect=lambda p: p
+            in (
+                "/Applications/SEGGER/JLink_V796/JLinkExe",
+                "/Applications/SEGGER/JLink_V1000/JLinkExe",
+            ),
+        ):
+            self.assertEqual(
+                find_jlink(), "/Applications/SEGGER/JLink_V1000/JLinkExe"
+            )
+        self.assertEqual(
+            config_module._sort_versioned_jlink(
+                ["/opt/SEGGER/JLink_V812a/JLinkExe", "/opt/SEGGER/JLink_V812b/JLinkExe"]
+            )[0],
+            "/opt/SEGGER/JLink_V812b/JLinkExe",
+        )
+
+        with mock.patch.object(
+            config_module, "_host_os", return_value="linux"
+        ), mock.patch.object(
+            config_module.shutil, "which", return_value=None
+        ), mock.patch.object(
+            config_module.glob, "glob", return_value=[]
+        ), mock.patch.object(
+            config_module.os.path,
+            "isfile",
+            side_effect=lambda p: p == "/opt/SEGGER/JLink/JLinkExe",
+        ):
+            self.assertEqual(find_jlink(), "/opt/SEGGER/JLink/JLinkExe")
+
+    def test_equivalent_device_paths_collide_across_win32_and_macos_spellings(self):
+        from lab_agent import config as config_module
+
+        with mock.patch.object(config_module, "_host_os", return_value="windows"):
+            with self.assertRaises(ConfigError) as caught_win:
+                self.make_config(
+                    r"""
+                    testbed:
+                      - id: tb_win
+                        platform: board_a
+                        console: {port: COM13}
+                        consoles:
+                          - {name: lcpu, port: '\\.\COM13'}
+                    """
+                )
+            self.assertIn("both resolve to", str(caught_win.exception))
+
+        with mock.patch.object(config_module, "_host_os", return_value="macos"):
+            with self.assertRaises(ConfigError) as caught_mac:
+                self.make_config(
+                    """
+                    testbed:
+                      - id: tb_mac
+                        platform: board_a
+                        console: {port: /dev/cu.usbmodem123}
+                        consoles:
+                          - {name: lcpu, port: /dev/tty.usbmodem123}
+                    """
+                )
+            self.assertIn("both resolve to", str(caught_mac.exception))
+
+
 if __name__ == "__main__":
     unittest.main()

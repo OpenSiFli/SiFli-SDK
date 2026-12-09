@@ -23,9 +23,14 @@ from _support import LabTestCase
 
 from lab_agent.errors import TransportError
 from lab_agent.transport import jlink as jlink_module
+from lab_agent.transport import sftool as sftool_module
 from lab_agent.transport.jlink import JLinkTransport
+from lab_agent.transport.serial import SerialTransport
+from lab_agent.transport.sftool import SftoolTransport
 from lab_agent.transport.sftool import build_flash_arguments
+from lab_agent.transport.sftool import infer_chip_from_platform
 from lab_agent.transport.sftool import normalize_uart_port
+from lab_agent.transport.sftool import resolve_sftool_target
 from sdk_test.errors import FirmwareError
 from sdk_test.firmware import read_sftool_param
 
@@ -178,6 +183,17 @@ class TestFlashRunsInTheBuildDirectory(LabTestCase):
         self.assertIn("loadbin ER_IROM1.bin 0x12000000", seen["script"])
         self.assertIn("loadfile main.hex", seen["script"])
 
+    def test_windows_backslashes_in_download_jlink_are_normalized_on_posix(self):
+        build = self.mkdir("build_win_pkg")
+        self.write(
+            "build_win_pkg/download.jlink",
+            "si SWD\nspeed 10000\nr\nloadbin output\\main.bin 0x12020000\nloadfile lcpu\\sub.hex\nexit\n",
+        )
+        with mock.patch.object(jlink_module.os, "name", "posix"):
+            seen = self.flash_with_a_faked_probe(build)
+        self.assertIn("loadbin output/main.bin 0x12020000", seen["script"])
+        self.assertIn("loadfile lcpu/sub.hex", seen["script"])
+
 
 class TestMemoryRead(LabTestCase):
     """The probe's dump is how a suite sees what the firmware produced.
@@ -310,6 +326,365 @@ class TestPortNormalization(LabTestCase):
         self.assertEqual(normalize_uart_port("13"), "COM13")
         self.assertEqual(normalize_uart_port("com13"), "COM13")
         self.assertEqual(normalize_uart_port("COM13"), "COM13")
+
+
+class TestSerialDtrRtsGuard(LabTestCase):
+    """Single-USB CH343P benches pulse RESET/BOOT if DTR/RTS assert on open."""
+
+    def test_dtr_and_rts_are_configured_before_opening_the_port(self):
+        import sys
+        import types
+
+        events = []
+
+        class FakePySerial:
+            def __init__(self, **kwargs):
+                events.append(("init", dict(kwargs)))
+                self._port = None
+                self._dtr = None
+                self._rts = None
+
+            @property
+            def port(self):
+                return self._port
+
+            @port.setter
+            def port(self, value):
+                self._port = value
+                events.append(("port", value))
+
+            @property
+            def dtr(self):
+                return self._dtr
+
+            @dtr.setter
+            def dtr(self, value):
+                self._dtr = value
+                events.append(("dtr", value))
+
+            @property
+            def rts(self):
+                return self._rts
+
+            @rts.setter
+            def rts(self, value):
+                self._rts = value
+                events.append(("rts", value))
+
+            def open(self):
+                events.append(("open", self._port, self._dtr, self._rts))
+
+            def reset_input_buffer(self):
+                events.append(("flush_in",))
+
+            def reset_output_buffer(self):
+                events.append(("flush_out",))
+
+            def close(self):
+                events.append(("close",))
+
+        fake_mod = types.ModuleType("serial")
+        fake_mod.Serial = FakePySerial
+
+        with mock.patch.dict(sys.modules, {"serial": fake_mod}):
+            transport = SerialTransport("COM15", dtr=False, rts=False)
+            transport.open()
+            transport.close()
+
+            events_override = []
+            events = events_override
+            custom = SerialTransport("COM16", dtr=True, rts=False)
+            custom.open()
+            custom.close()
+
+        # Explicit override: dtr=True, rts=False set strictly before open()
+        open_idx = next(i for i, e in enumerate(events) if e[0] == "open")
+        self.assertEqual(events[open_idx], ("open", "COM16", True, False))
+
+        # Re-verify testbed console sequence (dtr=False, rts=False, including
+        # post-open and pre-close guard)
+        events = []
+        with mock.patch.dict(sys.modules, {"serial": fake_mod}):
+            default_tx = SerialTransport("COM15", dtr=False, rts=False)
+            default_tx.open()
+            default_tx.close()
+        open_event = next(e for e in events if e[0] == "open")
+        self.assertEqual(open_event, ("open", "COM15", False, False))
+        dtr_idx = next(i for i, e in enumerate(events) if e[0] == "dtr")
+        rts_idx = next(i for i, e in enumerate(events) if e[0] == "rts")
+        open_idx = next(i for i, e in enumerate(events) if e[0] == "open")
+        close_idx = next(i for i, e in enumerate(events) if e[0] == "close")
+        self.assertLess(dtr_idx, open_idx)
+        self.assertLess(rts_idx, open_idx)
+        self.assertEqual(events[close_idx - 2], ("dtr", False))
+        self.assertEqual(events[close_idx - 1], ("rts", False))
+
+    def test_posix_open_clears_hupcl_so_close_preserves_control_lines(self):
+        import sys
+        import types
+
+        from lab_agent.transport import serial as serial_module
+
+        applied = []
+
+        class FakePosixSerial:
+            def __init__(self, **_kwargs):
+                self.port = None
+                self.dtr = False
+                self.rts = False
+                self.fd = 7
+
+            def open(self):
+                pass
+
+            def reset_input_buffer(self):
+                pass
+
+            def reset_output_buffer(self):
+                pass
+
+            def close(self):
+                pass
+
+        fake_serial = types.ModuleType("serial")
+        fake_serial.Serial = FakePosixSerial
+        fake_termios = types.ModuleType("termios")
+        fake_termios.HUPCL = 0x0400
+        fake_termios.TCSANOW = 0
+        fake_termios.tcgetattr = lambda _fd: [0, 0, 0x0400 | 0x0030, 0, 0, 0, []]
+        fake_termios.tcsetattr = lambda fd, when, attrs: applied.append(
+            (fd, when, list(attrs))
+        )
+
+        with mock.patch.object(serial_module.os, "name", "posix"), mock.patch.dict(
+            sys.modules, {"serial": fake_serial, "termios": fake_termios}
+        ):
+            # Unconfigured dtr/rts leaves POSIX HUPCL untouched.
+            raw_tx = SerialTransport("/dev/ttyACM0")
+            raw_tx.open()
+            raw_tx.close()
+            self.assertEqual(len(applied), 0)
+
+            tx = SerialTransport("/dev/ttyACM0", dtr=False, rts=False)
+            tx.open()
+            tx.close()
+
+        self.assertEqual(len(applied), 1)
+        self.assertEqual(applied[0][0], 7)
+        self.assertEqual(applied[0][2][2] & 0x0400, 0)
+
+
+class TestSftoolFlashAndReset(LabTestCase):
+    def test_flash_honors_verify_from_param_and_explicit_override(self):
+        build_dir = self.mkdir("build_sf")
+        self.write("build_sf/main.bin", "img")
+        self.write(
+            "build_sf/sftool_param.json",
+            json.dumps(
+                {
+                    "chip": "SF32LB52",
+                    "memory": "NOR",
+                    "write_flash": {
+                        "verify": True,
+                        "files": [{"path": "main.bin", "address": "0x12020000"}],
+                    },
+                }
+            ),
+        )
+        commands = []
+
+        def fake_run(command, **_kwargs):
+            commands.append(list(command))
+            return subprocess.CompletedProcess(command, 0, "ok", "")
+
+        tx = SftoolTransport(port="COM13", sftool="sftool")
+        with mock.patch.object(sftool_module.subprocess, "run", fake_run):
+            tx.flash(build_dir)
+            tx.flash(build_dir, verify=False)
+
+        self.assertIn("--verify", commands[0])
+        self.assertNotIn("--verify", commands[1])
+
+    def test_flash_parses_string_false_verify_and_rejects_non_booleans(self):
+        build_dir = self.mkdir("build_sf_str")
+        self.write("build_sf_str/main.bin", "img")
+        self.write(
+            "build_sf_str/sftool_param.json",
+            json.dumps(
+                {
+                    "chip": "SF32LB52",
+                    "memory": "NOR",
+                    "write_flash": {
+                        "verify": "false",
+                        "files": [{"path": "main.bin", "address": "0x12020000"}],
+                    },
+                }
+            ),
+        )
+        commands = []
+
+        def fake_run(command, **_kwargs):
+            commands.append(list(command))
+            return subprocess.CompletedProcess(command, 0, "ok", "")
+
+        tx = SftoolTransport(port="COM13", sftool="sftool")
+        with mock.patch.object(sftool_module.subprocess, "run", fake_run):
+            tx.flash(build_dir)
+            tx.flash(build_dir, verify="true")  # type: ignore[arg-type]
+            with self.assertRaises(TransportError):
+                tx.flash(build_dir, verify=1)  # type: ignore[arg-type]
+
+        self.assertNotIn("--verify", commands[0])
+        self.assertIn("--verify", commands[1])
+
+    def test_infer_chip_and_resolve_sftool_target(self):
+        self.assertEqual(infer_chip_from_platform("sf32lb52-lcd_n16r8"), "SF32LB52")
+        self.assertEqual(infer_chip_from_platform("sf32lb58-lcd_n16r64n4"), "SF32LB58")
+        self.assertEqual(infer_chip_from_platform("eh-lb563"), "SF32LB56")
+        self.assertIsNone(infer_chip_from_platform("unknown_board"))
+
+        chip, mem, addr = resolve_sftool_target(platform_name="sf32lb52-lcd_n16r8")
+        self.assertEqual((chip, mem, addr), ("SF32LB52", "nor", "0x12000000"))
+
+        self.assertEqual(
+            resolve_sftool_target(chip="SF32LB56", memory="nand"),
+            ("SF32LB56", "nand", "0x64000000"),
+        )
+        self.assertEqual(
+            resolve_sftool_target(chip="SF32LB58", memory="nand"),
+            ("SF32LB58", "nand", "0x68000000"),
+        )
+        self.assertEqual(
+            resolve_sftool_target(chip="SF32LB57", memory="emmc"),
+            ("SF32LB57", "emmc", "0x64000000"),
+        )
+        self.assertEqual(
+            resolve_sftool_target(chip="SF32LB55", memory="sd"),
+            ("SF32LB55", "sd", "0x68000000"),
+        )
+
+        # Board rtconfig.py JLINK_DEVICE informs chip & NAND/NOR/EMMC before first flash,
+        # including suffixed names such as SF32LB58X_NAND_TYPE1 / SF32LB58X_SD_TYPE1.
+        self.write(
+            "customer/boards/custom-nand-board/hcpu/rtconfig.py",
+            "JLINK_DEVICE = 'SF32LB52X_NAND'\n",
+        )
+        self.assertEqual(
+            resolve_sftool_target(
+                platform_name="custom-nand-board", sdk_root=self.root
+            ),
+            ("SF32LB52", "nand", "0x62000000"),
+        )
+        self.write(
+            "customer/boards/custom-58-type1/hcpu/rtconfig.py",
+            "JLINK_DEVICE = 'SF32LB58X_NAND_TYPE1'\n",
+        )
+        self.assertEqual(
+            resolve_sftool_target(
+                platform_name="custom-58-type1", sdk_root=self.root
+            ),
+            ("SF32LB58", "nand_type1", "0x68000000"),
+        )
+
+        # Even when sdk_root=None, repository ptab.json is consulted (eh-lb520 -> 0x10000000).
+        self.assertEqual(
+            resolve_sftool_target(platform_name="eh-lb520", sdk_root=None),
+            ("SF32LB52", "nor", "0x10000000"),
+        )
+
+        # Relative sftool executable paths are pinned to absolute paths before cwd switches.
+        bin_dir = self.mkdir("local_bin")
+        rel_tool = os.path.join(bin_dir, "sftool")
+        with open(rel_tool, "w", encoding="ascii") as handle:
+            handle.write("")
+        orig_cwd = os.getcwd()
+        os.chdir(self.root)
+        self.addCleanup(os.chdir, orig_cwd)
+        pinned_tx = SftoolTransport("COM13", sftool=os.path.join("local_bin", "sftool"))
+        self.assertTrue(os.path.isabs(pinned_tx.sftool), pinned_tx.sftool)
+
+        # Board ptab.json controller base wins when sdk_root is available
+        # (including `<board>_hcpu` platform names).
+        self.write(
+            "customer/boards/sf32lb52-nano_n4/ptab.json",
+            json.dumps(
+                [
+                    {"version": "2"},
+                    {
+                        "mem": "flash1",
+                        "base": "0x10000000",
+                        "regions": [{"tags": ["HCPU_FLASH_CODE"]}],
+                    },
+                ]
+            ),
+        )
+        self.assertEqual(
+            resolve_sftool_target(
+                platform_name="sf32lb52-nano_n4_hcpu", sdk_root=self.root
+            ),
+            ("SF32LB52", "nor", "0x10000000"),
+        )
+
+        # Boards such as ec-lb583 map NOR flash4 with HCPU_FLASH_CODE at 0x68000000.
+        self.assertEqual(
+            resolve_sftool_target(platform_name="ec-lb583", sdk_root=None),
+            ("SF32LB58", "nor", "0x68000000"),
+        )
+        # Explicit reset.chip forms such as SF32LB52X_NOR / sf32lb52 normalize to SF32LB52.
+        self.assertEqual(
+            resolve_sftool_target(chip="SF32LB52X_NOR", memory="nor"),
+            ("SF32LB52", "nor", "0x12000000"),
+        )
+        # Explicit memory="sd" on a NOR board ignores its 0x10000000 NOR HCPU_FLASH_CODE.
+        self.assertEqual(
+            resolve_sftool_target(
+                platform_name="sf32lb52-nano_n4_hcpu",
+                memory="sd",
+                sdk_root=self.root,
+            ),
+            ("SF32LB52", "sd", "0x62000000"),
+        )
+        self.assertEqual(
+            sftool_module.uart_port_key("/dev/tty.usbmodem123"),
+            sftool_module.uart_port_key("/dev/cu.usbmodem123"),
+        )
+
+    def test_reset_invokes_read_flash_with_canonical_base_or_explicit_address(self):
+        build_dir = self.mkdir("build_rst")
+        self.write(
+            "build_rst/sftool_param.json",
+            json.dumps(
+                {
+                    "chip": "SF32LB52",
+                    "memory": "NAND",
+                    "write_flash": {
+                        "files": [{"path": "main.bin", "address": "0x620A0000"}]
+                    },
+                }
+            ),
+        )
+        commands = []
+
+        def fake_run(command, **_kwargs):
+            commands.append(list(command))
+            return subprocess.CompletedProcess(command, 0, "reset ok", "")
+
+        tx = SftoolTransport(port="COM13", sftool="sftool")
+        with mock.patch.object(sftool_module.subprocess, "run", fake_run):
+            out = tx.reset(build_dir=build_dir)
+            tx.reset(build_dir=build_dir, address="0x62020000")
+
+        self.assertEqual(out, "reset ok")
+        cmd = commands[0]
+        self.assertIn("--before", cmd)
+        self.assertEqual(cmd[cmd.index("--before") + 1], "default_reset")
+        self.assertIn("--after", cmd)
+        self.assertEqual(cmd[cmd.index("--after") + 1], "soft_reset")
+        self.assertIn("read_flash", cmd)
+        # Partition offset 0x620A0000 from write_flash.files is ignored in favor
+        # of the canonical SF32LB52 NAND flash base 0x62000000.
+        self.assertTrue(cmd[-1].endswith("@0x62000000:4"), cmd[-1])
+        self.assertTrue(commands[1][-1].endswith("@0x62020000:4"), commands[1][-1])
 
 
 if __name__ == "__main__":

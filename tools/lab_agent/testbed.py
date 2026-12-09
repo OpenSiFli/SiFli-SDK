@@ -21,6 +21,7 @@ not lose data that is still inside the retention window.
 from __future__ import annotations
 
 import base64
+import contextlib
 import itertools
 import math
 import os
@@ -66,6 +67,7 @@ from .ppk2.errors import Ppk2NotAllocated
 from .transport.jlink import JLinkTransport
 from .transport.serial import SerialTransport
 from .transport.sftool import SftoolTransport
+from .transport.sftool import uart_port_key
 from .usb_host import UsbHostService
 from .usb_host import create_service
 from .usb_host.base import USB_HOST_FIXTURE
@@ -163,13 +165,28 @@ def _fixture_console_config(connection: Connection) -> ConsoleConfig:
         raise TestbedError(
             f'fixture "{connection.fixture.spec}": console baud must be an integer'
         ) from exc
-    return ConsoleConfig(port=str(port), baud=baud)
+    dtr = options.get("dtr", False)
+    if not isinstance(dtr, bool):
+        raise TestbedError(
+            f'fixture "{connection.fixture.spec}": console dtr must be a boolean'
+        )
+    rts = options.get("rts", False)
+    if not isinstance(rts, bool):
+        raise TestbedError(
+            f'fixture "{connection.fixture.spec}": console rts must be a boolean'
+        )
+    return ConsoleConfig(port=str(port), baud=baud, dtr=dtr, rts=rts)
 
 
 def _default_fixture_console(testbed: TestBed, connection: Connection) -> SerialTransport:
     """The real transport for an instrument console, built from its binding entry."""
     config = _fixture_console_config(connection)
-    return SerialTransport(port=config.port, baud=config.baud)
+    return SerialTransport(
+        port=config.port,
+        baud=config.baud,
+        dtr=config.dtr,
+        rts=config.rts,
+    )
 
 
 def _named_console_config(testbed: TestBed, name: str) -> ConsoleConfig:
@@ -199,7 +216,12 @@ def _named_console_config(testbed: TestBed, name: str) -> ConsoleConfig:
 def _default_named_console(testbed: TestBed, name: str) -> SerialTransport:
     """The real transport for a named DUT console, built from its binding entry."""
     config = _named_console_config(testbed, name)
-    return SerialTransport(port=config.port, baud=config.baud)
+    return SerialTransport(
+        port=config.port,
+        baud=config.baud,
+        dtr=config.dtr,
+        rts=config.rts,
+    )
 
 
 def _requests_fixture(entries: List[str], name: str) -> bool:
@@ -294,10 +316,13 @@ class ConsoleStream:
     def is_open(self) -> bool:
         return self._thread is not None
 
-    def start(self) -> None:
+    def start(self, *, flush_input: bool = True) -> None:
         if self._thread is not None:
             return
-        self._transport.open()
+        if not flush_input and isinstance(self._transport, SerialTransport):
+            self._transport.open(flush_input=False)
+        else:
+            self._transport.open()
         self._stop.clear()
         self._error = None
         self._thread = threading.Thread(
@@ -313,6 +338,34 @@ class ConsoleStream:
         if thread is not None:
             thread.join(timeout=3.0)
         self._transport.close()
+
+    @contextlib.contextmanager
+    def temporarily_released(self):
+        """Release the underlying OS serial port for an out-of-band UART reset
+        (such as ``sftool``), while preserving retained buffer and cursors."""
+        was_open = self.is_open
+        if was_open:
+            self.stop()
+        primary_exc: Optional[BaseException] = None
+        try:
+            yield
+        except BaseException as exc:
+            primary_exc = exc
+            raise
+        finally:
+            if was_open:
+                try:
+                    self.start(flush_input=False)
+                except BaseException as reopen_exc:  # noqa: BLE001
+                    with self._condition:
+                        self._error = reopen_exc
+                        self._condition.notify_all()
+                    if primary_exc is None:
+                        raise
+                    if hasattr(primary_exc, "add_note"):
+                        primary_exc.add_note(
+                            f"Reopening console after reset failure also failed: {reopen_exc}"
+                        )
 
     def _pump(self) -> None:
         while not self._stop.is_set():
@@ -511,7 +564,12 @@ class TestBedRuntime:
         # Seams so the agent can be exercised without hardware: a fake console
         # transport or a stub probe lets the HTTP surface be tested for real.
         self._console_factory = console_factory or (
-            lambda tb: SerialTransport(port=tb.console.port, baud=tb.console.baud)
+            lambda tb: SerialTransport(
+                port=tb.console.port,
+                baud=tb.console.baud,
+                dtr=tb.console.dtr,
+                rts=tb.console.rts,
+            )
         )
         self._fixture_console_factory = fixture_console_factory or _default_fixture_console
         self._named_console_factory = named_console_factory or _default_named_console
@@ -1306,9 +1364,10 @@ class TestBedRuntime:
         return options
 
     def reset_mode(self) -> str:
-        """How this board is reset: ``jlink`` (the default), ``auto`` or ``manual``.
+        """How this board is reset: ``jlink`` (the default), ``sftool``, ``auto`` or ``manual``.
 
-        ``jlink`` drives the probe. The other two touch nothing, and differ in
+        ``jlink`` drives the probe; ``sftool`` drives UART reset + soft_reset via
+        ``sftool``. The other two touch nothing, and differ in
         what they promise: ``auto`` says the boot happens regardless of us -- a
         UART download ends by running the new image, and opening the console can
         reset the board again -- while ``manual`` says nothing guarantees it and
@@ -1324,37 +1383,92 @@ class TestBedRuntime:
         /testbeds``, whose caller would report it as an unreachable agent.
         """
         method = str(self._reset_options().get("method", "jlink")).lower()
-        if method not in ("jlink", "auto", "manual"):
+        if method not in ("jlink", "sftool", "auto", "manual"):
             raise TestbedError(
                 f'testbed "{self.testbed.id}": unknown reset method "{method}" '
-                '(use "jlink", "auto" or "manual")'
+                '(use "jlink", "sftool", "auto" or "manual")'
             )
         return method
 
     def reset(self, requester: Optional[str] = None) -> str:
         """Reset the board out-of-band and leave it running.
 
-        Only ``jlink`` does anything here. The other two return without touching
-        the probe, for opposite reasons: in ``manual`` mode the board has no
-        probe and an operator is expected to press the reset button, while in
-        ``auto`` mode there is nothing to do at all -- the boot that follows the
-        download, or the console being opened, is the reset.
-
-        Both are deliberate no-ops rather than silent failures: the mode is
-        already known to the caller from the allocation, which is what lets it
-        prompt for the button in the one case and stay quiet in the other.
+        ``jlink`` drives the debug probe; ``sftool`` drives a UART-only board's
+        DTR/RTS reset lines and temporarily suspends any open console stream
+        sharing the reset port. ``auto`` and ``manual`` are deliberate no-ops:
+        the mode is already known to the caller from the allocation, which lets
+        it prompt for the button in ``manual`` mode and stay quiet in ``auto``.
 
         ``requester`` re-checks the debug lease and the allocation identity
-        under ``_op_lock`` immediately before the probe is driven. The caller's
-        earlier check can be stale: this request may have waited for the board
-        while a lease was taken, or for its allocation to be released and the
-        board handed to the next owner.
+        under ``_op_lock`` immediately before the hardware is driven.
         """
         with self._op_lock:
             self.require_lease_available(requester)
             self._require_allocation_identity(requester)
-            if self.reset_mode() in ("auto", "manual"):
+            mode = self.reset_mode()
+            if mode in ("auto", "manual"):
                 return ""
+            if mode == "sftool":
+                reset_options = self._reset_options()
+                flash_options = self._flash_options()
+                reset_port = (
+                    reset_options.get("port")
+                    or flash_options.get("port")
+                    or (self.testbed.console.port if self.testbed.console is not None else None)
+                )
+                if not reset_port:
+                    raise TestbedError(
+                        f'testbed "{self.testbed.id}": sftool reset needs '
+                        '"reset.port", "flash.port" or a console port to be configured'
+                    )
+                transport = SftoolTransport(
+                    port=str(reset_port),
+                    sftool=reset_options.get("sftool") or flash_options.get("sftool"),
+                )
+                target_key = uart_port_key(str(reset_port))
+                shared_streams: List[ConsoleStream] = []
+                if (
+                    self._console is not None
+                    and self.testbed.console is not None
+                    and uart_port_key(str(self.testbed.console.port))
+                    == target_key
+                ):
+                    shared_streams.append(self._console)
+                for name, config in self.testbed.consoles.items():
+                    stream = self._dut_consoles.get(name)
+                    if (
+                        stream is not None
+                        and uart_port_key(str(config.port)) == target_key
+                    ):
+                        shared_streams.append(stream)
+                with self._fixture_lock:
+                    for connection in self.testbed.connections:
+                        fix_console = connection.options.get("console")
+                        fix_port = (
+                            fix_console.get("port")
+                            if isinstance(fix_console, dict)
+                            else None
+                        )
+                        stream = self._fixture_consoles.get(connection.fixture.spec)
+                        if (
+                            stream is not None
+                            and fix_port
+                            and uart_port_key(str(fix_port))
+                            == target_key
+                        ):
+                            shared_streams.append(stream)
+                in_use_dir = self.firmware.in_use_path()
+                with contextlib.ExitStack() as stack:
+                    for stream in shared_streams:
+                        stack.enter_context(stream.temporarily_released())
+                    return transport.reset(
+                        build_dir=in_use_dir,
+                        chip=reset_options.get("chip"),
+                        memory=reset_options.get("memory"),
+                        address=reset_options.get("address"),
+                        platform_name=self.testbed.platform,
+                        sdk_root=self.sdk_root,
+                    )
             options = self._jlink_options()
             with self._probe_lock:
                 return self.jlink().reset(extra_script=options.get("wdt_script"))
@@ -1390,10 +1504,15 @@ class TestBedRuntime:
     def _open_console_ports(self) -> List[Tuple[str, str]]:
         """``(label, port)`` of the consoles this runtime currently has open."""
         open_ports: List[Tuple[str, str]] = []
-        if self._console is not None and self.testbed.console is not None:
+        if (
+            self._console is not None
+            and self._console.is_open
+            and self.testbed.console is not None
+        ):
             open_ports.append(("the console", str(self.testbed.console.port)))
         for name, config in self.testbed.consoles.items():
-            if name in self._dut_consoles:
+            stream = self._dut_consoles.get(name)
+            if stream is not None and stream.is_open:
                 open_ports.append((f'the DUT console "{name}"', str(config.port)))
         return open_ports
 
@@ -1442,17 +1561,21 @@ class TestBedRuntime:
             # The download and a console cannot be open on one port at once. The
             # main console used to be the only one this could happen to; a named
             # DUT console is another reader of the board and joins the same set.
+            flash_port_key = uart_port_key(str(flash_port))
             for label, port in self._open_console_ports():
-                if str(port).strip().casefold() == str(flash_port).strip().casefold():
+                if uart_port_key(str(port)) == flash_port_key:
                     raise TestbedError(
                         f'testbed "{self.testbed.id}": {label} is open on '
                         f"{port}, which is also the download port; close the "
                         "console before flashing over UART"
                     )
-            return SftoolTransport(
+            transport = SftoolTransport(
                 port=flash_port,
                 sftool=flash_options.get("sftool"),
-            ).flash(build_dir)
+            )
+            if "verify" in flash_options:
+                return transport.flash(build_dir, verify=flash_options["verify"])
+            return transport.flash(build_dir)
 
         raise AssertionError(f"unreachable flash method {method!r}")
 
@@ -1719,6 +1842,8 @@ class TestBedRuntime:
 
     def _open_main_console(self) -> None:
         if self._console is not None:
+            if not self._console.is_open:
+                self._console.start(flush_input=False)
             return
         if self.testbed.console is None:
             raise TestbedError(
@@ -1743,6 +1868,9 @@ class TestBedRuntime:
         _named_console_config(self.testbed, name)
         with self._dut_console_lock:
             if name in self._dut_consoles:
+                existing = self._dut_consoles[name]
+                if not existing.is_open:
+                    existing.start(flush_input=False)
                 return
             stream = ConsoleStream(
                 self._named_console_factory(self.testbed, name),
@@ -1860,6 +1988,9 @@ class TestBedRuntime:
                     f'open the console of fixture "{key}"'
                 )
             if key in self._fixture_consoles:
+                existing = self._fixture_consoles[key]
+                if not existing.is_open:
+                    existing.start(flush_input=False)
                 return
             requested = [parse_fixture_ref(entry) for entry in self._requested_fixtures]
             if not any(need.accepts(connection.fixture) for need in requested):
@@ -2217,7 +2348,7 @@ class TestBedRuntime:
             ],
             "busy": self.busy,
             "holder": self.holder,
-            "console_open": self._console is not None,
+            "console_open": self._console is not None and self._console.is_open,
             # Instruments are not testbeds, but a control plane still needs to
             # see which ones are talking: a stuck peer console looks exactly
             # like a quiet one until someone asks.

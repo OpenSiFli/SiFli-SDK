@@ -17,6 +17,7 @@ cannot express.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import tempfile
 from typing import List
@@ -34,6 +35,23 @@ def _preamble(interface: str, speed: int) -> List[str]:
     transport built for JTAG must not be told to select SWD in its script.
     """
     return [f"si {interface}", f"speed {speed}", "connect"]
+
+
+_LOAD_PATH_RE = re.compile(
+    r'^(\s*(?:loadbin|loadfile)\s+)("(?:[^"]+)"|\S+)',
+    re.IGNORECASE,
+)
+
+
+def _normalize_load_line_for_host(line: str) -> str:
+    """Convert Windows backslashes in ``loadbin``/``loadfile`` paths on POSIX hosts."""
+    if os.name == "nt" or "\\" not in line:
+        return line
+    return _LOAD_PATH_RE.sub(
+        lambda m: m.group(1) + m.group(2).replace("\\", "/"),
+        line,
+        count=1,
+    )
 
 
 class JLinkTransport:
@@ -171,14 +189,17 @@ class JLinkTransport:
 
     def run_script_file(self, path: str) -> str:
         """Run an existing ``.jlink`` command file verbatim."""
-        if not os.path.isfile(path):
-            raise TransportError(f'J-Link script not found: "{path}"')
+        resolved = path
+        if os.name != "nt" and not os.path.isfile(resolved) and "\\" in path:
+            resolved = path.replace("\\", "/")
+        if not os.path.isfile(resolved):
+            raise TransportError(f'J-Link script not found: "{resolved}"')
         try:
-            with open(path, "r", encoding="utf-8", errors="replace") as handle:
+            with open(resolved, "r", encoding="utf-8", errors="replace") as handle:
                 lines = [line.rstrip("\n") for line in handle if line.strip()]
         except OSError as exc:
-            raise TransportError(f"Cannot read {path}: {exc}") from exc
-        return self._run_script(lines, f"script {os.path.basename(path)}")
+            raise TransportError(f"Cannot read {resolved}: {exc}") from exc
+        return self._run_script(lines, f"script {os.path.basename(resolved)}")
 
     def flash(self, build_dir: str) -> str:
         """Program every image named in ``<build_dir>/download.jlink``.
@@ -200,6 +221,8 @@ class JLinkTransport:
             raise TransportError(
                 f'"{script}" contains no loadbin/loadfile lines; nothing to program'
             )
+
+        loads = [_normalize_load_line_for_host(line) for line in loads]
 
         # `h` halts before programming; the trailing reset makes the new image
         # actually run, which is what the test then observes on the console.

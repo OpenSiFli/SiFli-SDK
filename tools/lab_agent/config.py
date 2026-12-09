@@ -16,8 +16,11 @@ reads all of it; the SDK side reads none of it.
 
 from __future__ import annotations
 
+import glob
 import os
+import re
 import shutil
+import sys
 from dataclasses import dataclass
 from dataclasses import field
 from typing import Any
@@ -41,15 +44,80 @@ from .ppk2.base import parse_ppk2_options
 from .usb_host.base import USB_HOST_FIXTURE
 from .usb_host.base import parse_usb_options
 
-#: Where a J-Link install usually lands when it is not already on PATH.
-_JLINK_CANDIDATES = (
-    r"C:\Program Files\SEGGER\JLink\JLink.exe",
-    r"C:\Program Files (x86)\SEGGER\JLink\JLink.exe",
-    r"C:\Keil_v5\ARM\Segger\JLink.exe",
-    r"C:\Keil_v5\ARM\Segger\JLink.exe",
-)
-
 _JLINK_NAMES = ("JLinkExe", "jlink.exe", "JLink.exe", "jlink")
+
+
+def _host_os() -> str:
+    """Detect the current host OS family: ``'windows'``, ``'macos'``, or ``'linux'``."""
+    if os.name == "nt":
+        return "windows"
+    if sys.platform == "darwin":
+        return "macos"
+    return "linux"
+
+
+def _jlink_names(host_os: Optional[str] = None) -> Tuple[str, ...]:
+    if (host_os or _host_os()) == "windows":
+        return ("JLink.exe", "jlink.exe", "JLinkExe", "jlink")
+    return _JLINK_NAMES
+
+
+def _sort_versioned_jlink(paths: List[str]) -> List[str]:
+    """Sort ``JLink_V*`` installs newest-first by parsed version digits and revision suffix."""
+    def _key(item: str) -> Tuple[int, int, str]:
+        match = re.search(r"JLink_V([0-9]+)([a-zA-Z]*)", item, re.IGNORECASE)
+        if not match:
+            return (0, 0, "")
+        digits = match.group(1)
+        suffix = match.group(2).lower()
+        return (int(digits), len(digits), suffix)
+
+    return sorted(paths, key=_key, reverse=True)
+
+
+def _jlink_candidates(host_os: Optional[str] = None) -> List[str]:
+    """Return standard SEGGER J-Link commander locations for the current host OS."""
+    target_os = host_os or _host_os()
+    if target_os == "windows":
+        candidates: List[str] = [r"C:\Program Files\SEGGER\JLink\JLink.exe"]
+        candidates.extend(
+            _sort_versioned_jlink(
+                glob.glob(r"C:\Program Files\SEGGER\JLink_V*\JLink.exe")
+            )
+        )
+        candidates.append(r"C:\Program Files (x86)\SEGGER\JLink\JLink.exe")
+        candidates.extend(
+            _sort_versioned_jlink(
+                glob.glob(r"C:\Program Files (x86)\SEGGER\JLink_V*\JLink.exe")
+            )
+        )
+        candidates.append(r"C:\Keil_v5\ARM\Segger\JLink.exe")
+        return candidates
+    if target_os == "macos":
+        candidates = ["/Applications/SEGGER/JLink/JLinkExe"]
+        candidates.extend(
+            _sort_versioned_jlink(
+                glob.glob("/Applications/SEGGER/JLink_V*/JLinkExe")
+            )
+        )
+        candidates.extend(
+            [
+                "/opt/homebrew/bin/JLinkExe",
+                "/usr/local/bin/JLinkExe",
+            ]
+        )
+        return candidates
+    candidates = ["/opt/SEGGER/JLink/JLinkExe"]
+    candidates.extend(
+        _sort_versioned_jlink(glob.glob("/opt/SEGGER/JLink_V*/JLinkExe"))
+    )
+    candidates.extend(
+        [
+            "/usr/local/bin/JLinkExe",
+            "/usr/bin/JLinkExe",
+        ]
+    )
+    return candidates
 
 
 def find_jlink(explicit: Optional[str] = None) -> str:
@@ -66,12 +134,13 @@ def find_jlink(explicit: Optional[str] = None) -> str:
             return found
         raise ConfigError(f'Configured jlink_exe does not exist: "{explicit}"')
 
-    for name in _JLINK_NAMES:
+    host_os = _host_os()
+    for name in _jlink_names(host_os):
         found = shutil.which(name)
         if found:
             return found
 
-    for candidate in _JLINK_CANDIDATES:
+    for candidate in _jlink_candidates(host_os):
         if os.path.isfile(candidate):
             return candidate
 
@@ -228,22 +297,35 @@ class RunnerConfig:
             for reason in reasons:
                 warnings.append(f'[disabled] {testbed_id}: {reason}')
         warnings.extend(f"[contract] {item}" for item in self.contract_warnings)
+        host_os = _host_os()
         for testbed in self.testbeds:
             if testbed.console is None:
                 warnings.append(
                     f'{testbed.id}: no "console" port; console harnesses cannot run on it'
                 )
-            elif os.name == "nt" and not str(testbed.console.port).upper().startswith("COM"):
-                warnings.append(
-                    f'{testbed.id}: console port "{testbed.console.port}" is not a COM port '
-                    "(expected on Windows)"
-                )
+            else:
+                port_str = str(testbed.console.port).strip()
+                if (
+                    host_os == "windows"
+                    and "://" not in port_str
+                    and not port_str.upper().startswith(("COM", "\\\\.\\COM"))
+                ):
+                    warnings.append(
+                        f'{testbed.id}: console port "{testbed.console.port}" is not a COM port '
+                        "(expected on Windows)"
+                    )
+                elif host_os == "macos" and port_str.startswith("/dev/tty."):
+                    warnings.append(
+                        f'{testbed.id}: console port "{testbed.console.port}" uses /dev/tty.*, '
+                        "which can block on carrier detect on macOS; prefer /dev/cu.*"
+                    )
             named_ports: Dict[str, str] = {}
             for name, named in testbed.consoles.items():
                 # The binding parser already refuses these; rechecking here
                 # covers a config assembled in code, and reports it at startup
                 # rather than as an open failing halfway through a run.
-                if not str(named.port).strip():
+                named_port_str = str(named.port).strip()
+                if not named_port_str:
                     warnings.append(
                         f'{testbed.id}: console "{name}" has no port'
                     )
@@ -256,7 +338,12 @@ class RunnerConfig:
                         "carries one stream"
                     )
                 else:
-                    key = str(named.port).strip().casefold()
+                    if host_os == "macos" and named_port_str.startswith("/dev/tty."):
+                        warnings.append(
+                            f'{testbed.id}: console "{name}" port "{named.port}" uses /dev/tty.*, '
+                            "which can block on carrier detect on macOS; prefer /dev/cu.*"
+                        )
+                    key = _canonical_port_key(named_port_str)
                     if key in named_ports:
                         warnings.append(
                             f'{testbed.id}: console "{name}" and console '
@@ -265,7 +352,34 @@ class RunnerConfig:
                         )
                     else:
                         named_ports[key] = name
-            if os.name != "nt" and any(
+            if host_os == "macos":
+                for connection in testbed.connections:
+                    fix_console = connection.options.get("console")
+                    fix_port = (
+                        str(fix_console.get("port", "")).strip()
+                        if isinstance(fix_console, dict)
+                        else ""
+                    )
+                    if fix_port.startswith("/dev/tty."):
+                        warnings.append(
+                            f'{testbed.id}: fixture "{connection.fixture.spec}" console port '
+                            f'"{fix_port}" uses /dev/tty.*, which can block on carrier '
+                            "detect on macOS; prefer /dev/cu.*"
+                        )
+                for opt_name in ("flash", "reset"):
+                    opt = testbed.runner_option(opt_name)
+                    opt_port = (
+                        str(opt.get("port", "")).strip()
+                        if isinstance(opt, dict)
+                        and str(opt.get("method", "jlink")).lower() == "sftool"
+                        else ""
+                    )
+                    if opt_port.startswith("/dev/tty."):
+                        warnings.append(
+                            f'{testbed.id}: {opt_name}.port "{opt_port}" uses /dev/tty.*, '
+                            "which can block on carrier detect on macOS; prefer /dev/cu.*"
+                        )
+            if host_os != "windows" and any(
                 connection.fixture.name == USB_HOST_FIXTURE
                 for connection in testbed.connections
             ):
@@ -344,8 +458,8 @@ def rule_out_contradictions(
             raise ConfigError(f"{source}: " + "; ".join(problems))
 
 
-def _find_com_port(serial_number, ports):
-    """Find COM port matching a USB serial number."""
+def _find_com_port(serial_number, ports, host_os: Optional[str] = None):
+    """Find serial device(s) matching a USB serial number."""
     PORT_SUFFIXES = ("-A", "-B", "-C", "-D")
     suffix = next(
         (suffix for suffix in PORT_SUFFIXES if serial_number.endswith(suffix)),
@@ -355,17 +469,44 @@ def _find_com_port(serial_number, ports):
         serial_number[: -len(suffix)] if suffix is not None else serial_number
     )
 
-    return [
+    matches = [
         port.device
         for port in ports
-        if  port.serial_number == expected_serial
+        if port.serial_number == expected_serial
         and (suffix is None or suffix in (port.description or ""))
     ]
+    if (host_os or _host_os()) == "macos" and matches:
+        cu_matches = [dev for dev in matches if str(dev).startswith("/dev/cu.")]
+        if cu_matches:
+            return cu_matches
+    return matches
+
+
+def _is_direct_serial_port(value: str, host_os: Optional[str] = None) -> bool:
+    """Return True when ``value`` names an OS serial device or pyserial URL directly."""
+    if "://" in value:
+        return True
+    target_os = host_os or _host_os()
+    if target_os == "windows":
+        return value.upper().startswith(("COM", "\\\\.\\COM"))
+    return value.startswith("/")
+
+
+def _canonical_port_key(port: Any) -> str:
+    """Normalize equivalent OS spellings of one physical serial port."""
+    value = str(port).strip()
+    if value.startswith("\\\\.\\") and value[4:].upper().startswith("COM"):
+        value = value[4:]
+    elif value.startswith("/dev/tty."):
+        value = "/dev/cu." + value[len("/dev/tty.") :]
+    return value.casefold()
+
 
 def _resolve_serial_port(port: Any, where: str) -> str:
-    """Resolve a configured USB serial descriptor to its current COM port."""
+    """Resolve a configured serial port path or USB serial descriptor."""
     value = str(port).strip()
-    if value.upper().startswith("COM"):
+    host_os = _host_os()
+    if _is_direct_serial_port(value, host_os):
         return value
 
     try:
@@ -375,7 +516,7 @@ def _resolve_serial_port(port: Any, where: str) -> str:
             f'{where}: pyserial is required to resolve serial descriptor "{value}"'
         ) from exc
 
-    matches = _find_com_port(value, list_ports.comports())
+    matches = _find_com_port(value, list_ports.comports(), host_os=host_os)
     if not matches:
         raise ConfigError(
             f'{where}: no COM port found for serial descriptor "{value}"'
@@ -389,8 +530,8 @@ def _resolve_serial_port(port: Any, where: str) -> str:
 
 
 def _same_port(first: Any, second: Any) -> bool:
-    """Port equality as the OS sees it: case-insensitive, trimmed."""
-    return str(first).strip().casefold() == str(second).strip().casefold()
+    """Port equality as the OS sees it: case-insensitive, trimmed, and device-normalized."""
+    return _canonical_port_key(first) == _canonical_port_key(second)
 
 
 def _check_resolved_console_ports(testbed: TestBed, source: str) -> None:
@@ -404,13 +545,13 @@ def _check_resolved_console_ports(testbed: TestBed, source: str) -> None:
     if testbed.console is not None:
         port = str(testbed.console.port).strip()
         if port:
-            seen[port.casefold()] = "the main console"
+            seen[_canonical_port_key(port)] = "the main console"
     for name, console in testbed.consoles.items():
         port = str(console.port).strip()
         if not port:
             # `check()` reports the missing port; there is nothing to collide.
             continue
-        key = port.casefold()
+        key = _canonical_port_key(port)
         if key in seen:
             raise ConfigError(
                 f'{source}: testbed "{testbed.id}" console "{name}" and '
@@ -421,7 +562,7 @@ def _check_resolved_console_ports(testbed: TestBed, source: str) -> None:
 
 
 def _resolve_testbed_serial_ports(testbeds: List[TestBed], source: str) -> None:
-    """Resolve DUT, fixture, and flash serial ports after parsing the binding."""
+    """Resolve DUT, fixture, flash, and reset serial ports after parsing the binding."""
     for testbed in testbeds:
         if testbed.console is not None:
             where = f'{source}: testbed "{testbed.id}" console.port'
@@ -431,13 +572,24 @@ def _resolve_testbed_serial_ports(testbeds: List[TestBed], source: str) -> None:
             console.port = _resolve_serial_port(console.port, where)
         _check_resolved_console_ports(testbed, source)
         flash = testbed.runner_option("flash")
+        reset = testbed.runner_option("reset")
+        reset_is_sftool = (
+            isinstance(reset, dict)
+            and str(reset.get("method", "jlink")).lower() == "sftool"
+        )
         if (
             isinstance(flash, dict)
-            and str(flash.get("method", "jlink")).lower() == "sftool"
             and flash.get("port") is not None
+            and (
+                str(flash.get("method", "jlink")).lower() == "sftool"
+                or (reset_is_sftool and reset.get("port") is None)
+            )
         ):
             where = f'{source}: testbed "{testbed.id}" flash.port'
             flash["port"] = _resolve_serial_port(flash["port"], where)
+        if reset_is_sftool and reset.get("port") is not None:
+            where = f'{source}: testbed "{testbed.id}" reset.port'
+            reset["port"] = _resolve_serial_port(reset["port"], where)
         for connection in testbed.connections:
             console = connection.options.get("console")
             if isinstance(console, dict) and console.get("port"):

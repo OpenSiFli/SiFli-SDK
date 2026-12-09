@@ -775,15 +775,15 @@ class _Handler(BaseHTTPRequestHandler):
             mode = runtime.reset_mode()
             runtime.reset(requester=requester)
             # `reset` says whether *this call* reset the board. Only `jlink`
-            # does: under `manual` nothing was done and the operator is still
-            # expected to press the button, and under `auto` the boot is the
-            # download's rather than ours. Either way, claiming `true` would be
-            # the kind of confident-wrong answer this codebase refuses
+            # and `sftool` do: under `manual` nothing was done and the operator
+            # is still expected to press the button, and under `auto` the boot
+            # is the download's rather than ours. Either way, claiming `true`
+            # would be the kind of confident-wrong answer this codebase refuses
             # elsewhere (see RelayNotAvailable).
             return 200, {
                 "testbed_id": testbed_id,
                 "mode": mode,
-                "reset": mode == "jlink",
+                "reset": mode in ("jlink", "sftool"),
             }
 
         if name == "flash":

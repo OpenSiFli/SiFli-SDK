@@ -118,6 +118,13 @@ class FirmwareStore:
                 return {}
             return dict(self._staged.get(self._in_use) or {})
 
+    def in_use_path(self) -> Optional[str]:
+        """Unpacked directory of the firmware package currently in use, if any."""
+        with self._lock:
+            if self._in_use is None or self._in_use not in self._staged:
+                return None
+            return os.path.join(self.root, self._in_use)
+
     def clear(self) -> None:
         """Forget every package. Used when the testbed is handed back."""
         with self._lock:
