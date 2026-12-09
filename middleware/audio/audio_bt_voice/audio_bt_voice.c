@@ -20,6 +20,7 @@
 #include "audio_server.h"
 #include "audio_cvsd.h"
 #include "audio_filter.h"
+#include "audio_bt_voice_sco_stat.h"
 
 #if defined(LC3_CODEC_ENABLE) || defined(ZBT)
     #include "audio_bt_voice_lc3swb.h"
@@ -107,15 +108,16 @@ typedef struct audio_msbc_tag
 {
     volatile uint8_t      send_enable;
     volatile uint8_t      state;
-    uint8_t      sn_cnt;
-    uint8_t      trans_flag;
-    uint8_t      audio_fmt_id;
+    uint8_t         sn_cnt;
+    uint8_t         trans_flag;
+    uint8_t         audio_fmt_id;
     //struct PLC_State  *msbc_plc_state;
-    LowcFE_c          *pcm_plc;
-    uint32_t     total_packet;
-    uint32_t     error_packet;
-    uint32_t     decode_err;
-    uint32_t     old_error_cnt;
+    LowcFE_c        *pcm_plc;
+    uint32_t        total_packet;
+    uint32_t        error_packet;
+    uint32_t        decode_err;
+    uint32_t        old_error_cnt;
+    uint16_t        sco_stat_handle;
 } audio_msbc_t;
 
 audio_msbc_t g_audio_msbc_env =
@@ -124,6 +126,33 @@ audio_msbc_t g_audio_msbc_env =
     .sn_cnt = 0,
     .audio_fmt_id = 0xff,
 };
+
+static rt_err_t bt_voice_sco_stat_snapshot(uint16_t sco_handle,
+        audio_bt_voice_sco_stat_snapshot_t *snapshot,
+        void *user_data)
+{
+    audio_msbc_t *p_msbc_env;
+
+    if ((snapshot == NULL) || (user_data == NULL))
+    {
+        return -RT_EINVAL;
+    }
+
+    p_msbc_env = (audio_msbc_t *)user_data;
+    if (p_msbc_env->sco_stat_handle != sco_handle)
+    {
+        return -RT_ERROR;
+    }
+
+    /* Snapshot the counters before clearing them for the next report window. */
+    snapshot->total = p_msbc_env->total_packet;
+    snapshot->err_packet = p_msbc_env->error_packet;
+    snapshot->decode_err = p_msbc_env->decode_err;
+    p_msbc_env->total_packet = 0;
+    p_msbc_env->error_packet = 0;
+    p_msbc_env->decode_err = 0;
+    return RT_EOK;
+}
 
 #if SOFT_CVSD_ENCODE
 typedef struct audio_cvsd_tag
@@ -879,6 +908,7 @@ uint16_t bt_voice_decode_process(uint8_t *fifo, uint8_t *output, uint8_t size)
         memcpy(output, &p_sco_data->data[0], 120);
         out_size = 120;
         LOG_D("msbc_proc:packet_sta:%d\n", p_sco_data->packet_status);
+#ifndef RT_USING_SYSTEM_WORKQUEUE
         if ((p_msbc_env->total_packet & 0xFF) == 0)
         {
             LOG_W("3a_w cvsd totalRxcnt:%d, rx errcnt:%d\n", p_msbc_env->total_packet, p_msbc_env->error_packet);
@@ -887,6 +917,7 @@ uint16_t bt_voice_decode_process(uint8_t *fifo, uint8_t *output, uint8_t size)
             LOG_W("3a_w cvsd lcpu buf errcnt:0x%x, buf full_empty:0x%x, rx cnt:0x%x\n", *p_sco_sta, *(p_sco_sta + 1), *(p_sco_sta + 2));
 
         }
+#endif /* RT_USING_SYSTEM_WORKQUEUE */
     }
 #if defined(LC3_CODEC_ENABLE) || defined(ZBT)
     else if (p_msbc_env->audio_fmt_id == AUDIO_FMT_LC3SWB)
@@ -912,10 +943,12 @@ uint16_t bt_voice_decode_process(uint8_t *fifo, uint8_t *output, uint8_t size)
         }
 
         out_size = lc3swb_pcm_size;
+#ifndef RT_USING_SYSTEM_WORKQUEUE
         if ((p_msbc_env->total_packet & 0xFF) == 0)
         {
             LOG_W("3a_w lc3swb totalRxCnt:%d, rx errcnt:%d, decode errcnt:%d\n", p_msbc_env->total_packet, p_msbc_env->error_packet, p_msbc_env->decode_err);
         }
+#endif /* RT_USING_SYSTEM_WORKQUEUE */
     }
 #endif
     else //msbc
@@ -949,6 +982,7 @@ uint16_t bt_voice_decode_process(uint8_t *fifo, uint8_t *output, uint8_t size)
             memcpy(&p_sco_data->data[30], (fifo + 38), 30);
 
         }
+
         if (0 != packet_status)//error packet
         {
             RT_ASSERT(packet_status <= 3);
@@ -1008,6 +1042,7 @@ uint16_t bt_voice_decode_process(uint8_t *fifo, uint8_t *output, uint8_t size)
         }
 
         memcpy(output, msbc_dest_data_plc_in, 240);
+#ifndef RT_USING_SYSTEM_WORKQUEUE
         if ((p_msbc_env->total_packet & 0xFF) == 0)
         {
             LOG_W("3a_w msbc totalRxCnt:%d, rx errcnt:%d, decode errcnt:%d\n", p_msbc_env->total_packet, p_msbc_env->error_packet, p_msbc_env->decode_err);
@@ -1016,6 +1051,7 @@ uint16_t bt_voice_decode_process(uint8_t *fifo, uint8_t *output, uint8_t size)
             LOG_W("3a_w msbc lcpu buf errcnt:0x%x, buf full_empty:0x%x, rx cnt:0x%x\n", *p_sco_sta, *(p_sco_sta + 1), *(p_sco_sta + 2));
 
         }
+#endif /* RT_USING_SYSTEM_WORKQUEUE */
         //LOG_D("msbc_proc:packet_sta:%d,src_len_use=%d,dst_len_use=%d\n", packet_status, pbss_t.src_len_used, pbss_t.dst_len_used);
 
         if (pbss_t.dst_len_used == 240)
@@ -1033,6 +1069,7 @@ uint16_t bt_voice_decode_process(uint8_t *fifo, uint8_t *output, uint8_t size)
 #endif
     }
 
+#ifndef RT_USING_SYSTEM_WORKQUEUE
     if ((p_msbc_env->total_packet & 0xFF) == 0)
     {
         if ((p_msbc_env->trans_flag == 0) && (p_msbc_env->error_packet - p_msbc_env->old_error_cnt) > 250)
@@ -1041,6 +1078,7 @@ uint16_t bt_voice_decode_process(uint8_t *fifo, uint8_t *output, uint8_t size)
         }
         p_msbc_env->old_error_cnt = p_msbc_env->error_packet;
     }
+#endif /* RT_USING_SYSTEM_WORKQUEUE */
 
     return out_size;
 }
@@ -1178,6 +1216,17 @@ void msbc_open(uint32_t samplerate)
         p_msbc_env->old_error_cnt = 0;
         p_msbc_env->trans_flag = 0;
         s_packet_cnt = 0;
+        p_msbc_env->sco_stat_handle = p_sco_para->conhdl;
+        rt_err_t stat_ret = audio_bt_voice_sco_stat_start(p_msbc_env->sco_stat_handle,
+                            3,
+                            p_msbc_env->audio_fmt_id,
+                            p_sco_para->tx_int,
+                            bt_voice_sco_stat_snapshot,
+                            p_msbc_env);
+        if (stat_ret != RT_EOK)
+        {
+            LOG_W("SCO stat start failed, handle=0x%04x, err=%d", p_msbc_env->sco_stat_handle, stat_ret);
+        }
     }
     LOG_I("msbc_open mode=%d,tx=%d, rx=%d\n", p_sco_para->air_mode, p_sco_para->tx_pkt_len, p_sco_para->rx_pkt_len);
 }
@@ -1187,6 +1236,7 @@ void msbc_close()
     audio_msbc_t *p_msbc_env = &g_audio_msbc_env;
     if (p_msbc_env->state != 0)
     {
+        audio_bt_voice_sco_stat_stop(p_msbc_env->sco_stat_handle);
         p_msbc_env->state = 0;
         //audio_mem_free(p_msbc_env->msbc_plc_state);
         audio_mem_free(p_msbc_env->pcm_plc);
