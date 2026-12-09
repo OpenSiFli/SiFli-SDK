@@ -361,7 +361,11 @@ findings carry the skill's severity label (严重/问题/建议/OK), `path:line`
 and minimal fix; items that cannot be verified go to "待确认" and are not counted as findings
 (they never need acceptance; the report lists them).
 For test assets Step 6.3 overrides that: missing reverse-verification evidence is a finding
-(问题), not 待确认. `approve` means "no blocking issue found", not "proven correct"; security,
+(问题), not 待确认. It also states the mechanical checks it ran — the command and its output —
+and names the checks it did not run; for the commit message, it measures the exact text
+`git commit -F` will read (before the commit) or `git log -1 --format=%B <rev>` returns (after
+it), not a paraphrase or a re-wrapped copy. A verdict that rests on
+recollection is not a review. `approve` means "no blocking issue found", not "proven correct"; security,
 concurrency-model, public-contract and persistence changes still need a human decision. The
 Security Reviewer maps its own labels onto the same scale: Critical/High → 严重 (`block`),
 Medium → 问题 (`comment`), Low → 建议, unproven paths → 待确认.
@@ -397,8 +401,10 @@ The review gate above already names the steps; these are the ones that are
 easy to skip. Do them in this order:
 
 1. Draft the commit message **before** the review — the Reviewer's, or your own
-   for a `direct:` diff — and review it with the diff, so Step 5 covers the text
-   that will actually be committed. Do not write the message after the review.
+   for a `direct:` diff — in a message file outside the worktree (the session's
+   temp directory), commit with `git commit -F <that path>`, and review that file
+   with the diff, so Step 5 covers the text that will actually be committed. Do
+   not write the message after the review.
    Apply Step 5.2 of the review skill while drafting: the first body sentence
    names the point — the problem when there is one, otherwise the decision; keep
    the problem and the resolution in separate paragraphs, problem first; name a

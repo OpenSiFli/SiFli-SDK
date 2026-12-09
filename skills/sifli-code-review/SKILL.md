@@ -536,7 +536,10 @@ ext-redmine: #id, REDMINE-id
 - **Problem and resolution split — flag as 问题**: when the body carries both, each gets its own paragraph, separated by a blank line, and the roles must be obvious from the first sentence without a label: the first paragraph describes the failing state and its consequence; the second opens with the decision or the approach ("State …", "Replace …", "Keep …"), not with a restatement of the problem. A single block that interleaves them, or two paragraphs the reader has to disambiguate, fails this check.
 - **No diff recital — flag as 问题**: The body must not tour the diff ("the first block adds…, the second renames…, the third updates the call site"). Name a file, function or flag only where the reader needs it to follow the decision. If the body can be reconstructed by reading the diff hunk by hunk, it adds nothing and the important part is lost among the rest.
 - **Clarity**: The description should be understandable to someone not familiar with the specific bug/feature. Avoid internal jargon without explanation.
-- **Body width**: Wrap the body at 72 columns, as `.commit_template` asks for.
+- **Body width**: Wrap the body at the width `.commit_template`'s body comment asks for — it is the
+  single source, do not restate the number here. Measure the message as committed — the
+  `git commit -F` file before the commit, `git log -1 --format=%B <rev>` after it — not a draft
+  or a re-wrapped copy, and confirm no body line exceeds that width.
 - **Redmine links**: Include the `ext-redmine: #id, REDMINE-id` footer; it is required on `main` and `release/*` branches.
 
 ### 5.3 English Quality
