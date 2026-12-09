@@ -66,6 +66,9 @@ For non-55X chips, transformations can be converted to use the image center as t
 | L4                                   |   N    |   N    |   N    |   N    |   Y    |
 | JPEG                                 |   N    |   N    |   N    |   N    |   Y    |
 
+```{note}
+YUV/JPEG inputs support BT.601, BT.709 and BT.2020 color conversion with limited or full range.
+```
 
 | Output Color Format Supported        |  55X   |  58X   |  56X   |  52X   |  57X   |
 |--------------------------------------|--------|--------|--------|--------|--------|

@@ -1468,6 +1468,96 @@ static uint32_t LayerIdx2CH(EPIC_LAYER_IDX layer_idx)
     return ch;
 }
 
+#if defined(EPIC_SUPPORT_YUV) || defined(EPIC_SUPPORT_JPEGD)
+typedef struct
+{
+    uint16_t fub; /**< Blue U coefficient in Q8.8. */
+    uint16_t fug; /**< Green U coefficient amplitude in Q8.8. */
+    uint16_t fy;  /**< Luma coefficient in Q8.8. */
+    uint16_t fvg; /**< Green V coefficient encoded as 1024 plus its Q8.8 amplitude. */
+    uint16_t fvr; /**< Red V coefficient in Q8.8. */
+} EPIC_YuvCoefficients;
+
+static const EPIC_YuvCoefficients s_epic_yuv_coefficients[EPIC_YUV_CS_BT2020 + 1][EPIC_YUV_RANGE_FULL + 1] =
+{
+    [EPIC_YUV_CS_BT601] =
+    {
+        [EPIC_YUV_RANGE_LIMITED] = {516, 100, 298, 1024 + 208, 409},
+        [EPIC_YUV_RANGE_FULL] = {454, 88, 256, 1024 + 183, 359},
+    },
+    [EPIC_YUV_CS_BT709] =
+    {
+        [EPIC_YUV_RANGE_LIMITED] = {541, 55, 298, 1024 + 136, 459},
+        [EPIC_YUV_RANGE_FULL] = {475, 48, 256, 1024 + 120, 403},
+    },
+    [EPIC_YUV_CS_BT2020] =
+    {
+        [EPIC_YUV_RANGE_LIMITED] = {550, 48, 298, 1024 + 167, 430},
+        [EPIC_YUV_RANGE_FULL] = {482, 42, 256, 1024 + 146, 378},
+    },
+};
+
+/**
+ * @brief Select conversion coefficients, falling back to BT.601 LIMITED for an invalid pair.
+ * @param color_space Input color space.
+ * @param[in,out] range Input range, updated to LIMITED if either parameter is invalid.
+ * @return Coefficients for the validated pair.
+ */
+static const EPIC_YuvCoefficients *EPIC_GetYuvCoefficients(uint8_t color_space, uint8_t *range)
+{
+    if ((color_space > EPIC_YUV_CS_BT2020) || (*range > EPIC_YUV_RANGE_FULL))
+    {
+        color_space = EPIC_YUV_CS_BT601;
+        *range = EPIC_YUV_RANGE_LIMITED;
+    }
+
+    return &s_epic_yuv_coefficients[color_space][*range];
+}
+#endif /* EPIC_SUPPORT_YUV || EPIC_SUPPORT_JPEGD */
+
+#ifdef EPIC_SUPPORT_YUV
+/**
+ * @brief Configure native YUV conversion without changing the format or enabling the engine.
+ * @param epic EPIC register instance.
+ * @param color_space Input color space.
+ * @param range Input quantization range.
+ * @return None.
+ */
+static void EPIC_ConfigYuvColor(EPIC_TypeDef *epic, uint8_t color_space, uint8_t range)
+{
+    const EPIC_YuvCoefficients *coeff = EPIC_GetYuvCoefficients(color_space, &range);
+
+    epic->COEF0 = MAKE_REG_VAL(coeff->fub, EPIC_COEF0_FUB_Msk, EPIC_COEF0_FUB_Pos)
+                  | MAKE_REG_VAL(coeff->fug, EPIC_COEF0_FUG_Msk, EPIC_COEF0_FUG_Pos)
+                  | MAKE_REG_VAL(coeff->fy, EPIC_COEF0_FY_Msk, EPIC_COEF0_FY_Pos);
+    epic->COEF1 = MAKE_REG_VAL(coeff->fvg, EPIC_COEF1_FVG_Msk, EPIC_COEF1_FVG_Pos)
+                  | MAKE_REG_VAL(coeff->fvr, EPIC_COEF1_FVR_Msk, EPIC_COEF1_FVR_Pos);
+    MODIFY_REG(epic->YUV_ENG_CFG0, EPIC_YUV_ENG_CFG0_RANGE_SEL_Msk,
+               MAKE_REG_VAL(range, EPIC_YUV_ENG_CFG0_RANGE_SEL_Msk, EPIC_YUV_ENG_CFG0_RANGE_SEL_Pos));
+}
+#endif /* EPIC_SUPPORT_YUV */
+
+#ifdef EPIC_SUPPORT_JPEGD
+/**
+ * @brief Configure JPEG YUV conversion without enabling the engine.
+ * @param epic EPIC register instance.
+ * @param color_space Input color space.
+ * @param range Input quantization range.
+ * @return None.
+ */
+static void EPIC_ConfigJpegColor(EPIC_TypeDef *epic, uint8_t color_space, uint8_t range)
+{
+    const EPIC_YuvCoefficients *coeff = EPIC_GetYuvCoefficients(color_space, &range);
+
+    epic->JPEG_ENG_CFG0 = MAKE_REG_VAL(coeff->fub, EPIC_JPEG_ENG_CFG0_FUB_Msk, EPIC_JPEG_ENG_CFG0_FUB_Pos)
+                         | MAKE_REG_VAL(coeff->fug, EPIC_JPEG_ENG_CFG0_FUG_Msk, EPIC_JPEG_ENG_CFG0_FUG_Pos)
+                         | MAKE_REG_VAL(coeff->fy, EPIC_JPEG_ENG_CFG0_FY_Msk, EPIC_JPEG_ENG_CFG0_FY_Pos)
+                         | MAKE_REG_VAL(range, EPIC_JPEG_ENG_CFG0_RANGE_SEL_Msk, EPIC_JPEG_ENG_CFG0_RANGE_SEL_Pos);
+    epic->JPEG_ENG_CFG1 = MAKE_REG_VAL(coeff->fvg, EPIC_JPEG_ENG_CFG1_FVG_Msk, EPIC_JPEG_ENG_CFG1_FVG_Pos)
+                         | MAKE_REG_VAL(coeff->fvr, EPIC_JPEG_ENG_CFG1_FVR_Msk, EPIC_JPEG_ENG_CFG1_FVR_Pos);
+}
+#endif /* EPIC_SUPPORT_JPEGD */
+
 #if defined(EPIC_SUPPORT_YUV)
 /**
  * @brief config yuv engine, use layer.total_width as YUV image width
@@ -1530,6 +1620,8 @@ static HAL_StatusTypeDef EPIC_Apply_YUV_on_layer(EPIC_HandleTypeDef *hepic,
         HAL_ASSERT(0);
         return HAL_ERROR;
     }
+
+    EPIC_ConfigYuvColor(epic, config->yuv_color_space, config->yuv_range);
 
     MODIFY_REG(epic->COENG_CFG, EPIC_COENG_CFG_YUV_CH_SEL_Msk,
                MAKE_REG_VAL(LayerIdx2CH(layer_idx), EPIC_COENG_CFG_YUV_CH_SEL_Msk, EPIC_COENG_CFG_YUV_CH_SEL_Pos));
@@ -1761,8 +1853,10 @@ static void EPIC_EnableVideoLayerCoengEzip(EPIC_TypeDef *epic,
 
 #ifdef EPIC_SUPPORT_JPEGD
 static void EPIC_EnableCoengJpeg(EPIC_TypeDef *epic,
-                                 EPIC_LAYER_IDX layer_idx)
+                                 EPIC_LAYER_IDX layer_idx,
+                                 uint8_t color_space, uint8_t range)
 {
+    EPIC_ConfigJpegColor(epic, color_space, range);
     MODIFY_REG(epic->COENG_CFG, EPIC_COENG_CFG_JPEG_CH_SEL_Msk,
                MAKE_REG_VAL(LayerIdx2CH(layer_idx), EPIC_COENG_CFG_JPEG_CH_SEL_Msk, EPIC_COENG_CFG_JPEG_CH_SEL_Pos));
     epic->COENG_CFG |= EPIC_COENG_CFG_JPEG_EN;
@@ -1939,7 +2033,7 @@ static HAL_StatusTypeDef EPIC_ConfigLayer(EPIC_HandleTypeDef *hepic, EPIC_LAYER_
 #ifdef EPIC_SUPPORT_JPEGD
     if (IS_JPEG_COLOR_MODE(config->color_mode))
     {
-        EPIC_EnableCoengJpeg(epic, layer_idx);
+        EPIC_EnableCoengJpeg(epic, layer_idx, config->yuv_color_space, config->yuv_range);
     }
 #endif /* EPIC_SUPPORT_JPEGD */
 
@@ -3088,7 +3182,7 @@ static HAL_StatusTypeDef EPIC_ConfigVideoLayer(EPIC_HandleTypeDef *epic_handle,
 #ifdef EPIC_SUPPORT_JPEGD
         if (IS_JPEG_COLOR_MODE(config->color_mode))
         {
-            EPIC_EnableCoengJpeg(epic, layer_idx);
+            EPIC_EnableCoengJpeg(epic, layer_idx, config->yuv_color_space, config->yuv_range);
         }
 #endif /* EPIC_SUPPORT_JPEGD */
 
@@ -4455,14 +4549,6 @@ static void EPIC_InitRamInstance(EPIC_HandleTypeDef *hepic)
     if (hepic->RamInstance)
     {
         memset(hepic->RamInstance, 0, sizeof(EPIC_TypeDef));
-#ifdef EPIC_SUPPORT_YUV
-        hepic->RamInstance->COEF0 = 0x12A19204;
-        hepic->RamInstance->COEF1 = 0x000664D0;
-#endif /* EPIC_SUPPORT_YUV */
-#ifdef EPIC_SUPPORT_JPEGD
-        hepic->RamInstance->JPEG_ENG_CFG0 = 0x12A19204;
-        hepic->RamInstance->JPEG_ENG_CFG1 = 0x000664D0;
-#endif /* EPIC_SUPPORT_JPEGD */
 #ifdef EPIC_SUPPORT_GREYSCALE
         hepic->RamInstance->GREY_CONV = 0x07496532;
 #endif /* EPIC_SUPPORT_GREYSCALE */

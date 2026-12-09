@@ -331,6 +331,21 @@ typedef struct
     sifli_matrix_3x3_t *trans_matrix;
 } EPIC_TransformCfgTypeDef;
 
+/** @brief Color space for native YUV and JPEG inputs. */
+typedef enum
+{
+    EPIC_YUV_CS_BT601 = 0,  /**< ITU-R BT.601 (default). */
+    EPIC_YUV_CS_BT709 = 1,  /**< ITU-R BT.709. */
+    EPIC_YUV_CS_BT2020 = 2, /**< ITU-R BT.2020. */
+} EPIC_YuvColorSpace;
+
+/** @brief Quantization range for native YUV and JPEG inputs. */
+typedef enum
+{
+    EPIC_YUV_RANGE_LIMITED = 0, /**< Limited range, Y = 16..235 (default). */
+    EPIC_YUV_RANGE_FULL = 1,    /**< Full range, Y = 0..255. */
+} EPIC_YuvRange;
+
 typedef struct
 {
     uint8_t *y_buf;  /**< Y buf in planar/semi-planar mode, or YUV buf in packed mode */
@@ -415,7 +430,9 @@ typedef struct
     uint16_t lookup_table_size;  /**< Lookup table color numbers*/
 
     uint32_t dither_level : 2;  /**< Dither level for this layer, refer to #EPIC_DITHER_LEVEL_XXX */
-    uint32_t reserved  : 30;   /**< Reserved */
+    uint32_t reserved  : 27;   /**< Reserved */
+    uint32_t yuv_color_space : 2; /**< Native YUV/JPEG color space, see #EPIC_YuvColorSpace; default BT.601. */
+    uint32_t yuv_range : 1; /**< Native YUV/JPEG range: 0 = limited (default), 1 = full. */
     /** 4x5 color matrix (4 rows, 5 columns) :
      *
      *  | Ra    Rb    Rc   Rd   Re|
@@ -479,7 +496,9 @@ typedef struct
     uint16_t lookup_table_size;  /**< Lookup table color numbers, maximum is 'EPIC_MAX_LOOKUP_TABLE_CNT' */
 
     uint32_t dither_level : 2;  /**< Dither level for this layer, refer to #EPIC_DITHER_LEVEL_XXX */
-    uint32_t reserved  : 30;   /**< Reserved */
+    uint32_t reserved  : 27;   /**< Reserved */
+    uint32_t yuv_color_space : 2; /**< Native YUV/JPEG color space, see #EPIC_YuvColorSpace; default BT.601. */
+    uint32_t yuv_range : 1; /**< Native YUV/JPEG range: 0 = limited (default), 1 = full. */
     /** 4x5 color matrix (4 rows, 5 columns) :
      *
      *  | Ra    Rb    Rc   Rd   Re|
