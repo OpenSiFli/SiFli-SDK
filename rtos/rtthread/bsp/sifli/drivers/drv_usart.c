@@ -112,6 +112,13 @@ static rt_err_t sifli_configure(struct rt_serial_device *serial, struct serial_c
     uart->handle.Init.HwFlowCtl    <<= USART_CR3_RTSE_Pos;
     uart->handle.Init.Mode         = UART_MODE_TX_RX;
     uart->handle.Init.OverSampling = UART_OVERSAMPLING_16;
+#ifdef RT_SERIAL_USING_DMA
+    if (uart->uart_rx_dma_flag)
+    {
+        uart->handle.AdvancedInit.AdvFeatureInit = UART_ADVFEATURE_RXOVERRUNDISABLE_INIT;
+        uart->handle.AdvancedInit.OverrunDisable = UART_ADVFEATURE_OVERRUN_DISABLE;
+    }
+#endif
 
     if (cfg->parity && cfg->data_bits < DATA_BITS_9)
         cfg->data_bits++;                           // parity is part of data
@@ -231,18 +238,29 @@ static rt_err_t sifli_control(struct rt_serial_device *serial, int cmd, void *ar
     case RT_DEVICE_CTRL_CONFIG:
         if (ctrl_arg == RT_DEVICE_FLAG_DMA_RX)
         {
+            rt_err_t cfg_err = sifli_configure(serial, &(serial->config));
+            if (cfg_err != RT_EOK)
+            {
+                return cfg_err;
+            }
             // Clear FIFO
             uart->handle.Instance->RQR |= USART_RQR_RXFRQ;
             RT_ASSERT(serial != RT_NULL);
+            RT_ASSERT(serial->serial_rx != RT_NULL);
 
             struct rt_serial_rx_fifo *rx_fifo = (struct rt_serial_rx_fifo *)serial->serial_rx;
-            sifli_dma_transmit(serial, rx_fifo->buffer, serial->config.bufsz, RT_SERIAL_DMA_RX);
             uart->dma_rx.last_index = 0;
+            sifli_dma_transmit(serial, rx_fifo->buffer, serial->config.bufsz, RT_SERIAL_DMA_RX);
+            return RT_EOK;
         }
         break;
 #endif
     }
-    sifli_configure(serial, &(serial->config));
+    if ((cmd != RT_DEVICE_CTRL_CLR_INT) &&
+        (uart->handle.RxState != HAL_UART_STATE_BUSY_RX))
+    {
+        return sifli_configure(serial, &(serial->config));
+    }
     return RT_EOK;
 }
 
@@ -354,6 +372,22 @@ __ROM_USED void uart_isr(struct rt_serial_device *serial)
     RT_ASSERT(uart != RT_NULL);
 
     /* UART in mode Receiver -------------------------------------------------*/
+    if (__HAL_UART_GET_FLAG(&(uart->handle), UART_FLAG_ORE) != RESET)
+    {
+        __HAL_UART_CLEAR_OREFLAG(&uart->handle);
+    }
+    if (__HAL_UART_GET_FLAG(&(uart->handle), UART_FLAG_NE) != RESET)
+    {
+        __HAL_UART_CLEAR_NEFLAG(&uart->handle);
+    }
+    if (__HAL_UART_GET_FLAG(&(uart->handle), UART_FLAG_FE) != RESET)
+    {
+        __HAL_UART_CLEAR_FEFLAG(&uart->handle);
+    }
+    if (__HAL_UART_GET_FLAG(&(uart->handle), UART_FLAG_PE) != RESET)
+    {
+        __HAL_UART_CLEAR_PEFLAG(&uart->handle);
+    }
     if ((__HAL_UART_GET_FLAG(&(uart->handle), UART_FLAG_RXNE) != RESET) &&
             (__HAL_UART_GET_IT_SOURCE(&(uart->handle), UART_IT_RXNE) != RESET))
     {
@@ -388,22 +422,6 @@ __ROM_USED void uart_isr(struct rt_serial_device *serial)
 #endif
     else
     {
-        if (__HAL_UART_GET_FLAG(&(uart->handle), UART_FLAG_ORE) != RESET)
-        {
-            __HAL_UART_CLEAR_OREFLAG(&uart->handle);
-        }
-        if (__HAL_UART_GET_FLAG(&(uart->handle), UART_FLAG_NE) != RESET)
-        {
-            __HAL_UART_CLEAR_NEFLAG(&uart->handle);
-        }
-        if (__HAL_UART_GET_FLAG(&(uart->handle), UART_FLAG_FE) != RESET)
-        {
-            __HAL_UART_CLEAR_FEFLAG(&uart->handle);
-        }
-        if (__HAL_UART_GET_FLAG(&(uart->handle), UART_FLAG_PE) != RESET)
-        {
-            __HAL_UART_CLEAR_PEFLAG(&uart->handle);
-        }
         if (__HAL_UART_GET_FLAG(&(uart->handle), UART_FLAG_CTS) != RESET)
         {
             UART_INSTANCE_CLEAR_FUNCTION(&(uart->handle), UART_FLAG_CTS);
@@ -418,7 +436,10 @@ __ROM_USED void uart_isr(struct rt_serial_device *serial)
         }
         if (__HAL_UART_GET_FLAG(&(uart->handle), UART_FLAG_RXNE) != RESET)
         {
-            UART_INSTANCE_CLEAR_FUNCTION(&(uart->handle), UART_FLAG_RXNE);
+#ifdef RT_SERIAL_USING_DMA
+            if (!uart->uart_rx_dma_flag)
+#endif
+                UART_INSTANCE_CLEAR_FUNCTION(&(uart->handle), UART_FLAG_RXNE);
         }
     }
 }
@@ -731,7 +752,24 @@ __ROM_USED void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
     RT_ASSERT(huart != NULL);
     struct sifli_uart *uart = (struct sifli_uart *)huart;
     LOG_D("%s: %s %d\n", __FUNCTION__, uart->config->name, huart->ErrorCode);
-    UNUSED(uart);
+    if (uart->uart_rx_dma_flag && (uart->serial.parent.open_flag & RT_DEVICE_FLAG_DMA_RX))
+    {
+        rt_base_t level = rt_hw_interrupt_disable();
+        if (huart->RxState == HAL_UART_STATE_READY &&
+            uart->serial.serial_rx != RT_NULL &&
+            uart->serial.config.bufsz != 0)
+        {
+            struct rt_serial_rx_fifo *rx_fifo = (struct rt_serial_rx_fifo *)uart->serial.serial_rx;
+            __HAL_UART_CLEAR_FLAG(huart, UART_CLEAR_OREF | UART_CLEAR_NEF | UART_CLEAR_PEF | UART_CLEAR_FEF);
+            huart->Instance->RQR |= USART_RQR_RXFRQ;
+            rx_fifo->put_index = 0;
+            rx_fifo->get_index = 0;
+            rx_fifo->is_full = RT_FALSE;
+            uart->dma_rx.last_index = 0;
+            sifli_dma_transmit(&uart->serial, rx_fifo->buffer, uart->serial.config.bufsz, RT_SERIAL_DMA_RX);
+        }
+        rt_hw_interrupt_enable(level);
+    }
 }
 
 #endif  /* RT_SERIAL_USING_DMA */
