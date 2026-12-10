@@ -564,9 +564,9 @@ typedef struct
     uint8_t *start;           /**< filling start address, color format is specified by #color_mode
                                    it's the address of the first pixel which should be filled by the specifed color */
     uint32_t color_mode;      /**< color mode, refer to #EPIC_COLOR_RGB565 */
-    uint16_t width;           /**< width of rectangle area to be filled */
-    uint16_t height;          /**< height of rectangle area to be filled */
-    /** buffer total width,
+    uint16_t width;           /**< rectangle width, 1..EPIC_COORDINATES_MAX */
+    uint16_t height;          /**< rectangle height, 1..EPIC_COORDINATES_MAX */
+    /** buffer total width, must be at least #width,
      *
      * e.g. buffer resolution is 100*200, 100 pixels each line, area (10,20)~(49, 69) needs to be filled with color red,
      *      then #width is 40 and 3heigth is 50 while 3total_width is 100, after filling 40 pixels in one line,
@@ -575,7 +575,9 @@ typedef struct
      */
     uint16_t total_width;
 
-    /** color of rect area 4 pionts.
+    /** Colors at the four corners of the rectangle.
+     * A one-pixel-wide or one-pixel-high rectangle uses the average of the
+     * corresponding corner colors along that axis. The colors are not modified.
      * [0][0] - top left
      * [0][1] - top right
      * [1][0] - bottom left
@@ -693,6 +695,15 @@ typedef struct
 } EPIC_TransModeTypeDef;
 
 
+typedef struct
+{
+    /** Three gradient control points per axis plus two replicated edges.
+     * Keep the source pixels alive until the handle's transfer completes.
+     */
+    EPIC_ColorDef fg_data[5][5];
+} EPIC_GradModeTypeDef;
+
+
 /** EPIC handle structure definition */
 typedef struct __EPIC_HandleTypeDef
 {
@@ -732,6 +743,7 @@ typedef struct __EPIC_HandleTypeDef
     {
         EPIC_ContModeTypeDef cont_cfg;                                            /*!< Continues mode configurations*/
         EPIC_TransModeTypeDef trans_cfg;
+        EPIC_GradModeTypeDef grad_cfg;                                            /*!< Gradient source pixels */
     } api_cfg;
 #ifdef EPIC_DEBUG
     EPIC_OpHistTypeDef *op_hist;

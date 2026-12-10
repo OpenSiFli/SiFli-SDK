@@ -860,12 +860,13 @@ static uint32_t EPIC_GetMaskLayerColorFormat(uint32_t color_mode)
 #endif /* EPIC_SUPPORT_MASK */
 
 
-static void EPIC_MixColor(EPIC_ColorDef *a, EPIC_ColorDef *b, EPIC_ColorDef *mix_c)
+static void EPIC_InterpolateColor(const EPIC_ColorDef *a, const EPIC_ColorDef *b,
+                                  uint16_t pos, uint16_t intervals, EPIC_ColorDef *color)
 {
-    mix_c->ch.alpha   = (a->ch.alpha + b->ch.alpha) >> 1;
-    mix_c->ch.color_r = (a->ch.color_r + b->ch.color_r) >> 1;
-    mix_c->ch.color_g = (a->ch.color_g + b->ch.color_g) >> 1;
-    mix_c->ch.color_b = (a->ch.color_b + b->ch.color_b) >> 1;
+    color->ch.alpha = (a->ch.alpha * (intervals - pos) + b->ch.alpha * pos) / intervals;
+    color->ch.color_r = (a->ch.color_r * (intervals - pos) + b->ch.color_r * pos) / intervals;
+    color->ch.color_g = (a->ch.color_g * (intervals - pos) + b->ch.color_g * pos) / intervals;
+    color->ch.color_b = (a->ch.color_b * (intervals - pos) + b->ch.color_b * pos) / intervals;
 }
 
 static void EPIC_MirrorAreaByPivot(EPIC_AreaTypeDef *area, int16_t x)
@@ -5650,6 +5651,13 @@ HAL_StatusTypeDef HAL_EPIC_FillGrad_IT(EPIC_HandleTypeDef *epic, EPIC_GradCfgTyp
     HAL_ASSERT(param);
     HAL_ASSERT(NULL == epic->IntXferCpltCallback);
     if (!EPIC_SUPPROT_OUT_FORMAT(param->color_mode)) RETURN_ERROR(epic, HAL_ERROR);
+    /* Larger canvases must be split by the driver before entering the HAL. */
+    if ((NULL == param->start) || (0 == param->width) || (0 == param->height)
+            || (param->width > EPIC_COORDINATES_MAX) || (param->height > EPIC_COORDINATES_MAX)
+            || (param->total_width < param->width))
+    {
+        RETURN_ERROR(epic, HAL_ERROR);
+    }
 
     if (HAL_EPIC_STATE_READY != epic->State)
     {
@@ -5685,7 +5693,7 @@ HAL_StatusTypeDef HAL_EPIC_FillGrad_IT(EPIC_HandleTypeDef *epic, EPIC_GradCfgTyp
 
 __EXIT:
 
-    return HAL_OK;
+    return ret;
 }
 
 
@@ -5696,6 +5704,13 @@ HAL_StatusTypeDef HAL_EPIC_FillGrad(EPIC_HandleTypeDef *epic, EPIC_GradCfgTypeDe
     HAL_ASSERT(param);
     HAL_ASSERT(NULL == epic->IntXferCpltCallback);
     if (!EPIC_SUPPROT_OUT_FORMAT(param->color_mode)) RETURN_ERROR(epic, HAL_ERROR);
+    /* Larger canvases must be split by the driver before entering the HAL. */
+    if ((NULL == param->start) || (0 == param->width) || (0 == param->height)
+            || (param->width > EPIC_COORDINATES_MAX) || (param->height > EPIC_COORDINATES_MAX)
+            || (param->total_width < param->width))
+    {
+        RETURN_ERROR(epic, HAL_ERROR);
+    }
 
     if (HAL_EPIC_STATE_READY != epic->State)
     {
@@ -5732,7 +5747,7 @@ __EXIT:
 
     epic->State = HAL_EPIC_STATE_READY;
 
-    return HAL_OK;
+    return ret;
 }
 
 static HAL_StatusTypeDef EPIC_ContConfigXLayer(EPIC_HandleTypeDef *hepic,
@@ -6317,6 +6332,17 @@ HAL_StatusTypeDef HAL_EPIC_BlendFastStart_IT(EPIC_HandleTypeDef *hepic, EPIC_Han
     EPIC_ENABLE(hepic);
 
     EPIC_CommitInstance(hepic);
+    if (EPIC_GradCpltCallback == hepic_s->IntXferCpltCallback)
+    {
+        /* api_cfg was copied above. The prepared register image still points
+         * at the shadow handle, which may now prepare another gradient.
+         */
+#ifndef SF32LB55X
+        hepic->Instance->VL_SRC = HCPU_MPI_SBUS_ADDR(hepic->api_cfg.grad_cfg.fg_data);
+#else
+        hepic->Instance->VL_SRC = (uint32_t)hepic->api_cfg.grad_cfg.fg_data;
+#endif /* SF32LB55X */
+    }
 #ifdef HAL_EZIP_MODULE_ENABLED
     if ((int)HAL_EZIP_STATE_BUSY == (int)hepic_s->hezip->State)
     {
@@ -7204,16 +7230,16 @@ __EXIT:
 
 static HAL_StatusTypeDef EPIC_ConfigGrad(EPIC_HandleTypeDef *epic, EPIC_GradCfgTypeDef *param)
 {
-    EPIC_TransformCfgTypeDef grd_cfg;
     EPIC_BlendingDataType output_cfg, fg_cfg;
-    int16_t col, row;
+    uint16_t col, row;
+    EPIC_ColorDef top, bottom;
     HAL_StatusTypeDef ret;
-    static EPIC_ColorDef fg_data[3][3];
+    /* Three control points and two replicated edges on each axis. */
+    EPIC_ColorDef(*fg_data)[5] = epic->api_cfg.grad_cfg.fg_data;
     EPIC_TransformResultDef trans_result;
 
     memset(&fg_cfg, 0, sizeof(EPIC_BlendingDataType));
     memset(&output_cfg, 0, sizeof(EPIC_BlendingDataType));
-    memset(&grd_cfg, 0, sizeof(EPIC_TransformCfgTypeDef));
 
     output_cfg.data = param->start;
     output_cfg.color_mode = param->color_mode;
@@ -7224,82 +7250,36 @@ static HAL_StatusTypeDef EPIC_ConfigGrad(EPIC_HandleTypeDef *epic, EPIC_GradCfgT
     output_cfg.total_width = param->total_width;
     output_cfg.color_en = false;
 
+    fg_cfg.total_width = sizeof(fg_data[0]) / sizeof(fg_data[0][0]);
+    fg_cfg.width = EPIC_MATH_MIN(output_cfg.width, fg_cfg.total_width - 2);
+    fg_cfg.height = EPIC_MATH_MIN(output_cfg.height, fg_cfg.total_width - 2);
+    HAL_ASSERT(fg_cfg.width < fg_cfg.total_width);
+    HAL_ASSERT(fg_cfg.height < sizeof(epic->api_cfg.grad_cfg.fg_data) / sizeof(fg_data[0]));
 
-    if (output_cfg.width >= 3)
+    for (col = 0; col < fg_cfg.width; col++)
     {
-        fg_cfg.total_width = 3;
-        fg_cfg.width = 3;
-
-        grd_cfg.scale_x = (EPIC_INPUT_SCALING_FACTOR_1 * 2) / output_cfg.width;
-
-
-        for (row = 0; row < 2; row++)
+        if (1 == fg_cfg.width)
         {
-            fg_data[row * 2][0] = param->color[row][0];
-            fg_data[row * 2][2] = param->color[row][1];
-            EPIC_MixColor(&fg_data[row * 2][0], &fg_data[row * 2][2], &fg_data[row * 2][1]);
+            EPIC_InterpolateColor(&param->color[0][0], &param->color[0][1], 1, 2, &top);
+            EPIC_InterpolateColor(&param->color[1][0], &param->color[1][1], 1, 2, &bottom);
+        }
+        else
+        {
+            EPIC_InterpolateColor(&param->color[0][0], &param->color[0][1], col, fg_cfg.width - 1, &top);
+            EPIC_InterpolateColor(&param->color[1][0], &param->color[1][1], col, fg_cfg.width - 1, &bottom);
+        }
+        for (row = 0; row < fg_cfg.height; row++)
+        {
+            if (1 == fg_cfg.height)
+            {
+                EPIC_InterpolateColor(&top, &bottom, 1, 2, &fg_data[row][col]);
+            }
+            else
+            {
+                EPIC_InterpolateColor(&top, &bottom, row, fg_cfg.height - 1, &fg_data[row][col]);
+            }
         }
     }
-    else if (2 == output_cfg.width)
-    {
-        fg_cfg.total_width = 2;
-        fg_cfg.width = 2;
-        grd_cfg.scale_x = EPIC_INPUT_SCALING_FACTOR_1;
-        for (row = 0; row < 2; row++)
-        {
-            fg_data[row * 2][0] = param->color[row][0];
-            fg_data[row * 2][2] = param->color[row][1];
-        }
-    }
-    else if (1 == output_cfg.width)
-    {
-        fg_cfg.total_width = 1;
-        fg_cfg.width = 1;
-        grd_cfg.scale_x = EPIC_INPUT_SCALING_FACTOR_1;
-        for (row = 0; row < 2; row++)
-        {
-            EPIC_MixColor(&fg_data[row * 2][0], &param->color[row][0], &param->color[row][1]);
-        }
-    }
-    else
-    {
-        HAL_ASSERT(output_cfg.width > 0);
-    }
-
-    if (output_cfg.height >= 3)
-    {
-        fg_cfg.height = 3;
-        grd_cfg.scale_y = (EPIC_INPUT_SCALING_FACTOR_1 * 2) / output_cfg.height;
-
-        for (col = 0; col < fg_cfg.width; col++)
-        {
-            EPIC_MixColor(&fg_data[0][col], &fg_data[2][col], &fg_data[1][col]);
-        }
-    }
-    else if (2 == output_cfg.height)
-    {
-        fg_cfg.height = 2;
-        grd_cfg.scale_y = EPIC_INPUT_SCALING_FACTOR_1;
-        for (col = 0; col < fg_cfg.width; col++)
-        {
-            fg_data[1][col] = fg_data[2][col];
-        }
-
-    }
-    else if (1 == output_cfg.height)
-    {
-        fg_cfg.height = 1;
-        grd_cfg.scale_y = EPIC_INPUT_SCALING_FACTOR_1;
-        for (col = 0; col < fg_cfg.width; col++)
-        {
-            EPIC_MixColor(&fg_data[0][col], &fg_data[2][col], &fg_data[0][col]);
-        }
-    }
-    else
-    {
-        HAL_ASSERT(output_cfg.height > 0);
-    }
-
 
     fg_cfg.data = (uint8_t *)&fg_data[0][0];
     fg_cfg.color_mode = EPIC_COLOR_ARGB8888;
@@ -7307,14 +7287,48 @@ static HAL_StatusTypeDef EPIC_ConfigGrad(EPIC_HandleTypeDef *epic, EPIC_GradCfgT
     fg_cfg.y_offset = 0;
     fg_cfg.color_en = false;
 
-    EPIC_TransResultInit(&trans_result, &fg_cfg);
-
-    ret = EPIC_TransformVideoLayer(epic->Instance, EPIC_LAYER_IDX_VL, &grd_cfg, &fg_cfg, &output_cfg, &trans_result);
-
-    if (HAL_OK != ret)
+    /* Round-up at Q8 precision can sample almost two pixels beyond the
+     * final control point. Replicate both edges, including the interpolation
+     * neighbor, so the last output pixel retains the endpoint color.
+     */
+    for (row = 0; row < fg_cfg.height; row++)
     {
-        goto __EXIT;
+        for (col = fg_cfg.width; col < fg_cfg.width + 2; col++)
+        {
+            fg_data[row][col] = fg_data[row][fg_cfg.width - 1];
+        }
     }
+    for (row = fg_cfg.height; row < fg_cfg.height + 2; row++)
+    {
+        memcpy(fg_data[row], fg_data[fg_cfg.height - 1], sizeof(fg_data[0]));
+    }
+
+    EPIC_TransResultInit(&trans_result, &fg_cfg);
+    trans_result.width += 2;
+    trans_result.height += 2;
+    trans_result.clip_area.x1 += 2;
+    trans_result.clip_area.y1 += 2;
+
+    /* Map the source endpoints to the first and last output pixels. Use the
+     * hardware's native precision instead of the public Q10 scaling factors.
+     * Round up so that the last sample reaches the final source color.
+     */
+    if (output_cfg.width > 1)
+    {
+        trans_result.epic_scale_x = ((fg_cfg.width - 1) * EPIC_SCALE_1
+                                     + output_cfg.width - 2) / (output_cfg.width - 1);
+    }
+    if (output_cfg.height > 1)
+    {
+        trans_result.epic_scale_y = ((fg_cfg.height - 1) * EPIC_SCALE_1
+                                     + output_cfg.height - 2) / (output_cfg.height - 1);
+    }
+
+    /* No rotation or clipping is needed. In particular, do not let the generic
+     * transform discard a one-pixel source axis when the other axis is scaled.
+     */
+    fg_cfg.width = output_cfg.width;
+    fg_cfg.height = output_cfg.height;
 
     if (EPIC_CalcIntersectArea(&fg_cfg, &output_cfg, NULL))
     {
