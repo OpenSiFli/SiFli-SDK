@@ -417,6 +417,7 @@ tests:
 
 Other usable fields: `platform_allow` / `platform_exclude` / `integration_platforms` /
 `depends_on` (matches the instance types declared in the board's `features.yaml`, see section 8) / `extra_args` (passed through to scons) /
+`extra_configs` (temporary Kconfig overrides for this test build) /
 `skip` / `build_only` / `project_dir` / `consoles` (the board's extra consoles a pytest suite
 reads, see "A second console on the same DUT" in section 6).
 
@@ -428,6 +429,7 @@ reads, see "A second console on the same DUT" in section 6).
 | `integration_platforms` | Works, and it is **the whole list**: write three and it runs three times. It is not a "preferred platform". |
 | `platform_allow` / `platform_exclude` | Work; they still apply when `--platform` is given explicitly. |
 | `extra_args` | Works, but what it is passed through to is the **scons build**, not the run. |
+| `extra_configs` | Works. Temporarily turns Kconfig options on or off for this test build (`CONFIG_FOO=y` or `'# CONFIG_FOO is not set'`, quoted in YAML lists), overlaid after the example's own `proj.conf` so you do not have to edit the example just to test it. Can live in `common:` and works on paired cases too. |
 | `build_only` / `skip` | Work. `skip` is decided **before the build**, so it saves you a build. |
 | `dut` / `start_order` / `platform_sets` | Work for a paired test: several roles, each with its own project and platforms. Requires `harness: pytest`; see "Pairs: one test case, two wired boards" below. |
 | `min_flash` / `min_ram` / `slow` / `type` / `dut_client` | **Removed**: the schema no longer accepts them, so writing one is rejected outright. They used to be parsed and read by nothing. Why they went, and what they were for (resource limits, marking slow cases), is recorded in the TODO section of `tools/sdk_test/DESIGN.md`. |
@@ -493,12 +495,12 @@ tests:
   (`prepare(reset=False)`), then opens every role's console -- it does not upload, flash and open one role before
   starting the next. Every role exactly once, declaration order if omitted. The backend never resets a role, and it
   does not tell the suite this order: which end is ready is the suite's own knowledge, established from the device's
-  own repeated output, or with `dut["slave"].reset()` on a bench with a probe; on an `auto`/`manual` bench that call
+  own repeated output, or with `dut["slave"].reset()` on a bench with an active reset (`jlink` or `sftool`); on an `auto`/`manual` bench that call
   is a no-op (it only advances this side's cursor to a fresh observation window), so the suite has to wait for the
   next repeatable line instead. On a bench whose reset is the download (`reset: {method: auto}`) a board flashed
   early starts running at once, while its console is opened only after the last role is flashed -- boot output that
   appears once can be missed; wait for something the board repeats. `Dut.reset()` cannot bring it back, because only
-  a probe reset (`jlink`) actually resets the board, and an `auto`/`manual` bench needs an out-of-band power cycle.
+  an active reset (`jlink` or `sftool`) actually resets the board, and an `auto`/`manual` bench needs an out-of-band power cycle.
 - A paired case cannot use instrument fixtures: `harness_config.fixture` -- also when inherited from `common:` -- is
   refused by discovery, because one fixture list is requested for every role and a role cannot hold its own
   instrument yet. A test that needs one is a single-DUT case.
@@ -1108,6 +1110,59 @@ before restarting the agent.
 PPK2 design record kept with the implementation, `docs/design/wip/ppk2-fixture.md` (a
 working document, not part of the published docs).
 
+### LVGL UI automation (`lvgl`) {#lvgl-autotest}
+
+Testing a UI example takes more than matching serial logs: you need to tap or swipe the screen, see which widgets and text are actually on display, and occasionally grab the rendered screen image to make sure it is not blank or corrupted.
+
+Enable `CONFIG_LVGL_USING_AUTOTEST=y` in `testcase.yaml` through `extra_configs` (works with LVGL v8 and v9 projects using the SDK's `PKG_USING_LITTLEVGL2RTT` adapter, and stays off in normal builds), then request the `lvgl` fixture in `pytest`. Neither the example's C source nor its own `proj.conf` needs to be touched.
+
+```yaml
+tests:
+  - id: lvgl_example.ui
+    harness: pytest
+    timeout: 120
+    project_dir: ../project
+    extra_configs:
+      - CONFIG_LVGL_USING_AUTOTEST=y
+    harness_config:
+      pytest_root: .
+```
+
+The `lvgl` fixture is loaded automatically by the framework (no `conftest.py` needed). A typical UI test waits for the first rendered frame, locates a widget and interacts with it, and then checks the updated text or local pixel change:
+
+```python
+import os
+from sdk_test.suite_helpers.lvgl_image import is_blank_or_solid, region_diff
+
+def test_button_switches_page(lvgl):
+    lvgl.wait_ready(timeout=15)
+
+    before = lvgl.snapshot()
+    assert not is_blank_or_solid(before), "initial screen is blank"
+
+    # In LVGL, button captions live on a child label node; tap its visible center.
+    next_label = lvgl.find_widget(type="label", text="Next")
+    lvgl.tap(next_label)
+
+    # Locate the new heading after an immediate switch (for delayed transitions, loop until it appears).
+    label = lvgl.find_widget(type="label", text_contains="Page 2")
+    out_dir = os.environ.get("SIFLI_TEST_OUT_DIR", ".")
+    after = lvgl.snapshot(save_as=os.path.join(out_dir, "page2.png"))
+    assert region_diff(before, after, roi=label) > 0.02
+```
+
+Beyond tapping a button and taking a screenshot, the helper covers the other everyday UI checks as well (see `tools/sdk_test/suite_helpers/lvgl.py` and `lvgl_image.py` for parameter details):
+
+- **More than single taps**: Double-taps, long-presses, swipes/drags with configurable duration and step count, simulated LVGL keypad events, and rotary-encoder steps are all supported. You can pass a queried widget directly to a tap call (it taps the widget's visible center automatically) instead of hard-coding pixel coordinates.
+- **Widget queries only return what is actually on screen**: Filter widgets by type, text, or checked/focused state; items scrolled off-screen in a list are excluded automatically, while popups and keyboards floating on the top layer are included.
+- **Full-screen or region screenshots**: Snapshots come back as standard image objects — save them as PNGs, check that the screen is not a solid blank color, verify that a specific region changed after an action, or measure similarity against a reference image. You can also read cumulative frame counts and live FPS, the active page, remaining heap memory, or run any serial command the example itself provides.
+
+**Three things to keep in mind when writing cases:**
+
+- **No manual rotation math**: Widget bounds and touch coordinates always use upright screen coordinates — the firmware handles display rotation internally. When widget text exceeds the 32-byte inline limit, exact `text="..."` lookup still matches the full string via length and hash, whereas substring or regex filters only see the inline prefix.
+- **Crashes fail on the spot**: As soon as an assertion failure, hardware fault, or watchdog reset appears on the console, the test fails immediately instead of waiting out the full timeout.
+- **Release the wake lock when testing sleep**: To prevent idle sleep from shutting down the UART and timing out subsequent test commands, turning on the test switch blocks deep sleep by default. If a test case specifically verifies sleep behaviour, run `lvgl.run_cmd("ui_input pm 0")` first to release it. (Paired two-board runs have no single `lvgl` fixture; import `LvglSession` from `sdk_test.suite_helpers.lvgl` and wrap the target role with `LvglSession(dut["<role>"])` instead.)
+
 ### Negative verification: do it before submitting
 
 An over-permissive test case also passes on a working device, so "it is green on
@@ -1571,7 +1626,7 @@ the agent reads all of it, and no part of it reaches the SDK side:
     flash:
       method: jlink               # jlink (probe) | sftool (UART)
     reset:
-      method: jlink               # jlink (probe, default) | auto (the download brings it up) | manual (a person may press the button)
+      method: jlink               # jlink (probe, default) | sftool (UART reset) | auto (the download brings it up) | manual (a person may press the button)
 ```
 
 ### 8.1 Field Quick Reference
@@ -1587,7 +1642,7 @@ table marks which, so copying it will not go wrong.
 |---|---|---|
 | `testbed[].id` | agent | The testbed's identifier within this run. It must not repeat within one file |
 | `testbed[].platform` | **agent** | **Decides whether a test case can land on this board.** Must match the `-p` value **exactly**; the framework never adds a core suffix here. Convention: use the board name without a core suffix in both places (`-p sf32lb52-lcd_a128r16`) — only the build directory gets `_hcpu` appended. If you do include a suffix, include it in both places (`-p <board>_hcpu` and `platform: <board>_hcpu`) |
-| `testbed[].console` | **agent** | `{port, baud}`. `baud` defaults to 1000000 (the SDK console is fixed at 1 Mbaud) |
+| `testbed[].console` | **agent** | `{port, baud, dtr, rts}`. `port` accepts Windows `COM*`, macOS `/dev/cu.*`, Linux `/dev/tty*`, or a USB serial number; `baud` defaults to 1000000 (the SDK console is fixed at 1 Mbaud); `dtr` and `rts` both default to `false` so opening a single-USB board's serial port does not accidentally reset it or drop it into download mode |
 | `testbed[].consoles[]` | **agent** | `{name, port, baud}`: the same DUT's extra consoles, named by role (`lcpu`, `acpu`), not by UART instance. `dut` is reserved, and one physical port carries one stream. A pytest case asks for one with `consoles:` and reads it through `dut.stream(name)`; see section 6 |
 | `testbed[].connections[].fixture` | agent | **Only consulted when a test case writes `harness_config.fixture`**. Write `name`, or `name:param` (`spi_nor_flash:spi2`) to anchor it exactly |
 | `testbed[].connections[].pinmap` | none | Records how the wiring is done (which pin is CS/CLK). **No code consumes it yet**; writing it is for the hardware team to check the wiring against |
@@ -1596,7 +1651,7 @@ table marks which, so copying it will not go wrong.
 | `testbed[].runner` | agent (reporting only) | Which Lab Agent holds this testbed. It is reported in `/testbeds`, **but takes no part in the allocation decision** |
 | `testbed[].jlink` / `flash` / `reset` | **agent only** | Probe, flashing, reset. The SDK side never sees this file — **so a probe serial number in it is not a mistake**; it is the agent's own configuration |
 | `pairs[]` | **agent** | `{id, members, link}`. Exactly two members, both declared in `testbed:`, both on the same runner; a board may be in one pair. `link` is recorded only. Allocation matches the members to a paired case's roles |
-| `runner:` (top level) | **agent only** | Machine-level settings (listen address, poll interval, buffer cap, probe path). **The SDK side never reads them** |
+| `runner:` (top level) | **agent only** | Machine-level settings (listen address, poll interval, buffer cap, probe path; when `jlink_exe` is omitted, standard SEGGER install locations on Windows, macOS, and Linux are searched alongside `PATH`). **The SDK side never reads them** |
 
 > **One file, one reader**: `python tools/lab_agent/runner.py -c <f>` reads all of it — both the `testbed:`
 > part and the machine-level `runner:` block. So one file serves as both the lab's hardware map and that
@@ -1605,30 +1660,34 @@ table marks which, so copying it will not go wrong.
 The sub-keys of `jlink:` / `flash:` / `reset:` are in the annotated template
 `tools/lab_agent/examples/runner.local.yaml` — that one is written for people to copy from.
 
-### Three reset modes: `jlink` / `auto` / `manual`
+### Four reset modes: `jlink` / `sftool` / `auto` / `manual`
 
 `reset:` says more than who presses the button — it also says **whether anything vouches for the boot**:
 
 | `reset.method` | who resets it | does the run stop and ask | `unity` without `autorun` |
 |---|---|---|---|
 | `jlink` (default) | the probe | no | ✅ |
+| `sftool` | `sftool` (over the UART cable) | no | ✅ |
 | `auto` | nobody — and nothing needs to: the download runs the new image, and that is the reset | no | ✅ |
 | `manual` | nobody, **and nothing guarantees it** (a person may have to press the button) | yes, on a terminal | ❌ refused **before** the download |
+
+`sftool` is for boards plugged in with a single USB serial cable (wired with DTR/RTS auto-download reset control) and no J-Link: Lab Agent calls `sftool` to reset the board over UART. Even when reset and console logs share the same serial port, the agent temporarily hands the port over and reopens it afterwards without losing buffered logs or your current read position.
 
 `auto` and `manual` are both no-ops on the framework's side; the difference is the promise — **whether the
 boot is bound to happen**. That promise is the only thing deciding whether an operator is asked and whether
 a harness that writes to the device is allowed.
 
 ```yaml
+    flash:
+      method: sftool    # UART download on a probe-less bench
     reset:
-      method: auto      # the download reliably brings the board up (a UART download ends
-                        # by running the new image, and opening the console drives DTR/RTS,
-                        # which often resets it once more)
+      method: sftool    # single-USB UART bench (no J-Link): reset actively over UART via sftool
+      # method: auto    # the download reliably brings the board up (a UART download ends by running the new image)
       # method: manual  # not guaranteed; somebody presses the button
 ```
 
-**`auto` prints nothing.** The `[reset]` line is addressed **to an operator** ("press reset, then Enter"),
-and `auto` has none to address — `jlink` says nothing either.
+**`auto` and `sftool` print nothing.** The `[reset]` line is addressed **to an operator** ("press reset, then Enter"),
+and neither has an operator to address — `jlink` says nothing either.
 
 #### `manual`: with a terminal it stops once for confirmation
 
@@ -1645,10 +1704,9 @@ After the console opens:
   continue? [Y/n]
 ```
 
-**You most likely do not need to press it.** When a UART download (`flash.method: sftool`) finishes, the ROM jumps to the new image —
-the board has already started itself once; and opening the console port makes pyserial drive DTR/RTS, which may reset it once more.
-So pressing Enter is usually all it takes, and this prompt is only a fallback.
-**When that holds every time, this bench's `reset.method` should say `auto`** — the same thing, with the asking taken out.
+**You most likely do not need to press it.** When a UART download (`flash.method: sftool`) finishes, the ROM jumps straight to the new image —
+the board has already booted once. So pressing Enter is usually all it takes, and this prompt is only a fallback.
+**If the board boots reliably after every download, set `reset.method` to `auto`; if you want the framework to reset it actively after the console opens, set it to `sftool`** — either way, nobody has to be asked.
 
 Answering `n` (or Ctrl-D) records this test case as **skipped**, not failed — the case never ran,
 and calling it broken would be an assertion with nothing behind it.
@@ -1678,10 +1736,9 @@ exhausted, **which looks like broken firmware**. With autorun the firmware print
 host only reads, so that timing problem no longer exists.
 
 **What actually has to be guarded against on this board is something else**: an autorun's results start from
-**the first byte the board boots**, so that boot must happen **after the serial port is open**. The console
-is opened only once flashing has finished, and opening the serial port tends to drive DTR/RTS and reset the
-board once more — the boot log is usually already sitting in the buffer. That "press reset if needed, then
-Enter" confirmation is the fallback kept for exactly this.
+**the first byte the board boots**, so that boot must happen **after the serial port is open**. Because the console
+opens only after flashing finishes — and does not reset the board again on open by default — early boot output may already be gone by then. Set `reset.method` to `sftool` to trigger a fresh reset once the console is open (note that sharing one UART still briefly releases and reopens the port across `sftool` reset, so lines printed in the first milliseconds after reset can still be missed), or keep that "press reset if needed, then
+Enter" confirmation as a fallback.
 
 (With `autorun` off and back on the send-a-command path, the host first waits for the shell prompt in the
 console output (default `msh [^>\n]*>`, which takes both `msh >` and `msh />`) — that is the positive signal
@@ -1692,7 +1749,7 @@ the same. Not finding the prompt is not a failure: the command is sent anyway an
 #### Three things to watch
 
 - **With no terminal, passing does not mean somebody pressed it.** A green light only means "the expected content appeared on the serial port after the console opened" —
-  this boot may have come from the download, from opening the port, or from a person. The framework cannot tell them apart, and does not pretend to.
+  this boot may have come from the download, from opening the port (only when `dtr` or `rts` is explicitly enabled), or from a person. The framework cannot tell them apart, and does not pretend to.
   With a terminal, that Enter at least means somebody looked.
 - **`wdt_script` cannot run**: the watchdog will not be disabled. If a test case runs long, the board may be reset by the watchdog partway through.
 - **Pressing late pollutes the next test case**: press after the previous case has `release`d and the boot log lands in the buffer

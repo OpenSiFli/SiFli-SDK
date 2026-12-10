@@ -399,6 +399,7 @@ tests:
 
 其它可用字段：`platform_allow` / `platform_exclude` / `integration_platforms` /
 `depends_on`（匹配板子 `features.yaml` 声明的实例类型，见第 8 节）/ `extra_args`（透传给 scons）/
+`extra_configs`（给这次测试临时加减的 Kconfig 配置项）/
 `skip` / `build_only` / `project_dir` / `consoles`（pytest 套件要读的板载额外 console，
 见第 6 节「同一 DUT 的第二路 console」）。
 
@@ -410,6 +411,7 @@ tests:
 | `integration_platforms` | 生效，而且是**整个列表**：写三个就跑三次。它不是"首选平台"。 |
 | `platform_allow` / `platform_exclude` | 生效；显式给了 `--platform` 时也仍然生效。 |
 | `extra_args` | 生效，但透传给的是 **scons 构建**，不是运行。 |
+| `extra_configs` | 生效。给这次测试构建临时打开或关掉几个 Kconfig 开关（如 `CONFIG_FOO=y` 或 `'# CONFIG_FOO is not set'`，YAML 列表里带 `#` 需加引号），叠加在例程自己的 `proj.conf` 之后，不用为了跑测试去改例程配置。可写在 `common:` 里，成对用例也支持。 |
 | `build_only` / `skip` | 生效。`skip` 在**构建之前**判断，所以能省掉一次构建。 |
 | `dut` / `start_order` / `platform_sets` | 对测用例生效：一条用例声明多个 role，各自有自己的工程与平台。只允许 `harness: pytest`，见下文「成对用例」。 |
 | `min_flash` / `min_ram` / `slow` / `type` / `dut_client` | **已移除**：schema 不再接受，写了会被直接拒绝。它们曾经是"被解析、但没有代码读"的字段。删掉的理由、以及它们原本要做什么（资源上限、慢用例标记），记在 `tools/sdk_test/DESIGN.md` 的 TODO 一节 |
@@ -473,11 +475,11 @@ tests:
 - `start_order` 分**三个阶段**给 role 排序：backend 先上传全部 role，再烧录全部 role（`prepare(reset=False)`），
   最后打开全部 role 的 console——不是"做完一端的上传、烧录、开 console 再轮到下一端"。每个 role 恰好一次；
   不写就按声明顺序。框架对所有 role 都不做复位，也**不会**把这个顺序告诉套件——哪一端就绪由套件自己判断：
-  从设备自己重复输出的内容，或在有探针的台架上调 `dut["slave"].reset()`；`auto`/`manual` 台架上该调用是
+  从设备自己重复输出的内容，或在支持主动复位的台架（`jlink` 或 `sftool`）上调 `dut["slave"].reset()`；`auto`/`manual` 台架上该调用是
   空操作（只把这端的游标推到新的观察窗口），所以套件改为等下一次会重复出现的输出。在 reset 是下载
   （`reset: {method: auto}`）的台架上，先烧的那块会立刻运行，而它的 console 要等最后一个 role 烧完才打开，
-  只在启动期出现一次的输出可能错过——请等设备会重复输出的内容；`Dut.reset()` 找不回这些输出，因为只有探针
-  复位（`jlink`）才会真正复位，`auto`/`manual` 台架需要带外的断电重启。
+  只在启动期出现一次的输出可能错过——请等设备会重复输出的内容；`Dut.reset()` 找不回这些输出，因为只有主动
+  复位（`jlink` 或 `sftool`）才会真正复位板卡，`auto`/`manual` 台架需要带外的断电重启。
 - 成对用例不能声明仪表 fixture：`harness_config.fixture`（包括从 `common:` 继承）会被 discovery 拒绝——
   同一份 fixture 列表会发给每个 role，而 role 还不能各自挂仪表。需要仪表的用例请用单 DUT 用例。
 - `-p` 的语义不变（覆盖用例自己的平台），对**所有** role 生效；因此需要两块不同板的成对用例不加 `-p` 运行。
@@ -1036,6 +1038,59 @@ checkout 后先重新执行 `export.ps1` / `export.sh`，再重启 agent。
 **完整契约。** 路由、错误码、客户端 API 与后端边界见随实现保留的 PPK2 设计记录
 `docs/design/wip/ppk2-fixture.md`（工作文档，不随文档站发布）。
 
+### LVGL 界面自动化（`lvgl`）{#lvgl-autotest}
+
+测界面例程光看串口日志不够：你得能点屏幕、滑列表，能知道当前画面上摆了哪些控件和文字，必要时还得把屏幕画面截回来，确认没有黑屏、白屏或花屏。
+
+在 `testcase.yaml` 里用 `extra_configs` 打开 `CONFIG_LVGL_USING_AUTOTEST=y`（适用于使用 SDK `PKG_USING_LITTLEVGL2RTT` 适配层的 LVGL v8 与 v9 工程，正常编译默认关闭），再在 `pytest` 里直接取 `lvgl` fixture 就能写测试，不用改例程源码和它自己的 `proj.conf`。
+
+```yaml
+tests:
+  - id: lvgl_example.ui
+    harness: pytest
+    timeout: 120
+    project_dir: ../project
+    extra_configs:
+      - CONFIG_LVGL_USING_AUTOTEST=y
+    harness_config:
+      pytest_root: .
+```
+
+`lvgl` fixture 由框架自动加载（无需 `conftest.py`）。一条典型的界面用例就是“等首帧出来 → 找控件并操作 → 核对界面文字或局部画面变化”：
+
+```python
+import os
+from sdk_test.suite_helpers.lvgl_image import is_blank_or_solid, region_diff
+
+def test_button_switches_page(lvgl):
+    lvgl.wait_ready(timeout=15)
+
+    before = lvgl.snapshot()
+    assert not is_blank_or_solid(before), "initial screen is blank"
+
+    # LVGL 按钮的文字在子节点 label 上，直接点该标签即可命中按钮中心
+    next_label = lvgl.find_widget(type="label", text="Next")
+    lvgl.tap(next_label)
+
+    # 页面即时切换后查找新标题（若界面带延迟动画，可循环查询等待它出现）
+    label = lvgl.find_widget(type="label", text_contains="Page 2")
+    out_dir = os.environ.get("SIFLI_TEST_OUT_DIR", ".")
+    after = lvgl.snapshot(save_as=os.path.join(out_dir, "page2.png"))
+    assert region_diff(before, after, roi=label) > 0.02
+```
+
+除了上面的单击和截图，它还能覆盖界面测试里常见的几类操作（具体参数直接看 `tools/sdk_test/suite_helpers/lvgl.py` 与 `lvgl_image.py`）：
+
+- **输入不止能点按钮**：除了单击，还支持双击、长按、按设定时长和步数滑屏拖拽，以及模拟实体按键和旋钮正反转。点按时可以直接把刚查出来的控件传进去（自动点它的可见中心），不必手写死坐标。
+- **查控件只看真正露在屏幕上的部分**：可以按控件类型、文字、选中或焦点状态来找；列表里滚出屏幕外的项会自动剔除，浮在顶层的弹窗和键盘也能一起查到。
+- **画面可以截全屏，也可以只截某块区域**：截回来就是普通的图片对象，既能存成 PNG 留档，也能直接判断是不是纯色空屏、对比操作前后某一块区域有没有变化，或者和留存的基准图算相似度。此外还能读累计刷帧数与实时帧率、当前活动页面、剩余堆内存，或顺手调例程自带的串口命令。
+
+**写用例时留意三点：**
+
+- **不用自己算屏幕旋转**：查出来的控件位置和点按坐标一律按正方向屏幕看，横竖屏转换由固件内部处理；当控件文本超过 32 字节行内回传上限时，`text="..."` 精确匹配仍能通过长度与哈希核对完整全文，子串或正则筛选则只看行内前缀。
+- **固件一崩当场停**：运行中串口只要打出断言失败、硬件异常或看门狗复位，用例立刻判败退出，不用等满超时再去翻日志。
+- **专测休眠的用例要先松开唤醒锁**：为了防止板子空闲睡着后关掉串口、导致后续测试命令发不进去，开启测试开关后默认会挡住深睡；如果用例本身就是要测休眠，先发一句 `lvgl.run_cmd("ui_input pm 0")` 放开即可。（两块板成对测试时没有单一的 `lvgl` fixture，从 `sdk_test.suite_helpers.lvgl` 导入 `LvglSession`，对目标角色单独构造 `LvglSession(dut["<role>"])` 即可。）
+
 ### 负向验证：提交前必做
 
 一个过于宽松的用例，在正常设备上同样会 PASS，所以“上板跑绿”不能证明断言是对的。
@@ -1470,7 +1525,7 @@ Lab Agent 自己的设置（探针序列号、烧录方式）也写在这个文�
     flash:
       method: jlink               # jlink（探针）| sftool（UART）
     reset:
-      method: jlink               # jlink（探针，默认）| auto（下载自己带起来）| manual（可能要人按）
+      method: jlink               # jlink（探针，默认）| sftool（UART 复位）| auto（下载自己带起来）| manual（可能要人按）
 ```
 
 ### 8.1 字段速查
@@ -1486,7 +1541,7 @@ Lab Agent 自己的设置（探针序列号、烧录方式）也写在这个文�
 |---|---|---|
 | `testbed[].id` | agent | 这个 testbed 在本次运行里的标识。同一个文件里不能重复 |
 | `testbed[].platform` | **agent** | **决定这条用例能不能落在这块板**。必须与 `-p` 的值**逐字相同**，框架不会在这里补核后缀。约定两边都写板名本身、不带核后缀（`-p sf32lb52-lcd_a128r16`）——只有 build 目录会自动补 `_hcpu`。确实要带后缀时就两边都带（`-p <board>_hcpu` 与 `platform: <board>_hcpu`） |
-| `testbed[].console` | **agent** | `{port, baud}`。`baud` 默认 1000000（SDK console 固定 1 Mbaud） |
+| `testbed[].console` | **agent** | `{port, baud, dtr, rts}`。`port` 支持 Windows 的 `COM*`、macOS 的 `/dev/cu.*`、Linux 的 `/dev/tty*`，或直接填串口芯片的 USB 序列号；`baud` 默认 1000000（SDK console 固定 1 Mbaud）；`dtr` 和 `rts` 默认都是 `false`，避免只插一根 USB 线的板子在打开串口时被误触发复位或进下载模式 |
 | `testbed[].consoles[]` | **agent** | `{name, port, baud}`：同一 DUT 的额外 console，按角色（`lcpu`、`acpu`）命名，不按 UART 实例。`dut` 是保留名，一个物理端口只挂一路 stream。pytest 用例用 `consoles:` 申请、用 `dut.stream(name)` 读取；见第 6 节 |
 | `testbed[].connections[].fixture` | agent | **只当用例写了 `harness_config.fixture` 时才会被查**。写 `name`，或 `name:param`（`spi_nor_flash:spi2`）精确锚定 |
 | `testbed[].connections[].pinmap` | 无 | 记录怎么接的线（哪个脚是 CS/CLK）。**目前没有代码消费**，写它是给硬件团队对线用的 |
@@ -1495,7 +1550,7 @@ Lab Agent 自己的设置（探针序列号、烧录方式）也写在这个文�
 | `testbed[].runner` | agent（仅上报） | 这个 testbed 由哪台 Lab Agent 持有。会在 `/testbeds` 里报出去，**但不参与分配决策** |
 | `testbed[].jlink` / `flash` / `reset` | **只有 agent** | 探针、烧录、复位。SDK 侧根本看不到这个文件——**所以 binding 里出现探针序列号不是失误**，它就是 agent 自己的配置 |
 | `pairs[]` | **agent** | `{id, members, link}`。恰好两个成员，都必须在 `testbed:` 里声明、在同一台 runner 上；一块板只能属于一个组。`link` 只记录；分配时把成员匹配到成对用例的 role |
-| `runner:`（顶层） | **只有 agent** | 机器级设置（监听地址、轮询间隔、缓冲上限、探针路径）。**SDK 侧从不读它们** |
+| `runner:`（顶层） | **只有 agent** | 机器级设置（监听地址、轮询间隔、缓冲上限、探针路径；不填 `jlink_exe` 时会按 Windows / macOS / Linux 默认安装目录与 `PATH` 自动查找）。**SDK 侧从不读它们** |
 
 > **一份文件一个读者**：`python tools/lab_agent/runner.py -c <f>` 读它的全部——
 > `testbed:` 那部分和机器级的 `runner:` 块都读。所以同一份文件既是这个 lab 的硬件
@@ -1504,28 +1559,33 @@ Lab Agent 自己的设置（探针序列号、烧录方式）也写在这个文�
 `jlink:` / `flash:` / `reset:` 各有哪些子键，见带注释的模板
 `tools/lab_agent/examples/runner.local.yaml`——那份就是给人照着抄的。
 
-### 三种复位模式：`jlink` / `auto` / `manual`
+### 四种复位模式：`jlink` / `sftool` / `auto` / `manual`
 
 `reset:` 说的不只是"谁去按复位"，还有**这次启动有没有人担保**：
 
 | `reset.method` | 谁复位 | 停下来问人 | 没开 `autorun` 的 `unity` |
 |---|---|---|---|
 | `jlink`（默认） | 探针 | 不 | ✅ |
+| `sftool` | `sftool`（通过串口线复位） | 不 | ✅ |
 | `auto` | 没有人——也不需要：下载结束跑起新镜像，那就是那次复位 | 不 | ✅ |
 | `manual` | 没有人，**也不保证**（可能要人按按钮） | 要（有终端时） | ❌ 在下载**之前**就拒绝 |
+
+`sftool` 用于只插一根 USB 串口线（带自动进入下载模式的 DTR/RTS 复位控制线）、没接 J-Link 的板子：Lab Agent 会调用 `sftool` 通过串口复位板卡；即使复位和看日志共用同一个串口，agent 也会自动借用并在复位后重开，之前收到的日志和读取位置不会丢。
 
 `auto` 和 `manual` 在框架这一侧都是 no-op，区别只在承诺：**启动是不是必然发生**。
 而这一条恰好就是"要不要问人"和"写型 harness 放不放行"的全部依据。
 
 ```yaml
+    flash:
+      method: sftool    # 无探针台架改走串口下载
     reset:
-      method: auto      # 下载可靠地会把板子带起来（UART 下载结束时 ROM 跳到新镜像，
-                        # 开 console 时 DTR/RTS 往往再复位一次）
+      method: sftool    # 单 USB 串口台架（无 J-Link）：由 sftool 经 UART 主动复位
+      # method: auto    # 下载可靠地会把板子带起来（UART 下载结束时 ROM 跳到新镜像）
       # method: manual  # 不能保证，靠人按
 ```
 
-**`auto` 什么也不打印。** `[reset]` 那行是在**对操作员说话**（"按复位，然后回车"），
-`auto` 没有操作员可交代——`jlink` 同样一声不吭。
+**`auto` 与 `sftool` 一样什么也不打印。** `[reset]` 那行是在**对操作员说话**（"按复位，然后回车"），
+它们都没有操作员可交代——`jlink` 同样一声不吭。
 
 #### `manual`：有终端时会停下来确认一次
 
@@ -1542,11 +1602,10 @@ console 打开后：
   continue? [Y/n]
 ```
 
-**多半不用按。** UART 下载（`flash.method: sftool`）结束时 ROM 会跳到新镜像——
-板子已经自己启动了一次；打开 console 口时 pyserial 又会驱动 DTR/RTS，
-可能再复位一次。所以通常敲个回车就行，这句话只是兜底。
-**如果这种情况每次都成立，就该把这块板的 `reset.method` 写成 `auto`**——
-同一件事，把"问"去掉。
+**多半不用按。** UART 下载（`flash.method: sftool`）结束时 ROM 会直接跳到新镜像，
+板子其实已经启动过一次了；所以通常敲个回车就行，这句话只是兜底。
+**如果每次下载完都能可靠跑起来，就把 `reset.method` 写成 `auto`；如果希望开好串口后再主动复位一次，就写成 `sftool`**——
+都不用再停下来问人。
 
 回答 `n`（或 Ctrl-D）这个用例记为 **skipped**，不是 failed——用例根本没跑，
 说它坏了是没有依据的断言。
@@ -1573,9 +1632,8 @@ waiting for the board to boot; press its RESET button if nothing appears (60s)
 自动运行之后固件自己把结果打完，宿主只读，这个时机问题就不存在了。
 
 **这块板上真正要防的是另一件事**：自动运行的结果从**板子启动的第一个字节**就开始，
-所以那次启动必须发生在**串口打开之后**。console 是烧录完成后才打开的，而打开串口时
-的 DTR/RTS 往往会把板子再复位一次——启动日志通常早就躺在缓冲里了。那道"需要的话按
-复位，然后回车"的确认就是为这件事留的兜底。
+所以那次启动必须发生在**串口打开之后**。而 console 是烧录完成后才打开的，默认也不会在开串口时把板子再复位一次：如果启动输出在开串口前就已经打完了，可以把 `reset.method` 设为 `sftool` 让它在开好串口后主动复位一次（注意单口共用时复位期间会短暂释放并重开串口，若固件刚出复位瞬间就打完汇总仍可能漏掉首段输出），或者留着上面那道"需要的话按
+复位，然后回车"来兜底。
 
 （关掉 `autorun`、回到发命令那条路时，宿主会先在串口输出里等 shell 提示符
 （默认 `msh [^>\n]*>`，`msh >` 与 `msh />` 都收）——那是"可以发了吗"的正向信号。
@@ -1585,7 +1643,7 @@ waiting for the board to boot; press its RESET button if nothing appears (60s)
 #### 三条要注意的
 
 - **无终端时，通过不代表有人按过**。绿灯只说明"console 打开后串口上出现了期望的内容"——
-  这次启动可能来自下载、来自开端口、也可能来自人。框架区分不了，也没假装能区分。
+  这次启动可能来自下载、来自开端口（仅在显式开启了 `dtr`/`rts` 时）、也可能来自人。框架区分不了，也没假装能区分。
   有终端时那个回车至少表示有人看过。
 - **跑不了 `wdt_script`**：看门狗不会被关。用例超时长的话板子可能被看门狗中途复位。
 - **按晚了会污染下一个用例**：在上一个用例 `release` 之后才按，启动日志会落在
