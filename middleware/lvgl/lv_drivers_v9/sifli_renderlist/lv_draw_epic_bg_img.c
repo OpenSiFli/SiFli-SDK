@@ -27,21 +27,24 @@ void lv_draw_epic_release_bg_image(void *image)
     lv_free(resource);
 }
 
-/* Only rounded image clipping needs the backend rectangle mask. Keep square
- * images, including tiled backgrounds, on the existing image path to avoid
- * splitting compressed images into small masked hardware operations. */
+/* Rounded images use the rectangle mask. Indexed tiles also use its tile
+ * walker so the whole grid shares one decoder and palette. */
 bool lv_draw_epic_bg_img(lv_draw_task_t *draw_task, const lv_draw_image_dsc_t *dsc,
                          const lv_area_t *coords)
 {
-    if (draw_task->type != LV_DRAW_TASK_TYPE_IMAGE || dsc->clip_radius <= 0 ||
+    if (draw_task->type != LV_DRAW_TASK_TYPE_IMAGE ||
+        (dsc->clip_radius <= 0 && !(dsc->tile && lv_draw_epic_is_indexed(dsc->header.cf))) ||
         dsc->rotation || dsc->scale_x != LV_SCALE_NONE || dsc->scale_y != LV_SCALE_NONE ||
         dsc->skew_x || dsc->skew_y || dsc->recolor_opa > LV_OPA_MIN ||
         dsc->blend_mode != LV_BLEND_MODE_NORMAL || dsc->colorkey || dsc->bitmap_mask_src)
         return false;
     if (dsc->opa <= LV_OPA_MIN) return true;
 
-    lv_area_t rectangle = dsc->image_area;
-    if (rectangle.x2 == LV_COORD_MIN) rectangle = *coords;
+    lv_area_t image_area = dsc->image_area;
+    if (image_area.x2 == LV_COORD_MIN) image_area = *coords;
+    /* For an image widget in tile mode image_area anchors the first tile,
+     * while coords spans the destination. A rectangle background supplies both. */
+    lv_area_t rectangle = (dsc->tile && dsc->clip_radius <= 0) ? *coords : image_area;
     lv_area_t clip;
     if (!lv_area_intersect(&clip, coords, &rectangle) ||
         !lv_area_intersect(&clip, &clip, &draw_task->clip_area) ||
@@ -61,12 +64,11 @@ bool lv_draw_epic_bg_img(lv_draw_task_t *draw_task, const lv_draw_image_dsc_t *d
         return false;
 
     EPIC_LayerConfigTypeDef mask;
-    HAL_EPIC_LayerConfigInit(&mask);
-    EPIC_LayerConfigTypeDef *source = lv_draw_epic_image_prepare(dsc->src, dsc->opa, dsc->recolor, &mask);
+    EPIC_LayerConfigTypeDef *source = lv_draw_epic_image_prepare_dsc(dsc, &mask);
     if (source == NULL) return false;
 
-    int32_t first_x = dsc->tile ? rectangle.x1 : coords->x1 - offset_x;
-    int32_t first_y = dsc->tile ? rectangle.y1 : coords->y1 - offset_y;
+    int32_t first_x = (dsc->tile ? image_area.x1 : coords->x1) - offset_x;
+    int32_t first_y = (dsc->tile ? image_area.y1 : coords->y1) - offset_y;
     int32_t image_w = source->width;
     int32_t image_h = source->height;
     uint32_t columns = 1, rows = 1;

@@ -17,6 +17,7 @@ typedef struct
 {
     EPIC_LayerConfigTypeDef image;
     lv_image_decoder_dsc_t decoder;
+    uint8_t *file_data;
     uint8_t *repacked;
 } epic_image_resource_t;
 
@@ -25,9 +26,119 @@ void lv_draw_epic_image_release(void *image)
 {
     epic_image_resource_t *resource = image;
     if (resource == NULL) return;
-    lv_image_decoder_close(&resource->decoder);
+    if (resource->decoder.decoder) lv_image_decoder_close(&resource->decoder);
+    app_free(resource->file_data);
     app_free(resource->repacked);
     app_free(resource);
+}
+
+bool lv_draw_epic_is_indexed(lv_color_format_t cf)
+{
+#ifdef EPIC_SUPPORT_L8
+    return cf == LV_COLOR_FORMAT_I8;
+#else
+    (void)cf;
+    return false;
+#endif
+}
+
+/* Keep raw LVGL palette + index data intact even with streaming bin decoding. */
+static bool open_indexed(epic_image_resource_t *resource, const void *src, lv_draw_buf_t *buf)
+{
+    lv_image_src_t type = lv_image_src_get_type(src);
+    if (lv_image_decoder_get_info(src, &buf->header) != LV_RESULT_OK ||
+        !lv_draw_epic_is_indexed(buf->header.cf)) return false;
+
+    if (!(buf->header.flags & LV_IMAGE_FLAGS_COMPRESSED))
+    {
+        if (type == LV_IMAGE_SRC_VARIABLE)
+        {
+            const lv_image_dsc_t *image = src;
+            if (image->header.cf == buf->header.cf)
+            {
+                buf->data = (uint8_t *)image->data;
+                buf->data_size = image->data_size;
+                return true;
+            }
+        }
+        else if (type == LV_IMAGE_SRC_FILE && lv_strcmp(lv_fs_get_ext(src), "bin") == 0)
+        {
+            uint32_t palette_bytes = LV_COLOR_INDEXED_PALETTE_SIZE(buf->header.cf) * sizeof(lv_color32_t);
+            uint32_t pixel_bytes = (uint32_t)buf->header.stride * buf->header.h;
+            if (!pixel_bytes || pixel_bytes > UINT32_MAX - palette_bytes) return false;
+            buf->data_size = palette_bytes + pixel_bytes;
+            lv_fs_file_t file;
+            if (lv_fs_open(&file, src, LV_FS_MODE_RD) != LV_FS_RES_OK) return false;
+            uint32_t bytes_read = 0;
+            bool ok = false;
+            if (lv_fs_seek(&file, sizeof(lv_image_header_t), LV_FS_SEEK_SET) == LV_FS_RES_OK)
+            {
+                resource->file_data = app_malloc(buf->data_size);
+                buf->data = resource->file_data;
+                ok = buf->data && lv_fs_read(&file, buf->data, buf->data_size, &bytes_read) == LV_FS_RES_OK &&
+                     bytes_read == buf->data_size;
+            }
+            lv_fs_close(&file);
+            return ok;
+        }
+    }
+
+    /* Encoded resources still belong to their registered decoder. */
+    lv_image_decoder_args_t args = {.use_indexed = true, .no_cache = true};
+    if (lv_image_decoder_open(&resource->decoder, src, &args) != LV_RESULT_OK)
+    {
+        resource->decoder.decoder = NULL;
+        return false;
+    }
+    if (!resource->decoder.decoded) return false;
+    *buf = *resource->decoder.decoded;
+    return true;
+}
+
+static EPIC_LayerConfigTypeDef *indexed_prepare(const void *src, lv_opa_t opa)
+{
+    epic_image_resource_t *resource = app_malloc(sizeof(*resource));
+    if (resource == NULL) return NULL;
+    *resource = (epic_image_resource_t){0};
+    lv_draw_buf_t indexed = {0};
+    const lv_draw_buf_t *buf = &indexed;
+    if (!open_indexed(resource, src, &indexed) || !buf->data || !lv_draw_epic_is_indexed(buf->header.cf) ||
+        !buf->header.w || !buf->header.h || (buf->header.flags & LV_IMAGE_FLAGS_PREMULTIPLIED))
+        goto fail;
+
+    uint32_t palette_count = LV_COLOR_INDEXED_PALETTE_SIZE(buf->header.cf);
+    uint32_t palette_bytes = palette_count * sizeof(lv_color32_t);
+    uint32_t stride = buf->header.stride;
+    if (stride < buf->header.w || buf->data_size < palette_bytes ||
+        stride > (buf->data_size - palette_bytes) / buf->header.h)
+        goto fail;
+
+    EPIC_LayerConfigTypeDef *image = &resource->image;
+    HAL_EPIC_LayerConfigInit(image);
+    image->color_mode = lv_img_2_epic_cf(buf->header.cf);
+    image->lookup_table = buf->data;
+    image->lookup_table_size = palette_count;
+    image->width = buf->header.w;
+    image->height = buf->header.h;
+    image->total_width = stride;
+    image->data = buf->data + palette_bytes;
+    image->data_size = stride * image->height;
+    image->alpha = opa;
+    return image;
+fail:
+    lv_draw_epic_image_release(resource);
+    return NULL;
+}
+
+EPIC_LayerConfigTypeDef *lv_draw_epic_image_prepare_dsc(const lv_draw_image_dsc_t *dsc,
+                                                        EPIC_LayerConfigTypeDef *mask)
+{
+    if (lv_draw_epic_is_indexed(dsc->header.cf))
+    {
+        HAL_EPIC_LayerConfigInit(mask);
+        return indexed_prepare(dsc->src, dsc->opa);
+    }
+    return lv_draw_epic_image_prepare(dsc->src, dsc->opa, dsc->recolor, mask);
 }
 
 /* Keep the decoder/cache reference alive instead of copying its pixels.

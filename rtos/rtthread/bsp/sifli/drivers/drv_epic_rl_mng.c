@@ -155,14 +155,19 @@ static void render_lock_flash(drv_epic_render_list_t list)
 
         add_flash_addr((uint32_t)o->mask.data);
 
+        const EPIC_LayerConfigTypeDef *source = NULL;
         if (o->op == DRV_EPIC_DRAW_IMAGE)
-            add_flash_addr((uint32_t)o->desc.blend.layer.data);
-
-        if (o->op == DRV_EPIC_DRAW_RECT && o->desc.rectangle.bg_image)
-            add_flash_addr((uint32_t)o->desc.rectangle.bg_image->layer.data);
-
-        if (o->op == DRV_EPIC_DRAW_ARC && o->desc.arc.image)
-            add_flash_addr((uint32_t)o->desc.arc.image->data);
+            source = &o->desc.blend.layer;
+        else if (o->op == DRV_EPIC_DRAW_RECT && o->desc.rectangle.bg_image)
+            source = &o->desc.rectangle.bg_image->layer;
+        else if (o->op == DRV_EPIC_DRAW_ARC)
+            source = o->desc.arc.image;
+        if (source)
+        {
+            add_flash_addr((uint32_t)source->data);
+            if (source->color_mode == EPIC_INPUT_L8)
+                add_flash_addr((uint32_t)source->lookup_table);
+        }
 
         if (o->op == DRV_EPIC_DRAW_LETTERS)
         {

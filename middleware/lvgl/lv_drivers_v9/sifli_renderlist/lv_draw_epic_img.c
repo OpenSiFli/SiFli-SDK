@@ -173,6 +173,63 @@ void lv_draw_epic_layer(lv_draw_task_t *draw_task, const lv_draw_image_dsc_t *dr
     lv_draw_sw_label(draw_task, &label_dsc, &txt_area);
 #endif
 }
+/* The list consumes both the index plane and its palette after LVGL dispatch. */
+static void draw_indexed(lv_draw_task_t *task, const lv_draw_image_dsc_t *dsc, const lv_area_t *coords)
+{
+    drv_epic_render_buf *render_buf = render_list_get_current_buf();
+    lv_area_t clip;
+    if (!render_buf || !lv_area_intersect(&clip, &task->_real_area, &task->clip_area)) return;
+    int32_t offset_x, offset_y;
+    lv_epic_get_coord_offset(task, &offset_x, &offset_y, NULL);
+    lv_epic_area_to_render_coords(&clip, offset_x, offset_y, &clip);
+    if (!lv_epic_clip_area_by_render_buf(&clip, render_buf)) return;
+
+    EPIC_LayerConfigTypeDef mask;
+    EPIC_LayerConfigTypeDef *source = lv_draw_epic_image_prepare_dsc(dsc, &mask);
+    if (!source || !lv_draw_epic_retain_image_layer(source))
+    {
+        lv_draw_epic_image_release(source);
+        LV_LOG_WARN("EPIC: Could not prepare indexed image");
+        return;
+    }
+    if (dsc->bitmap_mask_src)
+    {
+        EPIC_LayerConfigTypeDef unused;
+        EPIC_LayerConfigTypeDef *layer = lv_draw_epic_image_prepare(dsc->bitmap_mask_src, LV_OPA_COVER,
+                                                                   lv_color_white(), &unused);
+        if (!layer || layer->color_mode != EPIC_INPUT_A8 || !lv_draw_epic_retain_image_layer(layer))
+        {
+            lv_draw_epic_image_release(layer);
+            return;
+        }
+        lv_area_t area = {0, 0, layer->width - 1, layer->height - 1};
+        lv_area_align(&dsc->image_area, &area, LV_ALIGN_CENTER, 0, 0);
+        lv_area_move(&area, -offset_x, -offset_y);
+        if (!lv_area_intersect(&clip, &clip, &area)) return;
+        mask = *layer;
+        mask.color_en = false;
+        mask.ax_mode = ALPHA_BLEND_MASK;
+        mask.x_offset = area.x1;
+        mask.y_offset = area.y1;
+    }
+    drv_epic_operation *op = drv_epic_alloc_op(render_buf);
+    if (!op) return;
+    op->op = DRV_EPIC_DRAW_IMAGE;
+    op->clip_area = (EPIC_AreaTypeDef){clip.x1, clip.y1, clip.x2, clip.y2};
+    op->mask = mask;
+    op->desc.blend.layer = *source;
+    EPIC_LayerConfigTypeDef *layer = &op->desc.blend.layer;
+    layer->x_offset = coords->x1 - offset_x;
+    layer->y_offset = coords->y1 - offset_y;
+    layer->transform_cfg.angle = (dsc->rotation + 3600) % 3600;
+    layer->transform_cfg.pivot_x = dsc->pivot.x;
+    layer->transform_cfg.pivot_y = dsc->pivot.y;
+    layer->transform_cfg.scale_x = LV_SCALE_NONE * EPIC_INPUT_SCALE_NONE / (uint32_t)dsc->scale_x;
+    layer->transform_cfg.scale_y = LV_SCALE_NONE * EPIC_INPUT_SCALE_NONE / (uint32_t)dsc->scale_y;
+    op->desc.blend.use_dest_as_bg = EPIC_BLEND_MODE_NORMAL;
+    drv_epic_commit_op(op);
+}
+
 void lv_draw_epic_img(lv_draw_task_t *draw_task, const lv_draw_image_dsc_t *draw_dsc,
                       const lv_area_t *coords)
 {
@@ -188,8 +245,23 @@ void lv_draw_epic_img(lv_draw_task_t *draw_task, const lv_draw_image_dsc_t *draw
         return;
     }
 
+    /* Do not expand unsupported indexed inputs through the generic decoder. */
+    bool indexed = LV_COLOR_FORMAT_IS_INDEXED(draw_dsc->header.cf);
+    if (indexed && !lv_draw_epic_is_indexed(draw_dsc->header.cf))
+    {
+        LV_LOG_WARN("EPIC: No native input for indexed format %d", draw_dsc->header.cf);
+        return;
+    }
+
     if (lv_draw_epic_bg_img(draw_task, draw_dsc, coords))
         return;
+
+    if (indexed)
+    {
+        if (!draw_dsc->tile) draw_indexed(draw_task, draw_dsc, coords);
+        else LV_LOG_WARN("EPIC: Unsupported indexed tile operation");
+        return;
+    }
 
     if (!draw_dsc->tile)
     {

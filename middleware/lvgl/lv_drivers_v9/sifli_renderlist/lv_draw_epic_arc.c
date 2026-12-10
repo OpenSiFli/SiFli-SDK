@@ -111,9 +111,9 @@ void lv_draw_epic_arc(lv_draw_task_t *draw_task, const lv_draw_arc_dsc_t *dsc, c
             LV_LOG_WARN("EPIC: Arc image unavailable or unsupported\n");
             return;
         }
-        if (!lv_draw_epic_retain_arc_image(image))
+        if (!lv_draw_epic_retain_image_layer(image))
         {
-            lv_draw_epic_release_arc_image(image);
+            lv_draw_epic_image_release(image);
             LV_LOG_ERROR("EPIC: Failed to retain arc image until render-list completion\n");
             return;
         }
@@ -153,11 +153,6 @@ void lv_draw_epic_arc(lv_draw_task_t *draw_task, const lv_draw_arc_dsc_t *dsc, c
  **********************/
 
 /* ARC resources share the same decoder lifetime as rectangle images. */
-void lv_draw_epic_release_arc_image(void *arc_image)
-{
-    lv_draw_epic_image_release(arc_image);
-}
-
 static EPIC_LayerConfigTypeDef *arc_image_prepare(const lv_draw_arc_dsc_t *dsc,
                                                   int32_t center_x,
                                                   int32_t center_y,

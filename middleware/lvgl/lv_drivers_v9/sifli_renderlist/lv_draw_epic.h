@@ -75,11 +75,13 @@ void lv_draw_epic_arc(lv_draw_task_t *draw_task, const lv_draw_arc_dsc_t *dsc, c
 void lv_draw_epic_line(lv_draw_task_t *draw_task, const lv_draw_line_dsc_t *dsc);
 
 bool lv_draw_epic_retain_glyph_data(void *glyph_data);
-bool lv_draw_epic_retain_arc_image(void *arc_image);
-void lv_draw_epic_release_arc_image(void *arc_image);
+bool lv_draw_epic_retain_image_layer(void *image);
 EPIC_LayerConfigTypeDef *lv_draw_epic_image_prepare(const void *src, lv_opa_t opa,
                                                   lv_color_t color, EPIC_LayerConfigTypeDef *mask);
 void lv_draw_epic_image_release(void *image);
+bool lv_draw_epic_is_indexed(lv_color_format_t cf);
+EPIC_LayerConfigTypeDef *lv_draw_epic_image_prepare_dsc(const lv_draw_image_dsc_t *dsc,
+                                                        EPIC_LayerConfigTypeDef *mask);
 bool lv_draw_epic_bg_img(lv_draw_task_t *draw_task, const lv_draw_image_dsc_t *dsc,
                          const lv_area_t *coords);
 bool lv_draw_epic_retain_bg_image(void *image);
