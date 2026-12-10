@@ -3354,6 +3354,37 @@ def ResolveBoardConfig(bsp_root, build_dir, board):
     if os.path.exists(proj_board_conf):
         conf_list += [proj_board_conf]
 
+    # Overlay extra config fragment(s) on the main project only (never child subprojects)
+    is_main_project = True
+    main_root = os.path.abspath(bsp_root)
+    try:
+        main_root = os.path.abspath(Dir('#').abspath)
+        is_main_project = (os.path.abspath(bsp_root) == main_root)
+    except Exception:
+        pass
+    if is_main_project:
+        extra_confs = []
+        try:
+            option_extra = GetOption('extra_conf')
+            if option_extra:
+                if isinstance(option_extra, (list, tuple)):
+                    extra_confs.extend(option_extra)
+                else:
+                    extra_confs.append(str(option_extra))
+        except Exception:
+            pass
+        for raw_entry in extra_confs:
+            for item in str(raw_entry).split(','):
+                item = item.strip()
+                if not item:
+                    continue
+                if SIFLI_SDK:
+                    item = item.replace('$SIFLI_SDK_PATH', SIFLI_SDK).replace('$SIFLI_SDK', SIFLI_SDK)
+                item = os.path.expandvars(item)
+                extra_path = item if os.path.isabs(item) else os.path.join(main_root, item)
+                assert os.path.isfile(extra_path), "Extra config file does not exist: {}".format(extra_path)
+                conf_list.append(extra_path)
+
     cmd = ['python', KCONFIG_PATH, '--handwritten-input-configs']
     if is_verbose():
         cmd.append('--verbose')
@@ -4782,7 +4813,13 @@ def PrepareEnv(board=None):
                     dest = 'bconf',
                     type = 'string',
                     default = "board.conf",
-                    help = 'board configuration')            
+                    help = 'board configuration')
+        AddOption('--extra-conf',
+                    dest = 'extra_conf',
+                    action = 'append',
+                    type = 'string',
+                    default = [],
+                    help = 'extra Kconfig configuration file(s) overlaid after proj.conf')
         AddOption('--init-build',
                     dest = 'init_build',
                     action = 'store_true',
