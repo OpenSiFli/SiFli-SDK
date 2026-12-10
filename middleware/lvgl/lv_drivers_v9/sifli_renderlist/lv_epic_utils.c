@@ -87,6 +87,12 @@ uint32_t lv_img_2_epic_cf(lv_color_format_t cf)
         break;
 #endif
 
+#ifdef EPIC_SUPPORT_L4
+    case LV_COLOR_FORMAT_I4:
+        color_mode = EPIC_INPUT_L4_SWAP;
+        break;
+#endif
+
 #ifdef EPIC_SUPPORT_L8
     case LV_COLOR_FORMAT_I8:
     case LV_COLOR_FORMAT_L8:

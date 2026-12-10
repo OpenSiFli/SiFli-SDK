@@ -2552,7 +2552,7 @@ static void render_image(drv_epic_operation *p_operation, EPIC_LayerConfigTypeDe
         const EPIC_LayerConfigTypeDef *src_layer = &p_operation->desc.blend.layer;
         EPIC_LayerConfigTypeDef *dst_layer = &input_layers[1];
 
-        uint32_t color_bytes = HAL_EPIC_GetColorDepth(src_layer->color_mode) >> 3;
+        uint32_t color_bits = HAL_EPIC_GetColorDepth(src_layer->color_mode);
         uint32_t buf_size = rotate_buf_bytes >> 1;
         int16_t angle = dst_layer->transform_cfg.angle;
         int16_t w = src_layer->total_width;
@@ -2560,7 +2560,7 @@ static void render_image(drv_epic_operation *p_operation, EPIC_LayerConfigTypeDe
         int16_t x = src_layer->x_offset;
         int16_t y_start = src_layer->y_offset;
         int16_t y_end = y_start + h;
-        uint32_t size_line = color_bytes * src_layer->total_width;
+        uint32_t size_line = (color_bits * src_layer->total_width + 7u) / 8u;
         int16_t h_align = buf_size / size_line;
         RT_ASSERT(h_align > 2);
         bool pre_show = false;
@@ -2601,12 +2601,12 @@ static void render_image(drv_epic_operation *p_operation, EPIC_LayerConfigTypeDe
         sifli_matrix_3x3_t chunk_matrix;
         sifli_matrix_3x3_t translate_matrix;
 
-        uint32_t color_bytes = HAL_EPIC_GetColorDepth(src_layer->color_mode) >> 3;
+        uint32_t color_bits = HAL_EPIC_GetColorDepth(src_layer->color_mode);
         uint32_t buf_size = rotate_buf_bytes >> 1;
         int16_t h = src_layer->height;
         int16_t y_start = src_layer->y_offset;
         int16_t y_end = y_start + h;
-        uint32_t size_line = color_bytes * src_layer->total_width;
+        uint32_t size_line = (color_bits * src_layer->total_width + 7u) / 8u;
         int16_t h_align = buf_size / size_line;
         RT_ASSERT(h_align > 2);
         bool pre_show = false;

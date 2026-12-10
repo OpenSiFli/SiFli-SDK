@@ -165,7 +165,7 @@ static void render_lock_flash(drv_epic_render_list_t list)
         if (source)
         {
             add_flash_addr((uint32_t)source->data);
-            if (source->color_mode == EPIC_INPUT_L8)
+            if (EPIC_IS_LUT_COLOR_MODE(source->color_mode))
                 add_flash_addr((uint32_t)source->lookup_table);
         }
 

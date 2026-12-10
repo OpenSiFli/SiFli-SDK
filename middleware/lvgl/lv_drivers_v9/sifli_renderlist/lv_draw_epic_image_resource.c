@@ -35,11 +35,13 @@ void lv_draw_epic_image_release(void *image)
 bool lv_draw_epic_is_indexed(lv_color_format_t cf)
 {
 #ifdef EPIC_SUPPORT_L8
-    return cf == LV_COLOR_FORMAT_I8;
-#else
+    if (cf == LV_COLOR_FORMAT_I8) return true;
+#endif
+#ifdef EPIC_SUPPORT_L4
+    if (cf == LV_COLOR_FORMAT_I4) return true;
+#endif
     (void)cf;
     return false;
-#endif
 }
 
 /* Keep raw LVGL palette + index data intact even with streaming bin decoding. */
@@ -109,7 +111,9 @@ static EPIC_LayerConfigTypeDef *indexed_prepare(const void *src, lv_opa_t opa)
     uint32_t palette_count = LV_COLOR_INDEXED_PALETTE_SIZE(buf->header.cf);
     uint32_t palette_bytes = palette_count * sizeof(lv_color32_t);
     uint32_t stride = buf->header.stride;
-    if (stride < buf->header.w || buf->data_size < palette_bytes ||
+    bool packed = buf->header.cf == LV_COLOR_FORMAT_I4;
+    uint32_t row_bytes = packed ? (buf->header.w + 1u) / 2u : buf->header.w;
+    if (stride < row_bytes || buf->data_size < palette_bytes ||
         stride > (buf->data_size - palette_bytes) / buf->header.h)
         goto fail;
 
@@ -123,6 +127,12 @@ static EPIC_LayerConfigTypeDef *indexed_prepare(const void *src, lv_opa_t opa)
     image->total_width = stride;
     image->data = buf->data + palette_bytes;
     image->data_size = stride * image->height;
+    if (packed)
+    {
+        /* LVGL stores the left pixel in the high nibble. EPIC pitch is in pixels. */
+        if (stride > UINT16_MAX / 2u) goto fail;
+        image->total_width = stride * 2u;
+    }
     image->alpha = opa;
     return image;
 fail:
