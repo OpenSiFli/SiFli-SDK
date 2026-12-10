@@ -257,5 +257,18 @@ menu "SiFli extend"
                 This setting directly affects the memory space available to FFmpeg
                 decoding and whether FFmpeg memory is isolated from other app pools.
 
+        config LVGL_USING_AUTOTEST
+            bool "Enable LVGL automated test agent"
+            select LV_USE_SNAPSHOT
+            select RT_USING_FINSH
+            select FINSH_USING_SYMTAB
+            select FINSH_USING_MSH
+            default n
+            help
+                Compile the non-intrusive LVGL automated test agent providing
+                MSH commands (ui_input, ui_tree, ui_stats, ui_snap) for input
+                simulation, widget tree inspection, silent frame counting, and
+                RGB565 screen snapshot streaming over the console.
+
         source "$SIFLI_SDK/middleware/lvgl/Kconfig_mem"
     endmenu

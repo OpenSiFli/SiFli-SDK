@@ -7,6 +7,9 @@
 #include <rtthread.h>
 #include "littlevgl2rtt.h"
 #include "app_mem.h"
+#ifdef LVGL_USING_AUTOTEST
+    #include "lv_autotest.h"
+#endif
 #ifdef LV_USE_LVSF
     #include "lv_ext_resource_manager.h"
     #ifndef DISABLE_LVGL_V8
@@ -580,6 +583,9 @@ rt_err_t littlevgl2rtt_init(const char *name)
 
 
     host_thread = rt_thread_self();
+#ifdef LVGL_USING_AUTOTEST
+    lv_autotest_init();
+#endif
     LOG_I("[littlevgl2rtt] Welcome to the littlevgl2rtt lib.");
 
     return RT_EOK;
