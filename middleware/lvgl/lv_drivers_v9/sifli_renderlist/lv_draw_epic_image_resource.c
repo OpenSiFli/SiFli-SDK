@@ -97,14 +97,24 @@ static bool open_indexed(epic_image_resource_t *resource, const void *src, lv_dr
     return true;
 }
 
-static EPIC_LayerConfigTypeDef *indexed_prepare(const void *src, lv_opa_t opa)
+static EPIC_LayerConfigTypeDef *indexed_prepare(const lv_draw_image_dsc_t *dsc)
 {
-    epic_image_resource_t *resource = app_malloc(sizeof(*resource));
+    size_t size = sizeof(epic_image_resource_t);
+    if (dsc->recolor_opa > LV_OPA_MIN)
+    {
+#ifdef EPIC_SUPPORT_COLOR_MATRIX
+        size += 20 * sizeof(float);
+#else
+        LV_LOG_WARN("EPIC: Indexed recolor requires the color matrix engine");
+        return NULL;
+#endif
+    }
+    epic_image_resource_t *resource = app_malloc(size);
     if (resource == NULL) return NULL;
     *resource = (epic_image_resource_t){0};
     lv_draw_buf_t indexed = {0};
     const lv_draw_buf_t *buf = &indexed;
-    if (!open_indexed(resource, src, &indexed) || !buf->data || !lv_draw_epic_is_indexed(buf->header.cf) ||
+    if (!open_indexed(resource, dsc->src, &indexed) || !buf->data || !lv_draw_epic_is_indexed(buf->header.cf) ||
         !buf->header.w || !buf->header.h || (buf->header.flags & LV_IMAGE_FLAGS_PREMULTIPLIED))
         goto fail;
 
@@ -133,7 +143,24 @@ static EPIC_LayerConfigTypeDef *indexed_prepare(const void *src, lv_opa_t opa)
         if (stride > UINT16_MAX / 2u) goto fail;
         image->total_width = stride * 2u;
     }
-    image->alpha = opa;
+    image->alpha = dsc->opa;
+#ifdef EPIC_SUPPORT_COLOR_MATRIX
+    if (dsc->recolor_opa > LV_OPA_MIN)
+    {
+        /* The HAL programs the rows in A,R,G,B order. Keep palette alpha
+         * and mix each RGB channel with a constant, after the CLUT lookup. */
+        float mix = dsc->recolor_opa >= LV_OPA_MAX ? 1.0f : dsc->recolor_opa / 255.0f;
+        float keep = 1.0f - mix;
+        float matrix[4][5] = {
+            {1, 0, 0, 0, 0},
+            {0, keep, 0, 0, mix * dsc->recolor.red},
+            {0, 0, keep, 0, mix * dsc->recolor.green},
+            {0, 0, 0, keep, mix * dsc->recolor.blue},
+        };
+        image->color_matrix = (float *)(resource + 1);
+        lv_memcpy(image->color_matrix, matrix, sizeof(matrix));
+    }
+#endif
     return image;
 fail:
     lv_draw_epic_image_release(resource);
@@ -146,7 +173,7 @@ EPIC_LayerConfigTypeDef *lv_draw_epic_image_prepare_dsc(const lv_draw_image_dsc_
     if (lv_draw_epic_is_indexed(dsc->header.cf))
     {
         HAL_EPIC_LayerConfigInit(mask);
-        return indexed_prepare(dsc->src, dsc->opa);
+        return indexed_prepare(dsc);
     }
     return lv_draw_epic_image_prepare(dsc->src, dsc->opa, dsc->recolor, mask);
 }
