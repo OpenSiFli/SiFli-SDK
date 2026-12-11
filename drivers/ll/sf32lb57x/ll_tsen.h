@@ -4,13 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/**
- * @file ll_tsen.h
- * @brief Header-only low-level Temperature Sensor (TSEN) APIs for SF32LB57x.
- *
- *        TSEN provides an on-chip temperature sensor with 12-bit ADC readout.
- */
-
 #ifndef __LL_TSEN_H
 #define __LL_TSEN_H
 
@@ -20,6 +13,13 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/**
+ * @file ll_tsen.h
+ * @brief Header-only low-level Temperature Sensor (TSEN) APIs for SF32LB57x.
+ *
+ *        TSEN provides an on-chip temperature sensor with 12-bit ADC readout.
+ */
 
 /**
  * @brief Set the TSEN clock divider (ANAU_TSEN_CLK_DIV[17:12]).

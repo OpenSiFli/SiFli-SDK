@@ -653,6 +653,26 @@ static inline uint32_t ll_spi_get_timeout(SPI_TypeDef *SPIx)
 }
 
 /**
+ * @brief Write one 32-bit item to TX FIFO data port.
+ * @param[in] SPIx SPI instance pointer.
+ * @param[in] data 32-bit data payload.
+ */
+static inline void ll_spi_transmit_data32(SPI_TypeDef *SPIx, uint32_t data)
+{
+    WRITE_REG(SPIx->DATA, data);
+}
+
+/**
+ * @brief Read one 32-bit item from RX FIFO data port.
+ * @param[in] SPIx SPI instance pointer.
+ * @return 32-bit data payload.
+ */
+static inline uint32_t ll_spi_receive_data32(SPI_TypeDef *SPIx)
+{
+    return READ_REG(SPIx->DATA);
+}
+
+/**
  * @brief Read the aggregate STATUS register.
  * @param[in] SPIx SPI instance pointer.
  * @return STATUS register value.
@@ -879,26 +899,6 @@ static inline uint32_t ll_spi_is_active_flag_busy(SPI_TypeDef *SPIx)
 }
 
 /**
- * @brief Write one 32-bit item to TX FIFO data port.
- * @param[in] SPIx SPI instance pointer.
- * @param[in] data 32-bit data payload.
- */
-static inline void ll_spi_transmit_data32(SPI_TypeDef *SPIx, uint32_t data)
-{
-    WRITE_REG(SPIx->DATA, data);
-}
-
-/**
- * @brief Read one 32-bit item from RX FIFO data port.
- * @param[in] SPIx SPI instance pointer.
- * @return 32-bit data payload.
- */
-static inline uint32_t ll_spi_receive_data32(SPI_TypeDef *SPIx)
-{
-    return READ_REG(SPIx->DATA);
-}
-
-/**
  * @brief Write the frame header data (FRM_HDR_DATA.HDR_DATA).
  * @param[in] SPIx SPI instance pointer.
  * @param[in] data 32-bit frame header data.
@@ -1045,14 +1045,16 @@ static inline void ll_spi_disable_rwot_cycle_counter(SPI_TypeDef *SPIx)
 }
 
 /**
- * @brief Read the TOP_CTRL2.RWOT mode bit (Receive-Without-Transmit enable).
- * @note RWOT is a plain rw mode control bit, not a W1C status flag.
+ * @brief Enable Receive-Without-Transmit mode (set TOP_CTRL2.RWOT).
+ * @note The master keeps driving the clock but stops sending data, so only the
+ *       slave output is captured. In master mode the burst can be bounded by
+ *       ll_spi_set_rwot_capture_condition_count() plus the RWOT cycle counter;
+ *       leave the mode with ll_spi_disable_receive_only().
  * @param[in] SPIx SPI instance pointer.
- * @return Non-zero when RWOT mode is enabled.
  */
-static inline uint32_t ll_spi_is_active_flag_rwot(SPI_TypeDef *SPIx)
+static inline void ll_spi_enable_receive_only(SPI_TypeDef *SPIx)
 {
-    return READ_BIT(SPIx->TOP_CTRL2, SPI_TOP_CTRL2_RWOT);
+    SET_BIT(SPIx->TOP_CTRL2, SPI_TOP_CTRL2_RWOT);
 }
 
 /**
@@ -1061,7 +1063,7 @@ static inline uint32_t ll_spi_is_active_flag_rwot(SPI_TypeDef *SPIx)
  *       TOP_CTRL2 fields are not clobbered by a full-register write.
  * @param[in] SPIx SPI instance pointer.
  */
-static inline void ll_spi_clear_flag_rwot(SPI_TypeDef *SPIx)
+static inline void ll_spi_disable_receive_only(SPI_TypeDef *SPIx)
 {
     CLEAR_BIT(SPIx->TOP_CTRL2, SPI_TOP_CTRL2_RWOT);
 }

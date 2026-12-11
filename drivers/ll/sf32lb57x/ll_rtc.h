@@ -4,13 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/**
- * @file ll_rtc.h
- * @brief Header-only low-level Real-Time Clock (RTC) APIs for SF32LB57x.
- *
- *        Standard RTC with calendar, alarm, timestamp, tamper detection, and backup registers.
- */
-
 #ifndef __LL_RTC_H
 #define __LL_RTC_H
 
@@ -20,6 +13,13 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/**
+ * @file ll_rtc.h
+ * @brief Header-only low-level Real-Time Clock (RTC) APIs for SF32LB57x.
+ *
+ *        Standard RTC with calendar, alarm, timestamp, tamper detection, and backup registers.
+ */
 
 /**
  * @brief Get the current time register value (raw TR: SS[9:0], SU, ST, MNU, MNT,
@@ -156,6 +156,10 @@ static inline void ll_rtc_set_date(RTC_TypeDef *rtc, uint8_t yy, uint8_t mm, uin
                dr);
 }
 
+/*==============================================================================
+ * Timestamp / Wakeup / Alarm Control (CR)
+ *============================================================================*/
+
 /**
  * @brief Configure the remaining RTC control fields.
  * @param[in] rtc   RTC instance pointer.
@@ -207,10 +211,6 @@ static inline void ll_rtc_disable_alarm_interrupt(RTC_TypeDef *rtc)
 {
     CLEAR_BIT(rtc->CR, RTC_CR_ALRMIE);
 }
-
-/*==============================================================================
- * Timestamp / Wakeup / Alarm Control (CR)
- *============================================================================*/
 
 /**
  * @brief Enable timestamp capture (CR.TSE).
@@ -297,6 +297,37 @@ static inline uint32_t ll_rtc_is_bypass_shadow(RTC_TypeDef *rtc)
 }
 
 /*==============================================================================
+ * Low-Power Clock Select
+ *============================================================================*/
+
+/** @defgroup LL_RTC_LPCLK RTC Low-Power Clock Source */
+/** @{ */
+#define LL_RTC_LPCLK_LRC10 0U /**< clk_rtc = clk_lrc10 (~10kHz) */
+#define LL_RTC_LPCLK_LXT32 1U /**< clk_rtc = clk_lxt32 (32.768kHz) */
+/** @} */
+
+/**
+ * @brief Select the clk_rtc low-power clock source (CR.LPCKSEL).
+ * @param[in] rtc RTC instance pointer.
+ * @param[in] src Use LL_RTC_LPCLK_xxx.
+ */
+static inline void ll_rtc_set_lpclk_source(RTC_TypeDef *rtc, uint32_t src)
+{
+    MODIFY_REG(rtc->CR, RTC_CR_LPCKSEL,
+               MAKE_REG_VAL(src, RTC_CR_LPCKSEL_Msk, RTC_CR_LPCKSEL_Pos));
+}
+
+/**
+ * @brief Get the clk_rtc low-power clock source (CR.LPCKSEL).
+ * @param[in] rtc RTC instance pointer.
+ * @return Current LPCKSEL value.
+ */
+static inline uint32_t ll_rtc_get_lpclk_source(RTC_TypeDef *rtc)
+{
+    return GET_REG_VAL2(rtc->CR, RTC_CR_LPCKSEL);
+}
+
+/*==============================================================================
  * Initialization & Control
  *============================================================================*/
 
@@ -344,10 +375,7 @@ static inline uint32_t ll_rtc_is_initialized(RTC_TypeDef *rtc)
  */
 static inline void ll_rtc_wait_sync(RTC_TypeDef *rtc)
 {
-    /* ISR RSF is rw0c: write 0 only to RSF to trigger re-synchronisation,
-     * keep the other pending flags (write 1), preserve the rw INIT bit. */
-    WRITE_REG(rtc->ISR, ~(RTC_ISR_RSF | RTC_ISR_INIT) |
-              (READ_REG(rtc->ISR) & RTC_ISR_INIT));
+    CLEAR_BIT(rtc->ISR, RTC_ISR_RSF);
     while (!READ_BIT(rtc->ISR, RTC_ISR_RSF))
     {
     }
@@ -390,10 +418,7 @@ static inline uint32_t ll_rtc_get_timestamp_flag(RTC_TypeDef *rtc)
  */
 static inline void ll_rtc_clear_timestamp_flag(RTC_TypeDef *rtc)
 {
-    /* rw0c: 0 clears the target, 1 keeps the other pending flags. Preserve
-     * the rw INIT bit (mirrors the HAL clear macro). */
-    WRITE_REG(rtc->ISR, ~(RTC_ISR_TSF | RTC_ISR_INIT) |
-              (READ_REG(rtc->ISR) & RTC_ISR_INIT));
+    CLEAR_BIT(rtc->ISR, RTC_ISR_TSF);
 }
 
 /**
@@ -412,12 +437,7 @@ static inline uint32_t ll_rtc_get_wakeup_flag(RTC_TypeDef *rtc)
  */
 static inline void ll_rtc_clear_wakeup_flag(RTC_TypeDef *rtc)
 {
-    /* ISR pending flags are rw0c: writing 0 clears, writing 1 keeps. To
-     * avoid dropping a flag that becomes pending between the read and the
-     * write, write 0 only to WUTF and 1 to every other rw0c flag. The rw
-     * INIT bit is read back and preserved (mirrors the HAL clear macro). */
-    WRITE_REG(rtc->ISR, ~(RTC_ISR_WUTF | RTC_ISR_INIT) |
-              (READ_REG(rtc->ISR) & RTC_ISR_INIT));
+    CLEAR_BIT(rtc->ISR, RTC_ISR_WUTF);
 }
 
 /**
@@ -446,10 +466,7 @@ static inline uint32_t ll_rtc_get_alarm_flag(RTC_TypeDef *rtc)
  */
 static inline void ll_rtc_clear_alarm_flag(RTC_TypeDef *rtc)
 {
-    /* rw0c: 0 clears the target, 1 keeps the other pending flags (see
-     * ll_rtc_clear_wakeup_flag). Preserve the rw INIT bit. */
-    WRITE_REG(rtc->ISR, ~(RTC_ISR_ALRMF | RTC_ISR_INIT) |
-              (READ_REG(rtc->ISR) & RTC_ISR_INIT));
+    CLEAR_BIT(rtc->ISR, RTC_ISR_ALRMF);
 }
 
 /**
@@ -499,7 +516,7 @@ static inline void ll_rtc_set_prescaler(RTC_TypeDef *rtc, uint8_t diva_int,
  *       9800 Hz LRC10 with diva_int = 38, frac = 4608) reach an exact 1 Hz.
  *       Program in init mode.
  * @param[in] rtc  RTC instance pointer.
- * @param[in] frac Fractional divider value (14 bits, 0..0x3FFF).
+ * @param[in] frac Fractional divider value (must be <= 0x3FFF).
  */
 static inline void ll_rtc_set_prescaler_frac(RTC_TypeDef *rtc, uint32_t frac)
 {
@@ -560,6 +577,7 @@ static inline void ll_rtc_set_alarm(RTC_TypeDef *rtc, uint8_t hh, uint8_t mm, ui
     /* ALRMTR/ALRMDR writes are ignored until ISR.ALRMWF is set */
     while (!READ_BIT(rtc->ISR, RTC_ISR_ALRMWF))
     {
+        CLEAR_BIT(rtc->CR, RTC_CR_ALRME);
     }
     uint32_t tr = ((uint32_t)(hh / 10U) << RTC_ALRMTR_HT_Pos) |
                   ((uint32_t)(hh % 10U) << RTC_ALRMTR_HU_Pos) |
@@ -571,9 +589,8 @@ static inline void ll_rtc_set_alarm(RTC_TypeDef *rtc, uint8_t hh, uint8_t mm, ui
     /* Mask everything except the time fields (MSK=1: field ignored) so the
      * alarm fires once a day at hh:mm:ss whatever masks were set before. */
     MODIFY_REG(rtc->ALRMDR,
-               RTC_ALRMDR_MSKSS | RTC_ALRMDR_MSKS | RTC_ALRMDR_MSKMN | RTC_ALRMDR_MSKH |
+               RTC_ALRMDR_MSKS | RTC_ALRMDR_MSKMN | RTC_ALRMDR_MSKH |
                RTC_ALRMDR_MSKD | RTC_ALRMDR_MSKM | RTC_ALRMDR_MSKWD,
-               RTC_ALRMDR_MSKSS |
                RTC_ALRMDR_MSKD | RTC_ALRMDR_MSKM | RTC_ALRMDR_MSKWD);
 }
 

@@ -4,15 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/**
- * @file ll_pdm.h
- * @brief Header-only low-level PDM-to-PCM (PDM) APIs for SF32LB57x.
- *
- *        The PDM module decimates one/two PDM microphone bitstreams into PCM data
- *        through a processing chain: SINC filter, high-pass filter (HPF), PGA gain
- *        stage and low-pass filter (LPF), then feeds a FIFO readable via AHB or DMA.
- */
-
 #ifndef __LL_PDM_H
 #define __LL_PDM_H
 
@@ -23,6 +14,14 @@
 extern "C" {
 #endif
 
+/**
+ * @file ll_pdm.h
+ * @brief Header-only low-level PDM-to-PCM (PDM) APIs for SF32LB57x.
+ *
+ *        The PDM module decimates one/two PDM microphone bitstreams into PCM data
+ *        through a processing chain: SINC filter, high-pass filter (HPF), PGA gain
+ *        stage and low-pass filter (LPF), then feeds a FIFO readable via AHB or DMA.
+ */
 /*==============================================================================
  * Channel Control (CFG0)
  *============================================================================*/

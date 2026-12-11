@@ -4,15 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/**
- * @file ll_rng.h
- * @brief Header-only low-level True Random Number Generator (TRNG) APIs for
- *        SF32LB57x.
- *
- *        TRNG generates 256-bit true random seeds and can produce continuous random
- *        number streams. The output consists of eight 32-bit words (RAND_NUM0..7).
- */
-
 #ifndef __LL_RNG_H
 #define __LL_RNG_H
 
@@ -22,6 +13,14 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/**
+ * @file ll_rng.h
+ * @brief Header-only low-level True Random Number Generator (TRNG) APIs for SF32LB57x.
+ *
+ * TRNG generates 256-bit true random seeds and can produce continuous random
+ * number streams. The output consists of eight 32-bit words (RAND_NUM0..7).
+ */
 
 /*
  * IRQ[2:0] are rw1c raw flags and IRQ[18:16] are the interrupt masks. Every

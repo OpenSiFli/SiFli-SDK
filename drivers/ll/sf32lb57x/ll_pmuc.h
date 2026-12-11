@@ -19,18 +19,21 @@ extern "C" {
  * @brief Header-only low-level PMUC APIs for SF32LB57x.
  */
 
-/** @defgroup LL_PMUC_LPCLK LL PMUC Low-Power Clock Select */
+/** @defgroup LL PMUC Low-Power Clock Select for WDT RTC */
 /** @{ */
-#define LL_PMUC_LPCLK_LRC10 0x00000000U
-/* SF32LB57x removed CR.SEL_LPCLK; LRC32 select API is not available. */
+#define LL_PMUC_WDT_LRC10 0x00000000U
+#define LL_PMUC_WDT_LXT32 PMUC_CR_SEL_WDT
+#define LL_PMUC_RTC_LRC10 0x00000000U
+#define LL_PMUC_RTC_LXT32 PMUC_CR_SEL_RTC
 /** @} */
 
-/** @defgroup LL_PMUC_WKUP LL PMUC Wakeup Source Mask */
+/** @defgroup LL_PMUC_WKUP LL PMUC Wakeup / restart Source Mask */
 /** @{ */
-#define LL_PMUC_WKUP_RTC    PMUC_WER_RTC
-#define LL_PMUC_WKUP_WDT1   PMUC_WER_IWDT
-#define LL_PMUC_WKUP_LOWBAT PMUC_WER_LOWBAT
-#define LL_PMUC_WKUP_CHG    PMUC_WER_CHG
+#define LL_PMUC_WKUP_RTC    PMUC_WER_RTC    //Wakeup Source
+#define LL_PMUC_WKUP_IWDT   PMUC_WER_IWDT   //Wakeup Source
+#define LL_PMUC_WKUP_LOWBAT PMUC_WER_LOWBAT //Restart Source
+#define LL_PMUC_WKUP_CHG    PMUC_WER_CHG    //Wakeup Source
+#define LL_PMUC_WKUP_PWRKEY PMUC_WER_PWRKEY //Restart Source
 /** @} */
 
 /** @defgroup LL_PMUC_PIN_MODE LL PMUC Wakeup Pin Mode
@@ -89,9 +92,9 @@ typedef struct
  *============================================================================*/
 
 /**
- * @brief Set CR.LPSYSRST.
- * @param[in] PMUCx PMUC instance pointer.
- */
+* @brief Set CR.LPSYSRST.
+* @param[in] PMUCx PMUC instance pointer.
+*/
 static inline void ll_pmuc_set_lpsysrst(PMUC_TypeDef *PMUCx)
 {
     SET_BIT(PMUCx->CR, PMUC_CR_LPSYSRST);
@@ -173,57 +176,43 @@ static inline uint32_t ll_pmuc_is_hibernate_flag_set(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Set CR.SEL_RTC.
+ * @brief Select the low-power clock of the RTC (CR.SEL_RTC).
  * @param[in] PMUCx PMUC instance pointer.
+ * @param[in] sel Clock source, use @ref LL_PMUC_RTC_LRC10 or
+ *                @ref LL_PMUC_RTC_LXT32.
  */
-static inline void ll_pmuc_set_sel_rtc(PMUC_TypeDef *PMUCx)
+static inline void ll_pmuc_set_sel_rtc(PMUC_TypeDef *PMUCx, uint32_t sel)
 {
-    SET_BIT(PMUCx->CR, PMUC_CR_SEL_RTC);
+    MODIFY_REG(PMUCx->CR, PMUC_CR_SEL_RTC, (sel & PMUC_CR_SEL_RTC));
 }
 
 /**
- * @brief Clear CR.SEL_RTC.
+ * @brief Get the low-power clock currently used by the RTC (CR.SEL_RTC).
  * @param[in] PMUCx PMUC instance pointer.
+ * @return Selected clock, @ref LL_PMUC_RTC_LRC10 or @ref LL_PMUC_RTC_LXT32.
  */
-static inline void ll_pmuc_clear_sel_rtc(PMUC_TypeDef *PMUCx)
-{
-    CLEAR_BIT(PMUCx->CR, PMUC_CR_SEL_RTC);
-}
-
-/**
- * @brief Get CR.SEL_RTC.
- * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when set.
- */
-static inline uint32_t ll_pmuc_is_sel_rtc_set(PMUC_TypeDef *PMUCx)
+static inline uint32_t ll_pmuc_get_sel_rtc(PMUC_TypeDef *PMUCx)
 {
     return READ_BIT(PMUCx->CR, PMUC_CR_SEL_RTC);
 }
 
 /**
- * @brief Set CR.SEL_WDT.
+ * @brief Select the low-power clock of the WDT (CR.SEL_WDT).
  * @param[in] PMUCx PMUC instance pointer.
+ * @param[in] sel Clock source, use @ref LL_PMUC_WDT_LRC10 or
+ *                @ref LL_PMUC_WDT_LXT32.
  */
-static inline void ll_pmuc_set_sel_wdt(PMUC_TypeDef *PMUCx)
+static inline void ll_pmuc_set_sel_wdt(PMUC_TypeDef *PMUCx, uint32_t sel)
 {
-    SET_BIT(PMUCx->CR, PMUC_CR_SEL_WDT);
+    MODIFY_REG(PMUCx->CR, PMUC_CR_SEL_WDT, (sel & PMUC_CR_SEL_WDT));
 }
 
 /**
- * @brief Clear CR.SEL_WDT.
+ * @brief Get the low-power clock currently used by the WDT (CR.SEL_WDT).
  * @param[in] PMUCx PMUC instance pointer.
+ * @return Selected clock, @ref LL_PMUC_WDT_LRC10 or @ref LL_PMUC_WDT_LXT32.
  */
-static inline void ll_pmuc_clear_sel_wdt(PMUC_TypeDef *PMUCx)
-{
-    CLEAR_BIT(PMUCx->CR, PMUC_CR_SEL_WDT);
-}
-
-/**
- * @brief Get CR.SEL_WDT.
- * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when set.
- */
-static inline uint32_t ll_pmuc_is_sel_wdt_set(PMUC_TypeDef *PMUCx)
+static inline uint32_t ll_pmuc_get_sel_wdt(PMUC_TypeDef *PMUCx)
 {
     return READ_BIT(PMUCx->CR, PMUC_CR_SEL_WDT);
 }
@@ -233,12 +222,18 @@ static inline uint32_t ll_pmuc_is_sel_wdt_set(PMUC_TypeDef *PMUCx)
  *============================================================================*/
 
 /**
- * @brief Enable PMUC wakeup sources.
+ * @brief Enable PMUC wakeup and chip restart sources (WER).
+ * @note WER carries two kinds of bits: RTC, IWDT, CHG and the PAxx pins wake
+ *       the chip up from a low power mode, while PWRKEY and LOWBAT restart the
+ *       whole chip (power key held longer than PWRKEY_CNT, or VBAT
+ *       under-voltage) and therefore reset every module except RTC and IWDT.
+ *       Bits outside @ref LL_PMUC_WER_MASK are ignored.
  * @param[in] PMUCx PMUC instance pointer.
- * @param[in] src_mask Wakeup source mask, use @ref LL_PMUC_WKUP_RTC,
- * @ref LL_PMUC_WKUP_WDT1, @ref LL_PMUC_WKUP_LOWBAT, @ref LL_PMUC_WKUP_CHG,
- * or a 1 << LL_PMUC_PIN_PAxx bit for a wakeup pin (prefer
- * @ref ll_pmuc_enable_wakeup_pin, which also rejects out-of-range indices).
+ * @param[in] src_mask Source mask, a combination of @ref LL_PMUC_WKUP_RTC,
+ * @ref LL_PMUC_WKUP_IWDT, @ref LL_PMUC_WKUP_CHG, @ref LL_PMUC_WKUP_LOWBAT,
+ * @ref LL_PMUC_WKUP_PWRKEY, or a 1 << LL_PMUC_PIN_PAxx bit for a wakeup pin
+ * (prefer @ref ll_pmuc_enable_wakeup_pin, which also rejects out-of-range
+ * indices).
  */
 static inline void ll_pmuc_enable_wakeup_source(PMUC_TypeDef *PMUCx, uint32_t src_mask)
 {
@@ -246,12 +241,17 @@ static inline void ll_pmuc_enable_wakeup_source(PMUC_TypeDef *PMUCx, uint32_t sr
 }
 
 /**
- * @brief Disable PMUC wakeup sources.
+ * @brief Disable PMUC wakeup and chip restart sources (WER).
+ * @note Clearing a bit stops that source from waking the chip up or from
+ *       restarting it; the live state can be read back with
+ *       @ref ll_pmuc_get_enabled_wakeup_source. Bits outside
+ *       @ref LL_PMUC_WER_MASK are ignored.
  * @param[in] PMUCx PMUC instance pointer.
- * @param[in] src_mask Wakeup source mask, use @ref LL_PMUC_WKUP_RTC,
- * @ref LL_PMUC_WKUP_WDT1, @ref LL_PMUC_WKUP_LOWBAT, @ref LL_PMUC_WKUP_CHG,
- * or a 1 << LL_PMUC_PIN_PAxx bit for a wakeup pin (prefer
- * @ref ll_pmuc_enable_wakeup_pin, which also rejects out-of-range indices).
+ * @param[in] src_mask Source mask, a combination of @ref LL_PMUC_WKUP_RTC,
+ * @ref LL_PMUC_WKUP_IWDT, @ref LL_PMUC_WKUP_CHG, @ref LL_PMUC_WKUP_LOWBAT,
+ * @ref LL_PMUC_WKUP_PWRKEY, or a 1 << LL_PMUC_PIN_PAxx bit for a wakeup pin
+ * (prefer @ref ll_pmuc_enable_wakeup_pin, which also rejects out-of-range
+ * indices).
  */
 static inline void ll_pmuc_disable_wakeup_source(PMUC_TypeDef *PMUCx, uint32_t src_mask)
 {
@@ -261,8 +261,8 @@ static inline void ll_pmuc_disable_wakeup_source(PMUC_TypeDef *PMUCx, uint32_t s
 /**
  * @brief Get currently enabled PMUC wakeup source bits.
  * @param[in] PMUCx PMUC instance pointer.
- * @return Enabled wakeup source mask from WER, including the wakeup pin bits
- *         (WER[13:0]) when pin wakeup is enabled.
+ * @return Enabled source mask from WER: the 14 wakeup pin bits (WER[13:0]),
+ *         plus RTC, IWDT, CHG, LOWBAT and PWRKEY.
  */
 static inline uint32_t ll_pmuc_get_enabled_wakeup_source(PMUC_TypeDef *PMUCx)
 {
@@ -312,6 +312,20 @@ static inline uint32_t ll_pmuc_get_wakeup_status(PMUC_TypeDef *PMUCx)
 }
 
 /**
+ * @brief Check one wakeup pin status flag (WSR.PAxx).
+ * @note Out-of-range indices are ignored, because WSR[27]/[28]/[29]/[30] hold
+ *       the SYSRSTREQ/IWDTRST/LOWBAT/PWRKEY reset reasons rather than pins.
+ * @param[in] PMUCx PMUC instance pointer.
+ * @param[in] pin Wakeup pin index, one of @ref LL_PMUC_PIN_PA33 ..
+ *                @ref LL_PMUC_PIN_PA27 (0 .. LL_PMUC_PIN_COUNT - 1).
+ * @return Non-zero when the pin triggered a wakeup.
+ */
+static inline uint32_t ll_pmuc_is_active_flag_wakeup_pin(PMUC_TypeDef *PMUCx, uint32_t pin)
+{
+    return (pin < LL_PMUC_PIN_COUNT) ? READ_BIT(PMUCx->WSR, (1UL << pin)) : 0UL;
+}
+
+/**
  * @brief Check PWRKEY status flag.
  * @param[in] PMUCx PMUC instance pointer.
  * @return Non-zero when WSR.PWRKEY is set.
@@ -329,6 +343,26 @@ static inline uint32_t ll_pmuc_is_active_flag_wsr_pwrkey(PMUC_TypeDef *PMUCx)
 static inline uint32_t ll_pmuc_is_active_flag_wsr_lowbat(PMUC_TypeDef *PMUCx)
 {
     return READ_BIT(PMUCx->WSR, PMUC_WSR_LOWBAT);
+}
+
+/**
+ * @brief Check IWDT 2nd-round reset flag.
+ * @param[in] PMUCx PMUC instance pointer.
+ * @return Non-zero when WSR.IWDTRST is set.
+ */
+static inline uint32_t ll_pmuc_is_active_flag_wsr_iwdtrst(PMUC_TypeDef *PMUCx)
+{
+    return READ_BIT(PMUCx->WSR, PMUC_WSR_IWDTRST);
+}
+
+/**
+ * @brief Check HCPU system reset request flag.
+ * @param[in] PMUCx PMUC instance pointer.
+ * @return Non-zero when WSR.SYSRSTREQ is set.
+ */
+static inline uint32_t ll_pmuc_is_active_flag_wsr_sysrstreq(PMUC_TypeDef *PMUCx)
+{
+    return READ_BIT(PMUCx->WSR, PMUC_WSR_SYSRSTREQ);
 }
 
 /**
@@ -362,38 +396,6 @@ static inline uint32_t ll_pmuc_is_active_flag_wsr_rtc(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Check one wakeup pin status flag (WSR.PAxx).
- * @note Out-of-range indices are ignored, because WSR[27]/[28]/[29]/[30] hold
- *       the SYSRSTREQ/IWDTRST/LOWBAT/PWRKEY reset reasons rather than pins.
- * @param[in] PMUCx PMUC instance pointer.
- * @param[in] pin Wakeup pin index, one of @ref LL_PMUC_PIN_PA33 ..
- *                @ref LL_PMUC_PIN_PA27 (0 .. LL_PMUC_PIN_COUNT - 1).
- * @return Non-zero when the pin triggered a wakeup.
- */
-static inline uint32_t ll_pmuc_is_active_flag_wakeup_pin(PMUC_TypeDef *PMUCx, uint32_t pin)
-{
-    return (pin < LL_PMUC_PIN_COUNT) ? READ_BIT(PMUCx->WSR, (1UL << pin)) : 0UL;
-}
-
-/**
- * @brief Clear PWRKEY status flag.
- * @param[in] PMUCx PMUC instance pointer.
- */
-static inline void ll_pmuc_clear_flag_wcr_pwrkey(PMUC_TypeDef *PMUCx)
-{
-    WRITE_REG(PMUCx->WCR, PMUC_WCR_PWRKEY);
-}
-
-/**
- * @brief Clear IWDT reset flag.
- * @param[in] PMUCx PMUC instance pointer.
- */
-static inline void ll_pmuc_clear_flag_wcr_iwdtrst(PMUC_TypeDef *PMUCx)
-{
-    WRITE_REG(PMUCx->WCR, PMUC_WCR_IWDTRST);
-}
-
-/**
  * @brief Clear one wakeup pin flag (WCR.PAxx, write 1 to clear).
  * @note Only effective when the pin wakeup mode is an edge trigger
  *       (@ref LL_PMUC_PIN_MODE_POS_EDGE / @ref LL_PMUC_PIN_MODE_NEG_EDGE);
@@ -410,323 +412,46 @@ static inline void ll_pmuc_clear_flag_wakeup_pin(PMUC_TypeDef *PMUCx, uint32_t p
     }
 }
 
-/*==============================================================================
- * VRET / LRC / LXT Control
- *============================================================================*/
-
 /**
- * @brief Configure VRET delay/voltage related fields.
- * @param[in] PMUCx PMUC instance pointer.
- * @param[in] cfg Pointer to VRET configuration.
- */
-static inline void ll_pmuc_config_vret(PMUC_TypeDef *PMUCx, const ll_pmuc_vret_config_t *cfg)
-{
-    MODIFY_REG(PMUCx->VRET_CR, PMUC_VRET_CR_DLY | PMUC_VRET_CR_VBIT | PMUC_VRET_CR_TRIM,
-               ((cfg->dly << PMUC_VRET_CR_DLY_Pos) & PMUC_VRET_CR_DLY) |
-               ((cfg->vbit << PMUC_VRET_CR_VBIT_Pos) & PMUC_VRET_CR_VBIT) |
-               ((cfg->trim << PMUC_VRET_CR_TRIM_Pos) & PMUC_VRET_CR_TRIM));
-}
-
-/**
- * @brief Check LRC10 ready status.
- * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when LRC10 is ready.
- */
-static inline uint32_t ll_pmuc_is_lrc10_ready(PMUC_TypeDef *PMUCx)
-{
-    return READ_BIT(PMUCx->LRC10_CR, PMUC_LRC10_CR_RDY);
-}
-
-/**
- * @brief Enable LRC10 oscillator.
+ * @brief Clear PWRKEY status flag.
  * @param[in] PMUCx PMUC instance pointer.
  */
-static inline void ll_pmuc_enable_lrc10(PMUC_TypeDef *PMUCx)
+static inline void ll_pmuc_clear_flag_wcr_pwrkey(PMUC_TypeDef *PMUCx)
 {
-    SET_BIT(PMUCx->LRC10_CR, PMUC_LRC10_CR_EN);
+    WRITE_REG(PMUCx->WCR, PMUC_WCR_PWRKEY);
 }
 
 /**
- * @brief Disable LRC10 oscillator.
+ * @brief Clear LOWBAT status flag.
  * @param[in] PMUCx PMUC instance pointer.
  */
-static inline void ll_pmuc_disable_lrc10(PMUC_TypeDef *PMUCx)
+static inline void ll_pmuc_clear_flag_wcr_lowbat(PMUC_TypeDef *PMUCx)
 {
-    CLEAR_BIT(PMUCx->LRC10_CR, PMUC_LRC10_CR_EN);
+    WRITE_REG(PMUCx->WCR, PMUC_WCR_LOWBAT);
 }
 
 /**
- * @brief Check LRC32 ready status.
- * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when LRC32 is ready.
- */
-static inline uint32_t ll_pmuc_is_lrc32_ready(PMUC_TypeDef *PMUCx)
-{
-    return READ_BIT(PMUCx->LRC32_CR, PMUC_LRC32_CR_RDY);
-}
-
-/**
- * @brief Enable LRC32 oscillator.
+ * @brief Clear IWDT reset flag.
  * @param[in] PMUCx PMUC instance pointer.
  */
-static inline void ll_pmuc_enable_lrc32(PMUC_TypeDef *PMUCx)
+static inline void ll_pmuc_clear_flag_wcr_iwdtrst(PMUC_TypeDef *PMUCx)
 {
-    SET_BIT(PMUCx->LRC32_CR, PMUC_LRC32_CR_EN);
+    WRITE_REG(PMUCx->WCR, PMUC_WCR_IWDTRST);
 }
 
 /**
- * @brief Disable LRC32 oscillator.
+ * @brief Clear SYSRSTREQ reset flag.
  * @param[in] PMUCx PMUC instance pointer.
  */
-static inline void ll_pmuc_disable_lrc32(PMUC_TypeDef *PMUCx)
+static inline void ll_pmuc_clear_flag_wcr_sysrstreq(PMUC_TypeDef *PMUCx)
 {
-    CLEAR_BIT(PMUCx->LRC32_CR, PMUC_LRC32_CR_EN);
+    WRITE_REG(PMUCx->WCR, PMUC_WCR_SYSRSTREQ);
 }
-
-/**
- * @brief Check LXT32 ready status.
- * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when LXT32 is ready.
- */
-static inline uint32_t ll_pmuc_is_lxt32_ready(PMUC_TypeDef *PMUCx)
-{
-    return READ_BIT(PMUCx->LXT_CR, PMUC_LXT_CR_RDY);
-}
-
-/**
- * @brief Configure and enable the LXT32 oscillator (LXT_CR) in one write.
- * @param[in] PMUCx   PMUC instance pointer.
- * @param[in] bm      Bias mode value (BM field).
- * @param[in] amp_bm  Amplifier bias value (AMP_BM field).
- * @param[in] cap_sel Capacitor select value (CAP_SEL field).
- * @param[in] rsn     Reset-while-standby enable (1 bit).
- */
-static inline void ll_pmuc_config_lxt32(PMUC_TypeDef *PMUCx, uint32_t bm,
-                                        uint32_t amp_bm, uint32_t cap_sel,
-                                        uint32_t rsn)
-{
-    uint32_t value;
-
-    value = MAKE_REG_VAL(bm, PMUC_LXT_CR_BM_Msk, PMUC_LXT_CR_BM_Pos) |
-            MAKE_REG_VAL(amp_bm, PMUC_LXT_CR_AMP_BM_Msk, PMUC_LXT_CR_AMP_BM_Pos) |
-            MAKE_REG_VAL(cap_sel, PMUC_LXT_CR_CAP_SEL_Msk, PMUC_LXT_CR_CAP_SEL_Pos) |
-            (rsn ? PMUC_LXT_CR_RSN : 0U) | PMUC_LXT_CR_EN;
-    MODIFY_REG(PMUCx->LXT_CR,
-               PMUC_LXT_CR_EN | PMUC_LXT_CR_RSN | PMUC_LXT_CR_CAP_SEL |
-               PMUC_LXT_CR_BM_Msk | PMUC_LXT_CR_AMP_BM_Msk,
-               value);
-}
-
-/**
- * @brief Disable the LXT32 oscillator clearing both EN and RSN (LXT_CR).
- * @param[in] PMUCx PMUC instance pointer.
- */
-static inline void ll_pmuc_disable_lxt32_rsn(PMUC_TypeDef *PMUCx)
-{
-    CLEAR_BIT(PMUCx->LXT_CR, PMUC_LXT_CR_EN | PMUC_LXT_CR_RSN);
-}
-
-/**
- * @brief Enable LXT32 oscillator.
- * @param[in] PMUCx PMUC instance pointer.
- */
-static inline void ll_pmuc_enable_lxt32(PMUC_TypeDef *PMUCx)
-{
-    SET_BIT(PMUCx->LXT_CR, PMUC_LXT_CR_EN);
-}
-
-/**
- * @brief Disable LXT32 oscillator.
- * @param[in] PMUCx PMUC instance pointer.
- */
-static inline void ll_pmuc_disable_lxt32(PMUC_TypeDef *PMUCx)
-{
-    CLEAR_BIT(PMUCx->LXT_CR, PMUC_LXT_CR_EN);
-}
-
-/*==============================================================================
- * BUCK Converter
- *============================================================================*/
-
-/**
- * @brief Check the BUCK soft-start done flag (BUCK_CR1.SS_DONE).
- * @param[in] PMUCx PMUC instance pointer.
- * @return 1 when the soft-start sequence has completed, 0 otherwise.
- */
-static inline uint32_t ll_pmuc_buck_is_soft_start_done(PMUC_TypeDef *PMUCx)
-{
-    return READ_BIT(PMUCx->BUCK_CR1, PMUC_BUCK_CR1_SS_DONE);
-}
-
-/**
- * @brief Switch the BUCK converter to PWM mode (BUCK_CR1.CTRL = 1).
- * @param[in] PMUCx PMUC instance pointer.
- */
-static inline void ll_pmuc_buck_set_pwm_mode(PMUC_TypeDef *PMUCx)
-{
-    SET_BIT(PMUCx->BUCK_CR1, PMUC_BUCK_CR1_CTRL);
-}
-
-/**
- * @brief Switch the BUCK converter to PFM mode (BUCK_CR1.CTRL = 0).
- * @param[in] PMUCx PMUC instance pointer.
- */
-static inline void ll_pmuc_buck_set_pfm_mode(PMUC_TypeDef *PMUCx)
-{
-    CLEAR_BIT(PMUCx->BUCK_CR1, PMUC_BUCK_CR1_CTRL);
-}
-
-/**
- * @brief Enable the BUCK converter (BUCK_CR1.EN = 1).
- * @param[in] PMUCx PMUC instance pointer.
- */
-static inline void ll_pmuc_buck_enable(PMUC_TypeDef *PMUCx)
-{
-    SET_BIT(PMUCx->BUCK_CR1, PMUC_BUCK_CR1_EN);
-}
-
-/**
- * @brief Disable the BUCK converter (BUCK_CR1.EN = 0).
- * @param[in] PMUCx PMUC instance pointer.
- */
-static inline void ll_pmuc_buck_disable(PMUC_TypeDef *PMUCx)
-{
-    CLEAR_BIT(PMUCx->BUCK_CR1, PMUC_BUCK_CR1_EN);
-}
-
-/**
- * @brief Set the BUCK low output voltage code (BUCK_CR2.SET_VOUT_L).
- * @param[in] PMUCx PMUC instance pointer.
- * @param[in] vout  Output voltage code.
- */
-static inline void ll_pmuc_buck_set_vout_low(PMUC_TypeDef *PMUCx, uint32_t vout)
-{
-    MODIFY_REG(PMUCx->BUCK_CR2, PMUC_BUCK_CR2_SET_VOUT_L,
-               MAKE_REG_VAL(vout, PMUC_BUCK_CR2_SET_VOUT_L_Msk, PMUC_BUCK_CR2_SET_VOUT_L_Pos));
-}
-
-/**
- * @brief Set the BUCK mid output voltage code (BUCK_CR2.SET_VOUT_M).
- * @param[in] PMUCx PMUC instance pointer.
- * @param[in] vout  Output voltage code.
- */
-static inline void ll_pmuc_buck_set_vout_mid(PMUC_TypeDef *PMUCx, uint32_t vout)
-{
-    MODIFY_REG(PMUCx->BUCK_CR2, PMUC_BUCK_CR2_SET_VOUT_M,
-               MAKE_REG_VAL(vout, PMUC_BUCK_CR2_SET_VOUT_M_Msk, PMUC_BUCK_CR2_SET_VOUT_M_Pos));
-}
-
-/*==============================================================================
- * LDO Control
- *============================================================================*/
-
-/**
- * @brief Set HPSYS LDO output voltage (HPSYS_LDO.VREF[5:2]).
- * @param[in] PMUCx PMUC instance pointer.
- * @param[in] vout 4-bit voltage code (must be <= 0xF).
- */
-static inline void ll_pmuc_hpsys_ldo_set_vout(PMUC_TypeDef *PMUCx, uint32_t vout)
-{
-    MODIFY_REG(PMUCx->HPSYS_LDO, PMUC_HPSYS_LDO_VREF,
-               MAKE_REG_VAL(vout, PMUC_HPSYS_LDO_VREF_Msk, PMUC_HPSYS_LDO_VREF_Pos));
-}
-
-/**
- * @brief Set LPSYS LDO output voltage (LPSYS_LDO.VREF[5:2]).
- * @param[in] PMUCx PMUC instance pointer.
- * @param[in] vout 4-bit voltage code (must be <= 0xF).
- */
-static inline void ll_pmuc_lpsys_ldo_set_vout(PMUC_TypeDef *PMUCx, uint32_t vout)
-{
-    MODIFY_REG(PMUCx->LPSYS_LDO, PMUC_LPSYS_LDO_VREF,
-               MAKE_REG_VAL(vout, PMUC_LPSYS_LDO_VREF_Msk, PMUC_LPSYS_LDO_VREF_Pos));
-}
-
-/**
- * @brief Enable a PERI LDO (PERI_LDO): clear @p pd_mask and set @p en_mask.
- * @param[in] PMUCx   PMUC instance pointer.
- * @param[in] en_mask Enable bit mask of the target LDO.
- * @param[in] pd_mask Power-down bit mask of the target LDO.
- */
-static inline void ll_pmuc_peri_ldo_enable(PMUC_TypeDef *PMUCx, uint32_t en_mask,
-        uint32_t pd_mask)
-{
-    MODIFY_REG(PMUCx->PERI_LDO, pd_mask | en_mask, en_mask);
-}
-
-/**
- * @brief Disable a PERI LDO (PERI_LDO): clear @p en_mask and set @p pd_mask.
- * @param[in] PMUCx   PMUC instance pointer.
- * @param[in] en_mask Enable bit mask of the target LDO.
- * @param[in] pd_mask Power-down bit mask of the target LDO.
- */
-static inline void ll_pmuc_peri_ldo_disable(PMUC_TypeDef *PMUCx, uint32_t en_mask,
-        uint32_t pd_mask)
-{
-    MODIFY_REG(PMUCx->PERI_LDO, pd_mask | en_mask, pd_mask);
-}
-
-/**
- * @brief Set PERI VDD33 LDO3 output voltage (PERI_LDO.VDD33_LDO3_SET_VOUT[20:17]).
- * @param[in] PMUCx PMUC instance pointer.
- * @param[in] vout 4-bit voltage code (must be <= 0xF).
- */
-static inline void ll_pmuc_peri_ldo_set_vdd33_ldo3_vout(PMUC_TypeDef *PMUCx, uint32_t vout)
-{
-    MODIFY_REG(PMUCx->PERI_LDO, PMUC_PERI_LDO_VDD33_LDO3_SET_VOUT,
-               MAKE_REG_VAL(vout, PMUC_PERI_LDO_VDD33_LDO3_SET_VOUT_Msk, PMUC_PERI_LDO_VDD33_LDO3_SET_VOUT_Pos));
-}
-
-/**
- * @brief Set PERI VDD33 LDO2 output voltage (PERI_LDO.VDD33_LDO2_SET_VOUT[12:9]).
- * @param[in] PMUCx PMUC instance pointer.
- * @param[in] vout 4-bit voltage code (must be <= 0xF).
- */
-static inline void ll_pmuc_peri_ldo_set_vdd33_ldo2_vout(PMUC_TypeDef *PMUCx, uint32_t vout)
-{
-    MODIFY_REG(PMUCx->PERI_LDO, PMUC_PERI_LDO_VDD33_LDO2_SET_VOUT,
-               MAKE_REG_VAL(vout, PMUC_PERI_LDO_VDD33_LDO2_SET_VOUT_Msk, PMUC_PERI_LDO_VDD33_LDO2_SET_VOUT_Pos));
-}
-
-/**
- * @brief Set PERI LDO18 reference voltage (PERI_LDO.LDO18_VREF_SEL[4:1]).
- * @param[in] PMUCx PMUC instance pointer.
- * @param[in] vref 4-bit voltage code (must be <= 0xF).
- */
-static inline void ll_pmuc_peri_ldo_set_ldo18_vref(PMUC_TypeDef *PMUCx, uint32_t vref)
-{
-    MODIFY_REG(PMUCx->PERI_LDO, PMUC_PERI_LDO_LDO18_VREF_SEL,
-               MAKE_REG_VAL(vref, PMUC_PERI_LDO_LDO18_VREF_SEL_Msk, PMUC_PERI_LDO_LDO18_VREF_SEL_Pos));
-}
-
-/**
- * @brief Set the HPSYS output voltage code (HPSYS_VOUT.VOUT[3:0]).
- * @param[in] PMUCx PMUC instance pointer.
- * @param[in] vout 4-bit voltage code (must be <= 0xF).
- */
-static inline void ll_pmuc_set_hpsys_vout(PMUC_TypeDef *PMUCx, uint32_t vout)
-{
-    MODIFY_REG(PMUCx->HPSYS_VOUT, PMUC_HPSYS_VOUT_VOUT,
-               MAKE_REG_VAL(vout, PMUC_HPSYS_VOUT_VOUT_Msk, PMUC_HPSYS_VOUT_VOUT_Pos));
-}
-
-/*==============================================================================
- * Power Switches
- *============================================================================*/
-
-/** @defgroup LL_PMUC_SWR Power Switch Source Select */
-/** @{ */
-/** PSW[1:0]: use the RET_LDO supply. */
-#define LL_PMUC_SWR_SOURCE_RET_LDO    0U
-/** HPSYS_SWR PSW[1:0]: use the HPSYS_LDO supply. */
-#define LL_PMUC_SWR_SOURCE_HPSYS_LDO  1U
-/** LPSYS_SWR PSW[1:0]: use the LPSYS_LDO supply. */
-#define LL_PMUC_SWR_SOURCE_LPSYS_LDO  1U
-/** @} */
 
 /*==============================================================================
  * VRTC
  *============================================================================*/
+
 /**
  * @brief Write the VRTC and BOR voltage trims (VRTC_CR.BOR_VT_TRIM,
  *        VRTC_CR.VRTC_TRIM).
@@ -769,6 +494,10 @@ static inline void ll_pmuc_vrtc_set_vbit(PMUC_TypeDef *PMUCx, uint32_t vbit)
                MAKE_REG_VAL(vbit, PMUC_VRTC_CR_VRTC_VBIT_Msk, PMUC_VRTC_CR_VRTC_VBIT_Pos));
 }
 
+/*==============================================================================
+ * VRET / LRC / LXT Control
+ *============================================================================*/
+
 /**
  * @brief Check whether the VRET regulator is ready (VRET_CR.RDY).
  * @param[in] PMUCx PMUC instance pointer.
@@ -777,6 +506,19 @@ static inline void ll_pmuc_vrtc_set_vbit(PMUC_TypeDef *PMUCx, uint32_t vbit)
 static inline uint32_t ll_pmuc_vret_is_ready(PMUC_TypeDef *PMUCx)
 {
     return READ_BIT(PMUCx->VRET_CR, PMUC_VRET_CR_RDY);
+}
+
+/**
+ * @brief Configure VRET delay/voltage related fields.
+ * @param[in] PMUCx PMUC instance pointer.
+ * @param[in] cfg Pointer to VRET configuration.
+ */
+static inline void ll_pmuc_config_vret(PMUC_TypeDef *PMUCx, const ll_pmuc_vret_config_t *cfg)
+{
+    MODIFY_REG(PMUCx->VRET_CR, PMUC_VRET_CR_DLY | PMUC_VRET_CR_VBIT | PMUC_VRET_CR_TRIM,
+               ((cfg->dly << PMUC_VRET_CR_DLY_Pos) & PMUC_VRET_CR_DLY) |
+               ((cfg->vbit << PMUC_VRET_CR_VBIT_Pos) & PMUC_VRET_CR_VBIT) |
+               ((cfg->trim << PMUC_VRET_CR_TRIM_Pos) & PMUC_VRET_CR_TRIM));
 }
 
 /**
@@ -789,6 +531,16 @@ static inline void ll_pmuc_vret_set_control(PMUC_TypeDef *PMUCx, uint32_t value)
     const uint32_t mask = PMUC_VRET_CR_BM | PMUC_VRET_CR_EN;
 
     MODIFY_REG(PMUCx->VRET_CR, mask, value & mask);
+}
+
+/**
+ * @brief Check LRC10 ready status.
+ * @param[in] PMUCx PMUC instance pointer.
+ * @return Non-zero when LRC10 is ready.
+ */
+static inline uint32_t ll_pmuc_is_lrc10_ready(PMUC_TypeDef *PMUCx)
+{
+    return READ_BIT(PMUCx->LRC10_CR, PMUC_LRC10_CR_RDY);
 }
 
 /**
@@ -847,6 +599,34 @@ static inline void ll_pmuc_lrc10_set_config(PMUC_TypeDef *PMUCx, uint32_t value)
 }
 
 /**
+ * @brief Enable LRC10 oscillator.
+ * @param[in] PMUCx PMUC instance pointer.
+ */
+static inline void ll_pmuc_enable_lrc10(PMUC_TypeDef *PMUCx)
+{
+    SET_BIT(PMUCx->LRC10_CR, PMUC_LRC10_CR_EN);
+}
+
+/**
+ * @brief Disable LRC10 oscillator.
+ * @param[in] PMUCx PMUC instance pointer.
+ */
+static inline void ll_pmuc_disable_lrc10(PMUC_TypeDef *PMUCx)
+{
+    CLEAR_BIT(PMUCx->LRC10_CR, PMUC_LRC10_CR_EN);
+}
+
+/**
+ * @brief Check LRC32 ready status.
+ * @param[in] PMUCx PMUC instance pointer.
+ * @return Non-zero when LRC32 is ready.
+ */
+static inline uint32_t ll_pmuc_is_lrc32_ready(PMUC_TypeDef *PMUCx)
+{
+    return READ_BIT(PMUCx->LRC32_CR, PMUC_LRC32_CR_RDY);
+}
+
+/**
  * @brief Write the LRC32 configuration bits (LRC32_CR).
  * @note Fields: RSEL, CHGCRT, CMPBM1/2.
  * @param[in] PMUCx PMUC instance pointer.
@@ -861,6 +641,34 @@ static inline void ll_pmuc_lrc32_set_config(PMUC_TypeDef *PMUCx, uint32_t value)
 }
 
 /**
+ * @brief Enable LRC32 oscillator.
+ * @param[in] PMUCx PMUC instance pointer.
+ */
+static inline void ll_pmuc_enable_lrc32(PMUC_TypeDef *PMUCx)
+{
+    SET_BIT(PMUCx->LRC32_CR, PMUC_LRC32_CR_EN);
+}
+
+/**
+ * @brief Disable LRC32 oscillator.
+ * @param[in] PMUCx PMUC instance pointer.
+ */
+static inline void ll_pmuc_disable_lrc32(PMUC_TypeDef *PMUCx)
+{
+    CLEAR_BIT(PMUCx->LRC32_CR, PMUC_LRC32_CR_EN);
+}
+
+/**
+ * @brief Check LXT32 ready status.
+ * @param[in] PMUCx PMUC instance pointer.
+ * @return Non-zero when LXT32 is ready.
+ */
+static inline uint32_t ll_pmuc_is_lxt32_ready(PMUC_TypeDef *PMUCx)
+{
+    return READ_BIT(PMUCx->LXT_CR, PMUC_LXT_CR_RDY);
+}
+
+/**
  * @brief Write the LXT32 analog configuration bits (LXT_CR).
  * @note Fields: EXT_EN, BMSTART, BMSEL, AMPCTRL_ENB.
  * @param[in] PMUCx PMUC instance pointer.
@@ -872,6 +680,57 @@ static inline void ll_pmuc_lxt32_set_analog_config(PMUC_TypeDef *PMUCx, uint32_t
                           PMUC_LXT_CR_BMSEL | PMUC_LXT_CR_AMPCTRL_ENB;
 
     MODIFY_REG(PMUCx->LXT_CR, mask, value & mask);
+}
+
+/**
+ * @brief Configure and enable the LXT32 oscillator (LXT_CR) in one write.
+ * @param[in] PMUCx   PMUC instance pointer.
+ * @param[in] bm      Bias mode value (BM field).
+ * @param[in] amp_bm  Amplifier bias value (AMP_BM field).
+ * @param[in] cap_sel Capacitor select value (CAP_SEL field).
+ * @param[in] rsn     Reset-while-standby enable (1 bit).
+ */
+static inline void ll_pmuc_config_lxt32(PMUC_TypeDef *PMUCx, uint32_t bm,
+                                        uint32_t amp_bm, uint32_t cap_sel,
+                                        uint32_t rsn)
+{
+    uint32_t value;
+
+    value = MAKE_REG_VAL(bm, PMUC_LXT_CR_BM_Msk, PMUC_LXT_CR_BM_Pos) |
+            MAKE_REG_VAL(amp_bm, PMUC_LXT_CR_AMP_BM_Msk, PMUC_LXT_CR_AMP_BM_Pos) |
+            MAKE_REG_VAL(cap_sel, PMUC_LXT_CR_CAP_SEL_Msk, PMUC_LXT_CR_CAP_SEL_Pos) |
+            (rsn ? PMUC_LXT_CR_RSN : 0U) | PMUC_LXT_CR_EN;
+    MODIFY_REG(PMUCx->LXT_CR,
+               PMUC_LXT_CR_EN | PMUC_LXT_CR_RSN | PMUC_LXT_CR_CAP_SEL |
+               PMUC_LXT_CR_BM_Msk | PMUC_LXT_CR_AMP_BM_Msk,
+               value);
+}
+
+/**
+ * @brief Disable the LXT32 oscillator clearing both EN and RSN (LXT_CR).
+ * @param[in] PMUCx PMUC instance pointer.
+ */
+static inline void ll_pmuc_disable_lxt32_rsn(PMUC_TypeDef *PMUCx)
+{
+    CLEAR_BIT(PMUCx->LXT_CR, PMUC_LXT_CR_EN | PMUC_LXT_CR_RSN);
+}
+
+/**
+ * @brief Enable LXT32 oscillator.
+ * @param[in] PMUCx PMUC instance pointer.
+ */
+static inline void ll_pmuc_enable_lxt32(PMUC_TypeDef *PMUCx)
+{
+    SET_BIT(PMUCx->LXT_CR, PMUC_LXT_CR_EN);
+}
+
+/**
+ * @brief Disable LXT32 oscillator.
+ * @param[in] PMUCx PMUC instance pointer.
+ */
+static inline void ll_pmuc_disable_lxt32(PMUC_TypeDef *PMUCx)
+{
+    CLEAR_BIT(PMUCx->LXT_CR, PMUC_LXT_CR_EN);
 }
 
 /*==============================================================================
@@ -961,17 +820,6 @@ static inline void ll_pmuc_aon_ldo_set_vbat_vthp(PMUC_TypeDef *PMUCx, uint32_t v
 }
 
 /**
- * @brief Read the AON VBAT LDO switch-mode status (AON_LDO.VBAT_LDO_SWMODE,
- *        read-only).
- * @param[in] PMUCx PMUC instance pointer.
- * @return 1 when the VBAT LDO runs in switch-mode, 0 otherwise.
- */
-static inline uint32_t ll_pmuc_aon_ldo_get_vbat_swmode(PMUC_TypeDef *PMUCx)
-{
-    return GET_REG_VAL2(PMUCx->AON_LDO, PMUC_AON_LDO_VBAT_LDO_SWMODE) ? 1UL : 0UL;
-}
-
-/**
  * @brief Enable the AON VBAT LDO switch-mode control (AON_LDO.VBAT_LDO_EN_SWMODE).
  * @param[in] PMUCx PMUC instance pointer.
  */
@@ -1008,8 +856,6 @@ static inline void ll_pmuc_aon_ldo_vbat_ss_disable(PMUC_TypeDef *PMUCx)
     CLEAR_BIT(PMUCx->AON_LDO, PMUC_AON_LDO_VBAT_LDO_EN_SS);
 }
 
-/* SF32LB57x removed AON_LDO.VBAT_POR_TH; the POR-threshold API is not available. */
-
 /**
  * @brief Set the AON VBAT LDO output voltage code (AON_LDO.VBAT_LDO_SET_VOUT).
  * @param[in] PMUCx PMUC instance pointer.
@@ -1019,6 +865,33 @@ static inline void ll_pmuc_aon_ldo_set_vout(PMUC_TypeDef *PMUCx, uint32_t vout)
 {
     MODIFY_REG(PMUCx->AON_LDO, PMUC_AON_LDO_VBAT_LDO_SET_VOUT,
                MAKE_REG_VAL(vout, PMUC_AON_LDO_VBAT_LDO_SET_VOUT_Msk, PMUC_AON_LDO_VBAT_LDO_SET_VOUT_Pos));
+}
+
+/**
+ * @brief Read the AON VBAT LDO switch-mode status (AON_LDO.VBAT_LDO_SWMODE,
+ *        read-only).
+ * @param[in] PMUCx PMUC instance pointer.
+ * @return 1 when the VBAT LDO runs in switch-mode, 0 otherwise.
+ */
+static inline uint32_t ll_pmuc_aon_ldo_get_vbat_swmode(PMUC_TypeDef *PMUCx)
+{
+    return GET_REG_VAL2(PMUCx->AON_LDO, PMUC_AON_LDO_VBAT_LDO_SWMODE) ? 1UL : 0UL;
+}
+
+/* SF32LB57x removed AON_LDO.VBAT_POR_TH; the POR-threshold API is not available. */
+
+/*==============================================================================
+ * BUCK Converter
+ *============================================================================*/
+
+/**
+ * @brief Check the BUCK soft-start done flag (BUCK_CR1.SS_DONE).
+ * @param[in] PMUCx PMUC instance pointer.
+ * @return 1 when the soft-start sequence has completed, 0 otherwise.
+ */
+static inline uint32_t ll_pmuc_buck_is_soft_start_done(PMUC_TypeDef *PMUCx)
+{
+    return READ_BIT(PMUCx->BUCK_CR1, PMUC_BUCK_CR1_SS_DONE);
 }
 
 /**
@@ -1098,6 +971,42 @@ static inline void ll_pmuc_buck_bypass_pg_clear(PMUC_TypeDef *PMUCx)
 }
 
 /**
+ * @brief Switch the BUCK converter to PWM mode (BUCK_CR1.CTRL = 1).
+ * @param[in] PMUCx PMUC instance pointer.
+ */
+static inline void ll_pmuc_buck_set_pwm_mode(PMUC_TypeDef *PMUCx)
+{
+    SET_BIT(PMUCx->BUCK_CR1, PMUC_BUCK_CR1_CTRL);
+}
+
+/**
+ * @brief Switch the BUCK converter to PFM mode (BUCK_CR1.CTRL = 0).
+ * @param[in] PMUCx PMUC instance pointer.
+ */
+static inline void ll_pmuc_buck_set_pfm_mode(PMUC_TypeDef *PMUCx)
+{
+    CLEAR_BIT(PMUCx->BUCK_CR1, PMUC_BUCK_CR1_CTRL);
+}
+
+/**
+ * @brief Enable the BUCK converter (BUCK_CR1.EN = 1).
+ * @param[in] PMUCx PMUC instance pointer.
+ */
+static inline void ll_pmuc_buck_enable(PMUC_TypeDef *PMUCx)
+{
+    SET_BIT(PMUCx->BUCK_CR1, PMUC_BUCK_CR1_EN);
+}
+
+/**
+ * @brief Disable the BUCK converter (BUCK_CR1.EN = 0).
+ * @param[in] PMUCx PMUC instance pointer.
+ */
+static inline void ll_pmuc_buck_disable(PMUC_TypeDef *PMUCx)
+{
+    CLEAR_BIT(PMUCx->BUCK_CR1, PMUC_BUCK_CR1_EN);
+}
+
+/**
  * @brief Configure the BUCK voltage-transition engine (BUCK_CR2).
  * @note Fields: TDIS, FORCE_RDY, L2M_CNT, L2H_CNT, M2H_CNT and the L2M_EN, M2L_EN,
  *       H2L_EN, H2M_EN enables.
@@ -1113,6 +1022,28 @@ static inline void ll_pmuc_buck_set_transition_config(PMUC_TypeDef *PMUCx, uint3
                           PMUC_BUCK_CR2_H2L_EN | PMUC_BUCK_CR2_H2M_EN;
 
     MODIFY_REG(PMUCx->BUCK_CR2, mask, value & mask);
+}
+
+/**
+ * @brief Set the BUCK low output voltage code (BUCK_CR2.SET_VOUT_L).
+ * @param[in] PMUCx PMUC instance pointer.
+ * @param[in] vout  Output voltage code.
+ */
+static inline void ll_pmuc_buck_set_vout_low(PMUC_TypeDef *PMUCx, uint32_t vout)
+{
+    MODIFY_REG(PMUCx->BUCK_CR2, PMUC_BUCK_CR2_SET_VOUT_L,
+               MAKE_REG_VAL(vout, PMUC_BUCK_CR2_SET_VOUT_L_Msk, PMUC_BUCK_CR2_SET_VOUT_L_Pos));
+}
+
+/**
+ * @brief Set the BUCK mid output voltage code (BUCK_CR2.SET_VOUT_M).
+ * @param[in] PMUCx PMUC instance pointer.
+ * @param[in] vout  Output voltage code.
+ */
+static inline void ll_pmuc_buck_set_vout_mid(PMUC_TypeDef *PMUCx, uint32_t vout)
+{
+    MODIFY_REG(PMUCx->BUCK_CR2, PMUC_BUCK_CR2_SET_VOUT_M,
+               MAKE_REG_VAL(vout, PMUC_BUCK_CR2_SET_VOUT_M_Msk, PMUC_BUCK_CR2_SET_VOUT_M_Pos));
 }
 
 /**
@@ -1155,6 +1086,10 @@ static inline void ll_pmuc_buck_ref_tracking_disable(PMUC_TypeDef *PMUCx)
     CLEAR_BIT(PMUCx->BUCK_CR3, PMUC_BUCK_CR3_EN_REFTRK);
 }
 
+/*==============================================================================
+ * Charger Control
+ *============================================================================*/
+
 /**
  * @brief Set the charger constant-voltage target (CHG_CR1.CV_VCTRL[31:26]).
  * @param[in] PMUCx PMUC instance pointer.
@@ -1191,10 +1126,6 @@ static inline void ll_pmuc_charger_set_cc_current(PMUC_TypeDef *PMUCx, uint32_t 
     MODIFY_REG(PMUCx->CHG_CR1, PMUC_CHG_CR1_CC_ICTRL,
                MAKE_REG_VAL(ictrl, PMUC_CHG_CR1_CC_ICTRL_Msk, PMUC_CHG_CR1_CC_ICTRL_Pos));
 }
-
-/*==============================================================================
- * Charger Control
- *============================================================================*/
 
 /**
  * @brief Enable the charger (CHG_CR1.EN).
@@ -1435,6 +1366,10 @@ static inline uint32_t ll_pmuc_charger_get_status(PMUC_TypeDef *PMUCx)
     return READ_REG(PMUCx->CHG_SR) & status_mask;
 }
 
+/*==============================================================================
+ * LDO Control
+ *============================================================================*/
+
 /**
  * @brief Check whether the HPSYS LDO is ready (HPSYS_LDO.RDY).
  * @param[in] PMUCx PMUC instance pointer.
@@ -1460,6 +1395,17 @@ static inline void ll_pmuc_hpsys_ldo_set_control(PMUC_TypeDef *PMUCx, uint32_t v
 }
 
 /**
+ * @brief Set HPSYS LDO output voltage (HPSYS_LDO.VREF[5:2]).
+ * @param[in] PMUCx PMUC instance pointer.
+ * @param[in] vout 4-bit voltage code (must be <= 0xF).
+ */
+static inline void ll_pmuc_hpsys_ldo_set_vout(PMUC_TypeDef *PMUCx, uint32_t vout)
+{
+    MODIFY_REG(PMUCx->HPSYS_LDO, PMUC_HPSYS_LDO_VREF,
+               MAKE_REG_VAL(vout, PMUC_HPSYS_LDO_VREF_Msk, PMUC_HPSYS_LDO_VREF_Pos));
+}
+
+/**
  * @brief Check whether the LPSYS LDO is ready (LPSYS_LDO.RDY).
  * @param[in] PMUCx PMUC instance pointer.
  * @return Non-zero when the LDO reports ready, 0 otherwise.
@@ -1482,6 +1428,31 @@ static inline void ll_pmuc_lpsys_ldo_set_control(PMUC_TypeDef *PMUCx, uint32_t v
 
     MODIFY_REG(PMUCx->LPSYS_LDO, mask, value & mask);
 }
+
+/**
+ * @brief Set LPSYS LDO output voltage (LPSYS_LDO.VREF[5:2]).
+ * @param[in] PMUCx PMUC instance pointer.
+ * @param[in] vout 4-bit voltage code (must be <= 0xF).
+ */
+static inline void ll_pmuc_lpsys_ldo_set_vout(PMUC_TypeDef *PMUCx, uint32_t vout)
+{
+    MODIFY_REG(PMUCx->LPSYS_LDO, PMUC_LPSYS_LDO_VREF,
+               MAKE_REG_VAL(vout, PMUC_LPSYS_LDO_VREF_Msk, PMUC_LPSYS_LDO_VREF_Pos));
+}
+
+/*==============================================================================
+ * Power Switches
+ *============================================================================*/
+
+/** @defgroup LL_PMUC_SWR Power Switch Source Select */
+/** @{ */
+/** PSW[1:0]: use the RET_LDO supply. */
+#define LL_PMUC_SWR_SOURCE_RET_LDO    0U
+/** HPSYS_SWR PSW[1:0]: use the HPSYS_LDO supply. */
+#define LL_PMUC_SWR_SOURCE_HPSYS_LDO  1U
+/** LPSYS_SWR PSW[1:0]: use the LPSYS_LDO supply. */
+#define LL_PMUC_SWR_SOURCE_LPSYS_LDO  1U
+/** @} */
 
 /**
  * @brief Check the HPSYS power switch ready status (HPSYS_SWR.RDY).
@@ -1558,6 +1529,41 @@ static inline void ll_pmuc_swr_lpsys_set_power_source(PMUC_TypeDef *PMUCx, uint3
 }
 
 /**
+ * @brief Enable a PERI LDO (PERI_LDO): clear @p pd_mask and set @p en_mask.
+ * @param[in] PMUCx   PMUC instance pointer.
+ * @param[in] en_mask Enable bit mask of the target LDO.
+ * @param[in] pd_mask Power-down bit mask of the target LDO.
+ */
+static inline void ll_pmuc_peri_ldo_enable(PMUC_TypeDef *PMUCx, uint32_t en_mask,
+        uint32_t pd_mask)
+{
+    MODIFY_REG(PMUCx->PERI_LDO, pd_mask | en_mask, en_mask);
+}
+
+/**
+ * @brief Disable a PERI LDO (PERI_LDO): clear @p en_mask and set @p pd_mask.
+ * @param[in] PMUCx   PMUC instance pointer.
+ * @param[in] en_mask Enable bit mask of the target LDO.
+ * @param[in] pd_mask Power-down bit mask of the target LDO.
+ */
+static inline void ll_pmuc_peri_ldo_disable(PMUC_TypeDef *PMUCx, uint32_t en_mask,
+        uint32_t pd_mask)
+{
+    MODIFY_REG(PMUCx->PERI_LDO, pd_mask | en_mask, pd_mask);
+}
+
+/**
+ * @brief Set PERI VDD33 LDO3 output voltage (PERI_LDO.VDD33_LDO3_SET_VOUT[20:17]).
+ * @param[in] PMUCx PMUC instance pointer.
+ * @param[in] vout 4-bit voltage code (must be <= 0xF).
+ */
+static inline void ll_pmuc_peri_ldo_set_vdd33_ldo3_vout(PMUC_TypeDef *PMUCx, uint32_t vout)
+{
+    MODIFY_REG(PMUCx->PERI_LDO, PMUC_PERI_LDO_VDD33_LDO3_SET_VOUT,
+               MAKE_REG_VAL(vout, PMUC_PERI_LDO_VDD33_LDO3_SET_VOUT_Msk, PMUC_PERI_LDO_VDD33_LDO3_SET_VOUT_Pos));
+}
+
+/**
  * @brief Write the peripheral LDO controls (PERI_LDO).
  * @note Fields: VDD33_LDO2/3 PD_VOUT and EN, LDO18 PD_VOUT and EN.
  * @param[in] PMUCx PMUC instance pointer.
@@ -1593,6 +1599,17 @@ static inline void ll_pmuc_peri_ldo_vdd33_ldo3_ss_disable(PMUC_TypeDef *PMUCx)
 }
 
 /**
+ * @brief Set PERI VDD33 LDO2 output voltage (PERI_LDO.VDD33_LDO2_SET_VOUT[12:9]).
+ * @param[in] PMUCx PMUC instance pointer.
+ * @param[in] vout 4-bit voltage code (must be <= 0xF).
+ */
+static inline void ll_pmuc_peri_ldo_set_vdd33_ldo2_vout(PMUC_TypeDef *PMUCx, uint32_t vout)
+{
+    MODIFY_REG(PMUCx->PERI_LDO, PMUC_PERI_LDO_VDD33_LDO2_SET_VOUT,
+               MAKE_REG_VAL(vout, PMUC_PERI_LDO_VDD33_LDO2_SET_VOUT_Msk, PMUC_PERI_LDO_VDD33_LDO2_SET_VOUT_Pos));
+}
+
+/**
  * @brief Enable the PERI VDD33 LDO2 soft-start (PERI_LDO.VDD33_LDO2_EN_SS).
  * @param[in] PMUCx PMUC instance pointer.
  */
@@ -1618,6 +1635,17 @@ static inline void ll_pmuc_peri_ldo_vdd33_ldo2_ss_disable(PMUC_TypeDef *PMUCx)
 static inline uint32_t ll_pmuc_peri_ldo_is_ldo18_ready(PMUC_TypeDef *PMUCx)
 {
     return READ_BIT(PMUCx->PERI_LDO, PMUC_PERI_LDO_LDO18_RDY) ? 1UL : 0UL;
+}
+
+/**
+ * @brief Set PERI LDO18 reference voltage (PERI_LDO.LDO18_VREF_SEL[4:1]).
+ * @param[in] PMUCx PMUC instance pointer.
+ * @param[in] vref 4-bit voltage code (must be <= 0xF).
+ */
+static inline void ll_pmuc_peri_ldo_set_ldo18_vref(PMUC_TypeDef *PMUCx, uint32_t vref)
+{
+    MODIFY_REG(PMUCx->PERI_LDO, PMUC_PERI_LDO_LDO18_VREF_SEL,
+               MAKE_REG_VAL(vref, PMUC_PERI_LDO_LDO18_VREF_SEL_Msk, PMUC_PERI_LDO_LDO18_VREF_SEL_Pos));
 }
 
 /**
@@ -1650,6 +1678,10 @@ static inline void ll_pmuc_set_dc_test(PMUC_TypeDef *PMUCx, uint32_t tr, uint32_
                MAKE_REG_VAL(tr, PMUC_PMU_TR_PMU_DC_TR_Msk, PMUC_PMU_TR_PMU_DC_TR_Pos) |
                MAKE_REG_VAL(mr, PMUC_PMU_TR_PMU_DC_MR_Msk, PMUC_PMU_TR_PMU_DC_MR_Pos));
 }
+
+/*==============================================================================
+ * HXT48 Oscillator
+ *============================================================================*/
 
 /**
  * @brief Write the HXT48 analog configuration bits (HXT_CR1).
@@ -1743,10 +1775,6 @@ static inline void ll_pmuc_hxt48_disable_clock_out(PMUC_TypeDef *PMUCx)
 {
     CLEAR_BIT(PMUCx->HXT_CR1, PMUC_HXT_CR1_BUF_DIG_EN);
 }
-
-/*==============================================================================
- * HXT48 Oscillator
- *============================================================================*/
 
 /**
  * @brief Enable the HXT48 oscillator (HXT_CR1.EN).
@@ -1915,6 +1943,10 @@ static inline void ll_pmuc_hxt48_set_buf_dac_str(PMUC_TypeDef *PMUCx, uint32_t s
                MAKE_REG_VAL(str, PMUC_HXT_CR3_BUF_DAC_STR_Msk, PMUC_HXT_CR3_BUF_DAC_STR_Pos));
 }
 
+/*==============================================================================
+ * HRC48 Oscillator
+ *============================================================================*/
+
 /**
  * @brief Write the HRC48 configuration bits (HRC_CR1).
  * @note Fields: DLY, CLKLP_*, CLKHP_*, CLK96M_EN, TEMP_TRIM, LDO_VREF, EN.
@@ -1933,14 +1965,10 @@ static inline void ll_pmuc_hrc48_set_config(PMUC_TypeDef *PMUCx, uint32_t value)
     MODIFY_REG(PMUCx->HRC_CR1, mask, value & mask);
 }
 
-/*==============================================================================
- * HRC48 Oscillator
- *============================================================================*/
-
 /**
- * @brief Set the HRC48 frequency trim (HRC_CR.FREQ_TRIM[14:5], 10 bits).
+ * @brief Set the HRC48 frequency trim (HRC_CR.FREQ_TRIM[15:5], 10 bits).
  * @param[in] PMUCx PMUC instance pointer.
- * @param[in] trim 10-bit frequency trim code (must be <= 0x3FF).
+ * @param[in] trim 10-bit frequency trim code (must be <= 0x7FF).
  */
 static inline void ll_pmuc_hrc48_set_trim(PMUC_TypeDef *PMUCx, uint32_t trim)
 {
@@ -2172,6 +2200,17 @@ static inline void ll_pmuc_set_pwrkey_count(PMUC_TypeDef *PMUCx, uint32_t cnt)
  *============================================================================*/
 
 /**
+ * @brief Set the HPSYS output voltage code (HPSYS_VOUT.VOUT[3:0]).
+ * @param[in] PMUCx PMUC instance pointer.
+ * @param[in] vout 4-bit voltage code (must be <= 0xF).
+ */
+static inline void ll_pmuc_set_hpsys_vout(PMUC_TypeDef *PMUCx, uint32_t vout)
+{
+    MODIFY_REG(PMUCx->HPSYS_VOUT, PMUC_HPSYS_VOUT_VOUT,
+               MAKE_REG_VAL(vout, PMUC_HPSYS_VOUT_VOUT_Msk, PMUC_HPSYS_VOUT_VOUT_Pos));
+}
+
+/**
  * @brief Get the HPSYS LDO output voltage code (HPSYS_VOUT.VOUT[3:0]).
  * @param[in] PMUCx PMUC instance pointer.
  * @return 4-bit voltage code.
@@ -2217,16 +2256,6 @@ static inline void ll_pmuc_wkup_pa27_set_mode(PMUC_TypeDef *PMUCx, uint32_t mode
 }
 
 /**
- * @brief Get the PA27 wakeup mode (WKUP_MODE.PA27_MODE).
- * @param[in] PMUCx PMUC instance pointer.
- * @return Wakeup mode (2 bits).
- */
-static inline uint32_t ll_pmuc_wkup_pa27_get_mode(PMUC_TypeDef *PMUCx)
-{
-    return GET_REG_VAL2(PMUCx->WKUP_MODE, PMUC_WKUP_MODE_PA27_MODE);
-}
-
-/**
  * @brief Set the PA26 wakeup mode (WKUP_MODE.PA26_MODE).
  * @param[in] PMUCx PMUC instance pointer.
  * @param[in] mode  Wakeup mode (2 bits).
@@ -2235,16 +2264,6 @@ static inline void ll_pmuc_wkup_pa26_set_mode(PMUC_TypeDef *PMUCx, uint32_t mode
 {
     MODIFY_REG(PMUCx->WKUP_MODE, PMUC_WKUP_MODE_PA26_MODE,
                MAKE_REG_VAL(mode, PMUC_WKUP_MODE_PA26_MODE_Msk, PMUC_WKUP_MODE_PA26_MODE_Pos));
-}
-
-/**
- * @brief Get the PA26 wakeup mode (WKUP_MODE.PA26_MODE).
- * @param[in] PMUCx PMUC instance pointer.
- * @return Wakeup mode (2 bits).
- */
-static inline uint32_t ll_pmuc_wkup_pa26_get_mode(PMUC_TypeDef *PMUCx)
-{
-    return GET_REG_VAL2(PMUCx->WKUP_MODE, PMUC_WKUP_MODE_PA26_MODE);
 }
 
 /**
@@ -2259,16 +2278,6 @@ static inline void ll_pmuc_wkup_pa25_set_mode(PMUC_TypeDef *PMUCx, uint32_t mode
 }
 
 /**
- * @brief Get the PA25 wakeup mode (WKUP_MODE.PA25_MODE).
- * @param[in] PMUCx PMUC instance pointer.
- * @return Wakeup mode (2 bits).
- */
-static inline uint32_t ll_pmuc_wkup_pa25_get_mode(PMUC_TypeDef *PMUCx)
-{
-    return GET_REG_VAL2(PMUCx->WKUP_MODE, PMUC_WKUP_MODE_PA25_MODE);
-}
-
-/**
  * @brief Set the PA24 wakeup mode (WKUP_MODE.PA24_MODE).
  * @param[in] PMUCx PMUC instance pointer.
  * @param[in] mode  Wakeup mode (2 bits).
@@ -2277,16 +2286,6 @@ static inline void ll_pmuc_wkup_pa24_set_mode(PMUC_TypeDef *PMUCx, uint32_t mode
 {
     MODIFY_REG(PMUCx->WKUP_MODE, PMUC_WKUP_MODE_PA24_MODE,
                MAKE_REG_VAL(mode, PMUC_WKUP_MODE_PA24_MODE_Msk, PMUC_WKUP_MODE_PA24_MODE_Pos));
-}
-
-/**
- * @brief Get the PA24 wakeup mode (WKUP_MODE.PA24_MODE).
- * @param[in] PMUCx PMUC instance pointer.
- * @return Wakeup mode (2 bits).
- */
-static inline uint32_t ll_pmuc_wkup_pa24_get_mode(PMUC_TypeDef *PMUCx)
-{
-    return GET_REG_VAL2(PMUCx->WKUP_MODE, PMUC_WKUP_MODE_PA24_MODE);
 }
 
 /**
@@ -2301,16 +2300,6 @@ static inline void ll_pmuc_wkup_pa42_set_mode(PMUC_TypeDef *PMUCx, uint32_t mode
 }
 
 /**
- * @brief Get the PA42 wakeup mode (WKUP_MODE.PA42_MODE).
- * @param[in] PMUCx PMUC instance pointer.
- * @return Wakeup mode (2 bits).
- */
-static inline uint32_t ll_pmuc_wkup_pa42_get_mode(PMUC_TypeDef *PMUCx)
-{
-    return GET_REG_VAL2(PMUCx->WKUP_MODE, PMUC_WKUP_MODE_PA42_MODE);
-}
-
-/**
  * @brief Set the PA41 wakeup mode (WKUP_MODE.PA41_MODE).
  * @param[in] PMUCx PMUC instance pointer.
  * @param[in] mode  Wakeup mode (2 bits).
@@ -2319,16 +2308,6 @@ static inline void ll_pmuc_wkup_pa41_set_mode(PMUC_TypeDef *PMUCx, uint32_t mode
 {
     MODIFY_REG(PMUCx->WKUP_MODE, PMUC_WKUP_MODE_PA41_MODE,
                MAKE_REG_VAL(mode, PMUC_WKUP_MODE_PA41_MODE_Msk, PMUC_WKUP_MODE_PA41_MODE_Pos));
-}
-
-/**
- * @brief Get the PA41 wakeup mode (WKUP_MODE.PA41_MODE).
- * @param[in] PMUCx PMUC instance pointer.
- * @return Wakeup mode (2 bits).
- */
-static inline uint32_t ll_pmuc_wkup_pa41_get_mode(PMUC_TypeDef *PMUCx)
-{
-    return GET_REG_VAL2(PMUCx->WKUP_MODE, PMUC_WKUP_MODE_PA41_MODE);
 }
 
 /**
@@ -2343,16 +2322,6 @@ static inline void ll_pmuc_wkup_pa40_set_mode(PMUC_TypeDef *PMUCx, uint32_t mode
 }
 
 /**
- * @brief Get the PA40 wakeup mode (WKUP_MODE.PA40_MODE).
- * @param[in] PMUCx PMUC instance pointer.
- * @return Wakeup mode (2 bits).
- */
-static inline uint32_t ll_pmuc_wkup_pa40_get_mode(PMUC_TypeDef *PMUCx)
-{
-    return GET_REG_VAL2(PMUCx->WKUP_MODE, PMUC_WKUP_MODE_PA40_MODE);
-}
-
-/**
  * @brief Set the PA39 wakeup mode (WKUP_MODE.PA39_MODE).
  * @param[in] PMUCx PMUC instance pointer.
  * @param[in] mode  Wakeup mode (2 bits).
@@ -2361,16 +2330,6 @@ static inline void ll_pmuc_wkup_pa39_set_mode(PMUC_TypeDef *PMUCx, uint32_t mode
 {
     MODIFY_REG(PMUCx->WKUP_MODE, PMUC_WKUP_MODE_PA39_MODE,
                MAKE_REG_VAL(mode, PMUC_WKUP_MODE_PA39_MODE_Msk, PMUC_WKUP_MODE_PA39_MODE_Pos));
-}
-
-/**
- * @brief Get the PA39 wakeup mode (WKUP_MODE.PA39_MODE).
- * @param[in] PMUCx PMUC instance pointer.
- * @return Wakeup mode (2 bits).
- */
-static inline uint32_t ll_pmuc_wkup_pa39_get_mode(PMUC_TypeDef *PMUCx)
-{
-    return GET_REG_VAL2(PMUCx->WKUP_MODE, PMUC_WKUP_MODE_PA39_MODE);
 }
 
 /**
@@ -2385,16 +2344,6 @@ static inline void ll_pmuc_wkup_pa38_set_mode(PMUC_TypeDef *PMUCx, uint32_t mode
 }
 
 /**
- * @brief Get the PA38 wakeup mode (WKUP_MODE.PA38_MODE).
- * @param[in] PMUCx PMUC instance pointer.
- * @return Wakeup mode (2 bits).
- */
-static inline uint32_t ll_pmuc_wkup_pa38_get_mode(PMUC_TypeDef *PMUCx)
-{
-    return GET_REG_VAL2(PMUCx->WKUP_MODE, PMUC_WKUP_MODE_PA38_MODE);
-}
-
-/**
  * @brief Set the PA37 wakeup mode (WKUP_MODE.PA37_MODE).
  * @param[in] PMUCx PMUC instance pointer.
  * @param[in] mode  Wakeup mode (2 bits).
@@ -2403,16 +2352,6 @@ static inline void ll_pmuc_wkup_pa37_set_mode(PMUC_TypeDef *PMUCx, uint32_t mode
 {
     MODIFY_REG(PMUCx->WKUP_MODE, PMUC_WKUP_MODE_PA37_MODE,
                MAKE_REG_VAL(mode, PMUC_WKUP_MODE_PA37_MODE_Msk, PMUC_WKUP_MODE_PA37_MODE_Pos));
-}
-
-/**
- * @brief Get the PA37 wakeup mode (WKUP_MODE.PA37_MODE).
- * @param[in] PMUCx PMUC instance pointer.
- * @return Wakeup mode (2 bits).
- */
-static inline uint32_t ll_pmuc_wkup_pa37_get_mode(PMUC_TypeDef *PMUCx)
-{
-    return GET_REG_VAL2(PMUCx->WKUP_MODE, PMUC_WKUP_MODE_PA37_MODE);
 }
 
 /**
@@ -2427,16 +2366,6 @@ static inline void ll_pmuc_wkup_pa36_set_mode(PMUC_TypeDef *PMUCx, uint32_t mode
 }
 
 /**
- * @brief Get the PA36 wakeup mode (WKUP_MODE.PA36_MODE).
- * @param[in] PMUCx PMUC instance pointer.
- * @return Wakeup mode (2 bits).
- */
-static inline uint32_t ll_pmuc_wkup_pa36_get_mode(PMUC_TypeDef *PMUCx)
-{
-    return GET_REG_VAL2(PMUCx->WKUP_MODE, PMUC_WKUP_MODE_PA36_MODE);
-}
-
-/**
  * @brief Set the PA35 wakeup mode (WKUP_MODE.PA35_MODE).
  * @param[in] PMUCx PMUC instance pointer.
  * @param[in] mode  Wakeup mode (2 bits).
@@ -2445,16 +2374,6 @@ static inline void ll_pmuc_wkup_pa35_set_mode(PMUC_TypeDef *PMUCx, uint32_t mode
 {
     MODIFY_REG(PMUCx->WKUP_MODE, PMUC_WKUP_MODE_PA35_MODE,
                MAKE_REG_VAL(mode, PMUC_WKUP_MODE_PA35_MODE_Msk, PMUC_WKUP_MODE_PA35_MODE_Pos));
-}
-
-/**
- * @brief Get the PA35 wakeup mode (WKUP_MODE.PA35_MODE).
- * @param[in] PMUCx PMUC instance pointer.
- * @return Wakeup mode (2 bits).
- */
-static inline uint32_t ll_pmuc_wkup_pa35_get_mode(PMUC_TypeDef *PMUCx)
-{
-    return GET_REG_VAL2(PMUCx->WKUP_MODE, PMUC_WKUP_MODE_PA35_MODE);
 }
 
 /**
@@ -2469,16 +2388,6 @@ static inline void ll_pmuc_wkup_pa34_set_mode(PMUC_TypeDef *PMUCx, uint32_t mode
 }
 
 /**
- * @brief Get the PA34 wakeup mode (WKUP_MODE.PA34_MODE).
- * @param[in] PMUCx PMUC instance pointer.
- * @return Wakeup mode (2 bits).
- */
-static inline uint32_t ll_pmuc_wkup_pa34_get_mode(PMUC_TypeDef *PMUCx)
-{
-    return GET_REG_VAL2(PMUCx->WKUP_MODE, PMUC_WKUP_MODE_PA34_MODE);
-}
-
-/**
  * @brief Set the PA33 wakeup mode (WKUP_MODE.PA33_MODE).
  * @param[in] PMUCx PMUC instance pointer.
  * @param[in] mode  Wakeup mode (2 bits).
@@ -2487,6 +2396,136 @@ static inline void ll_pmuc_wkup_pa33_set_mode(PMUC_TypeDef *PMUCx, uint32_t mode
 {
     MODIFY_REG(PMUCx->WKUP_MODE, PMUC_WKUP_MODE_PA33_MODE,
                MAKE_REG_VAL(mode, PMUC_WKUP_MODE_PA33_MODE_Msk, PMUC_WKUP_MODE_PA33_MODE_Pos));
+}
+
+/**
+ * @brief Get the PA27 wakeup mode (WKUP_MODE.PA27_MODE).
+ * @param[in] PMUCx PMUC instance pointer.
+ * @return Wakeup mode (2 bits).
+ */
+static inline uint32_t ll_pmuc_wkup_pa27_get_mode(PMUC_TypeDef *PMUCx)
+{
+    return GET_REG_VAL2(PMUCx->WKUP_MODE, PMUC_WKUP_MODE_PA27_MODE);
+}
+
+/**
+ * @brief Get the PA26 wakeup mode (WKUP_MODE.PA26_MODE).
+ * @param[in] PMUCx PMUC instance pointer.
+ * @return Wakeup mode (2 bits).
+ */
+static inline uint32_t ll_pmuc_wkup_pa26_get_mode(PMUC_TypeDef *PMUCx)
+{
+    return GET_REG_VAL2(PMUCx->WKUP_MODE, PMUC_WKUP_MODE_PA26_MODE);
+}
+
+/**
+ * @brief Get the PA25 wakeup mode (WKUP_MODE.PA25_MODE).
+ * @param[in] PMUCx PMUC instance pointer.
+ * @return Wakeup mode (2 bits).
+ */
+static inline uint32_t ll_pmuc_wkup_pa25_get_mode(PMUC_TypeDef *PMUCx)
+{
+    return GET_REG_VAL2(PMUCx->WKUP_MODE, PMUC_WKUP_MODE_PA25_MODE);
+}
+
+/**
+ * @brief Get the PA24 wakeup mode (WKUP_MODE.PA24_MODE).
+ * @param[in] PMUCx PMUC instance pointer.
+ * @return Wakeup mode (2 bits).
+ */
+static inline uint32_t ll_pmuc_wkup_pa24_get_mode(PMUC_TypeDef *PMUCx)
+{
+    return GET_REG_VAL2(PMUCx->WKUP_MODE, PMUC_WKUP_MODE_PA24_MODE);
+}
+
+/**
+ * @brief Get the PA42 wakeup mode (WKUP_MODE.PA42_MODE).
+ * @param[in] PMUCx PMUC instance pointer.
+ * @return Wakeup mode (2 bits).
+ */
+static inline uint32_t ll_pmuc_wkup_pa42_get_mode(PMUC_TypeDef *PMUCx)
+{
+    return GET_REG_VAL2(PMUCx->WKUP_MODE, PMUC_WKUP_MODE_PA42_MODE);
+}
+
+/**
+ * @brief Get the PA41 wakeup mode (WKUP_MODE.PA41_MODE).
+ * @param[in] PMUCx PMUC instance pointer.
+ * @return Wakeup mode (2 bits).
+ */
+static inline uint32_t ll_pmuc_wkup_pa41_get_mode(PMUC_TypeDef *PMUCx)
+{
+    return GET_REG_VAL2(PMUCx->WKUP_MODE, PMUC_WKUP_MODE_PA41_MODE);
+}
+
+/**
+ * @brief Get the PA40 wakeup mode (WKUP_MODE.PA40_MODE).
+ * @param[in] PMUCx PMUC instance pointer.
+ * @return Wakeup mode (2 bits).
+ */
+static inline uint32_t ll_pmuc_wkup_pa40_get_mode(PMUC_TypeDef *PMUCx)
+{
+    return GET_REG_VAL2(PMUCx->WKUP_MODE, PMUC_WKUP_MODE_PA40_MODE);
+}
+
+/**
+ * @brief Get the PA39 wakeup mode (WKUP_MODE.PA39_MODE).
+ * @param[in] PMUCx PMUC instance pointer.
+ * @return Wakeup mode (2 bits).
+ */
+static inline uint32_t ll_pmuc_wkup_pa39_get_mode(PMUC_TypeDef *PMUCx)
+{
+    return GET_REG_VAL2(PMUCx->WKUP_MODE, PMUC_WKUP_MODE_PA39_MODE);
+}
+
+/**
+ * @brief Get the PA38 wakeup mode (WKUP_MODE.PA38_MODE).
+ * @param[in] PMUCx PMUC instance pointer.
+ * @return Wakeup mode (2 bits).
+ */
+static inline uint32_t ll_pmuc_wkup_pa38_get_mode(PMUC_TypeDef *PMUCx)
+{
+    return GET_REG_VAL2(PMUCx->WKUP_MODE, PMUC_WKUP_MODE_PA38_MODE);
+}
+
+/**
+ * @brief Get the PA37 wakeup mode (WKUP_MODE.PA37_MODE).
+ * @param[in] PMUCx PMUC instance pointer.
+ * @return Wakeup mode (2 bits).
+ */
+static inline uint32_t ll_pmuc_wkup_pa37_get_mode(PMUC_TypeDef *PMUCx)
+{
+    return GET_REG_VAL2(PMUCx->WKUP_MODE, PMUC_WKUP_MODE_PA37_MODE);
+}
+
+/**
+ * @brief Get the PA36 wakeup mode (WKUP_MODE.PA36_MODE).
+ * @param[in] PMUCx PMUC instance pointer.
+ * @return Wakeup mode (2 bits).
+ */
+static inline uint32_t ll_pmuc_wkup_pa36_get_mode(PMUC_TypeDef *PMUCx)
+{
+    return GET_REG_VAL2(PMUCx->WKUP_MODE, PMUC_WKUP_MODE_PA36_MODE);
+}
+
+/**
+ * @brief Get the PA35 wakeup mode (WKUP_MODE.PA35_MODE).
+ * @param[in] PMUCx PMUC instance pointer.
+ * @return Wakeup mode (2 bits).
+ */
+static inline uint32_t ll_pmuc_wkup_pa35_get_mode(PMUC_TypeDef *PMUCx)
+{
+    return GET_REG_VAL2(PMUCx->WKUP_MODE, PMUC_WKUP_MODE_PA35_MODE);
+}
+
+/**
+ * @brief Get the PA34 wakeup mode (WKUP_MODE.PA34_MODE).
+ * @param[in] PMUCx PMUC instance pointer.
+ * @return Wakeup mode (2 bits).
+ */
+static inline uint32_t ll_pmuc_wkup_pa34_get_mode(PMUC_TypeDef *PMUCx)
+{
+    return GET_REG_VAL2(PMUCx->WKUP_MODE, PMUC_WKUP_MODE_PA34_MODE);
 }
 
 /**
@@ -2514,13 +2553,13 @@ static inline void ll_pmuc_set_wkup_count(PMUC_TypeDef *PMUCx, uint32_t cnt)
 }
 
 /*==============================================================================
- * Pin Reset Status (PRSR1 / PRSR2)
+ * PAD Retention Status (PRSR1 / PRSR2)
  *============================================================================*/
 
 /**
- * @brief Read the PA31 reset status (PRSR1.PA31).
+ * @brief Read the PA31 pad retention bit (PRSR1.PA31).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr1_get_pa31(PMUC_TypeDef *PMUCx)
 {
@@ -2528,9 +2567,9 @@ static inline uint32_t ll_pmuc_prsr1_get_pa31(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA30 reset status (PRSR1.PA30).
+ * @brief Read the PA30 pad retention bit (PRSR1.PA30).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr1_get_pa30(PMUC_TypeDef *PMUCx)
 {
@@ -2538,9 +2577,9 @@ static inline uint32_t ll_pmuc_prsr1_get_pa30(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA29 reset status (PRSR1.PA29).
+ * @brief Read the PA29 pad retention bit (PRSR1.PA29).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr1_get_pa29(PMUC_TypeDef *PMUCx)
 {
@@ -2548,9 +2587,9 @@ static inline uint32_t ll_pmuc_prsr1_get_pa29(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA28 reset status (PRSR1.PA28).
+ * @brief Read the PA28 pad retention bit (PRSR1.PA28).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr1_get_pa28(PMUC_TypeDef *PMUCx)
 {
@@ -2558,9 +2597,9 @@ static inline uint32_t ll_pmuc_prsr1_get_pa28(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA27 reset status (PRSR1.PA27).
+ * @brief Read the PA27 pad retention bit (PRSR1.PA27).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr1_get_pa27(PMUC_TypeDef *PMUCx)
 {
@@ -2568,9 +2607,9 @@ static inline uint32_t ll_pmuc_prsr1_get_pa27(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA26 reset status (PRSR1.PA26).
+ * @brief Read the PA26 pad retention bit (PRSR1.PA26).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr1_get_pa26(PMUC_TypeDef *PMUCx)
 {
@@ -2578,9 +2617,9 @@ static inline uint32_t ll_pmuc_prsr1_get_pa26(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA25 reset status (PRSR1.PA25).
+ * @brief Read the PA25 pad retention bit (PRSR1.PA25).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr1_get_pa25(PMUC_TypeDef *PMUCx)
 {
@@ -2588,9 +2627,9 @@ static inline uint32_t ll_pmuc_prsr1_get_pa25(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA24 reset status (PRSR1.PA24).
+ * @brief Read the PA24 pad retention bit (PRSR1.PA24).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr1_get_pa24(PMUC_TypeDef *PMUCx)
 {
@@ -2598,9 +2637,9 @@ static inline uint32_t ll_pmuc_prsr1_get_pa24(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA23 reset status (PRSR1.PA23).
+ * @brief Read the PA23 pad retention bit (PRSR1.PA23).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr1_get_pa23(PMUC_TypeDef *PMUCx)
 {
@@ -2608,9 +2647,9 @@ static inline uint32_t ll_pmuc_prsr1_get_pa23(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA22 reset status (PRSR1.PA22).
+ * @brief Read the PA22 pad retention bit (PRSR1.PA22).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr1_get_pa22(PMUC_TypeDef *PMUCx)
 {
@@ -2618,9 +2657,9 @@ static inline uint32_t ll_pmuc_prsr1_get_pa22(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA21 reset status (PRSR1.PA21).
+ * @brief Read the PA21 pad retention bit (PRSR1.PA21).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr1_get_pa21(PMUC_TypeDef *PMUCx)
 {
@@ -2628,9 +2667,9 @@ static inline uint32_t ll_pmuc_prsr1_get_pa21(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA20 reset status (PRSR1.PA20).
+ * @brief Read the PA20 pad retention bit (PRSR1.PA20).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr1_get_pa20(PMUC_TypeDef *PMUCx)
 {
@@ -2638,9 +2677,9 @@ static inline uint32_t ll_pmuc_prsr1_get_pa20(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA19 reset status (PRSR1.PA19).
+ * @brief Read the PA19 pad retention bit (PRSR1.PA19).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr1_get_pa19(PMUC_TypeDef *PMUCx)
 {
@@ -2648,9 +2687,9 @@ static inline uint32_t ll_pmuc_prsr1_get_pa19(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA18 reset status (PRSR1.PA18).
+ * @brief Read the PA18 pad retention bit (PRSR1.PA18).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr1_get_pa18(PMUC_TypeDef *PMUCx)
 {
@@ -2658,9 +2697,9 @@ static inline uint32_t ll_pmuc_prsr1_get_pa18(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA17 reset status (PRSR1.PA17).
+ * @brief Read the PA17 pad retention bit (PRSR1.PA17).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr1_get_pa17(PMUC_TypeDef *PMUCx)
 {
@@ -2668,9 +2707,9 @@ static inline uint32_t ll_pmuc_prsr1_get_pa17(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA16 reset status (PRSR1.PA16).
+ * @brief Read the PA16 pad retention bit (PRSR1.PA16).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr1_get_pa16(PMUC_TypeDef *PMUCx)
 {
@@ -2678,9 +2717,9 @@ static inline uint32_t ll_pmuc_prsr1_get_pa16(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA15 reset status (PRSR1.PA15).
+ * @brief Read the PA15 pad retention bit (PRSR1.PA15).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr1_get_pa15(PMUC_TypeDef *PMUCx)
 {
@@ -2688,9 +2727,9 @@ static inline uint32_t ll_pmuc_prsr1_get_pa15(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA14 reset status (PRSR1.PA14).
+ * @brief Read the PA14 pad retention bit (PRSR1.PA14).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr1_get_pa14(PMUC_TypeDef *PMUCx)
 {
@@ -2698,9 +2737,9 @@ static inline uint32_t ll_pmuc_prsr1_get_pa14(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA13 reset status (PRSR1.PA13).
+ * @brief Read the PA13 pad retention bit (PRSR1.PA13).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr1_get_pa13(PMUC_TypeDef *PMUCx)
 {
@@ -2708,9 +2747,9 @@ static inline uint32_t ll_pmuc_prsr1_get_pa13(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA12 reset status (PRSR1.PA12).
+ * @brief Read the PA12 pad retention bit (PRSR1.PA12).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr1_get_pa12(PMUC_TypeDef *PMUCx)
 {
@@ -2718,9 +2757,9 @@ static inline uint32_t ll_pmuc_prsr1_get_pa12(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA11 reset status (PRSR1.PA11).
+ * @brief Read the PA11 pad retention bit (PRSR1.PA11).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr1_get_pa11(PMUC_TypeDef *PMUCx)
 {
@@ -2728,9 +2767,9 @@ static inline uint32_t ll_pmuc_prsr1_get_pa11(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA10 reset status (PRSR1.PA10).
+ * @brief Read the PA10 pad retention bit (PRSR1.PA10).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr1_get_pa10(PMUC_TypeDef *PMUCx)
 {
@@ -2738,9 +2777,9 @@ static inline uint32_t ll_pmuc_prsr1_get_pa10(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA9 reset status (PRSR1.PA9).
+ * @brief Read the PA9 pad retention bit (PRSR1.PA9).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr1_get_pa9(PMUC_TypeDef *PMUCx)
 {
@@ -2748,9 +2787,9 @@ static inline uint32_t ll_pmuc_prsr1_get_pa9(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA8 reset status (PRSR1.PA8).
+ * @brief Read the PA8 pad retention bit (PRSR1.PA8).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr1_get_pa8(PMUC_TypeDef *PMUCx)
 {
@@ -2758,9 +2797,9 @@ static inline uint32_t ll_pmuc_prsr1_get_pa8(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA7 reset status (PRSR1.PA7).
+ * @brief Read the PA7 pad retention bit (PRSR1.PA7).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr1_get_pa7(PMUC_TypeDef *PMUCx)
 {
@@ -2768,9 +2807,9 @@ static inline uint32_t ll_pmuc_prsr1_get_pa7(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA6 reset status (PRSR1.PA6).
+ * @brief Read the PA6 pad retention bit (PRSR1.PA6).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr1_get_pa6(PMUC_TypeDef *PMUCx)
 {
@@ -2778,9 +2817,9 @@ static inline uint32_t ll_pmuc_prsr1_get_pa6(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA5 reset status (PRSR1.PA5).
+ * @brief Read the PA5 pad retention bit (PRSR1.PA5).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr1_get_pa5(PMUC_TypeDef *PMUCx)
 {
@@ -2788,9 +2827,9 @@ static inline uint32_t ll_pmuc_prsr1_get_pa5(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA4 reset status (PRSR1.PA4).
+ * @brief Read the PA4 pad retention bit (PRSR1.PA4).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr1_get_pa4(PMUC_TypeDef *PMUCx)
 {
@@ -2798,9 +2837,9 @@ static inline uint32_t ll_pmuc_prsr1_get_pa4(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA3 reset status (PRSR1.PA3).
+ * @brief Read the PA3 pad retention bit (PRSR1.PA3).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr1_get_pa3(PMUC_TypeDef *PMUCx)
 {
@@ -2808,9 +2847,9 @@ static inline uint32_t ll_pmuc_prsr1_get_pa3(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA2 reset status (PRSR1.PA2).
+ * @brief Read the PA2 pad retention bit (PRSR1.PA2).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr1_get_pa2(PMUC_TypeDef *PMUCx)
 {
@@ -2818,9 +2857,9 @@ static inline uint32_t ll_pmuc_prsr1_get_pa2(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA1 reset status (PRSR1.PA1).
+ * @brief Read the PA1 pad retention bit (PRSR1.PA1).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr1_get_pa1(PMUC_TypeDef *PMUCx)
 {
@@ -2828,9 +2867,9 @@ static inline uint32_t ll_pmuc_prsr1_get_pa1(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA0 reset status (PRSR1.PA0).
+ * @brief Read the PA0 pad retention bit (PRSR1.PA0).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr1_get_pa0(PMUC_TypeDef *PMUCx)
 {
@@ -2838,7 +2877,7 @@ static inline uint32_t ll_pmuc_prsr1_get_pa0(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PRSR2 SA flag (PRSR2.SA).
+ * @brief Read the SA pad retention bit (PRSR2.SA).
  * @param[in] PMUCx PMUC instance pointer.
  * @return Non-zero when set.
  */
@@ -2848,7 +2887,7 @@ static inline uint32_t ll_pmuc_prsr2_get_sa(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PRSR2 SB flag (PRSR2.SB).
+ * @brief Read the SB pad retention bit (PRSR2.SB).
  * @param[in] PMUCx PMUC instance pointer.
  * @return Non-zero when set.
  */
@@ -2858,9 +2897,9 @@ static inline uint32_t ll_pmuc_prsr2_get_sb(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA57 reset status (PRSR2.PA57).
+ * @brief Read the PA57 pad retention bit (PRSR2.PA57).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr2_get_pa57(PMUC_TypeDef *PMUCx)
 {
@@ -2868,9 +2907,9 @@ static inline uint32_t ll_pmuc_prsr2_get_pa57(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA56 reset status (PRSR2.PA56).
+ * @brief Read the PA56 pad retention bit (PRSR2.PA56).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr2_get_pa56(PMUC_TypeDef *PMUCx)
 {
@@ -2878,9 +2917,9 @@ static inline uint32_t ll_pmuc_prsr2_get_pa56(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA55 reset status (PRSR2.PA55).
+ * @brief Read the PA55 pad retention bit (PRSR2.PA55).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr2_get_pa55(PMUC_TypeDef *PMUCx)
 {
@@ -2888,9 +2927,9 @@ static inline uint32_t ll_pmuc_prsr2_get_pa55(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA54 reset status (PRSR2.PA54).
+ * @brief Read the PA54 pad retention bit (PRSR2.PA54).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr2_get_pa54(PMUC_TypeDef *PMUCx)
 {
@@ -2898,9 +2937,9 @@ static inline uint32_t ll_pmuc_prsr2_get_pa54(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA53 reset status (PRSR2.PA53).
+ * @brief Read the PA53 pad retention bit (PRSR2.PA53).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr2_get_pa53(PMUC_TypeDef *PMUCx)
 {
@@ -2908,9 +2947,9 @@ static inline uint32_t ll_pmuc_prsr2_get_pa53(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA52 reset status (PRSR2.PA52).
+ * @brief Read the PA52 pad retention bit (PRSR2.PA52).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr2_get_pa52(PMUC_TypeDef *PMUCx)
 {
@@ -2918,9 +2957,9 @@ static inline uint32_t ll_pmuc_prsr2_get_pa52(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA51 reset status (PRSR2.PA51).
+ * @brief Read the PA51 pad retention bit (PRSR2.PA51).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr2_get_pa51(PMUC_TypeDef *PMUCx)
 {
@@ -2928,9 +2967,9 @@ static inline uint32_t ll_pmuc_prsr2_get_pa51(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA50 reset status (PRSR2.PA50).
+ * @brief Read the PA50 pad retention bit (PRSR2.PA50).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr2_get_pa50(PMUC_TypeDef *PMUCx)
 {
@@ -2938,9 +2977,9 @@ static inline uint32_t ll_pmuc_prsr2_get_pa50(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA49 reset status (PRSR2.PA49).
+ * @brief Read the PA49 pad retention bit (PRSR2.PA49).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr2_get_pa49(PMUC_TypeDef *PMUCx)
 {
@@ -2948,9 +2987,9 @@ static inline uint32_t ll_pmuc_prsr2_get_pa49(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA48 reset status (PRSR2.PA48).
+ * @brief Read the PA48 pad retention bit (PRSR2.PA48).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr2_get_pa48(PMUC_TypeDef *PMUCx)
 {
@@ -2958,9 +2997,9 @@ static inline uint32_t ll_pmuc_prsr2_get_pa48(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA47 reset status (PRSR2.PA47).
+ * @brief Read the PA47 pad retention bit (PRSR2.PA47).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr2_get_pa47(PMUC_TypeDef *PMUCx)
 {
@@ -2968,9 +3007,9 @@ static inline uint32_t ll_pmuc_prsr2_get_pa47(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA46 reset status (PRSR2.PA46).
+ * @brief Read the PA46 pad retention bit (PRSR2.PA46).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr2_get_pa46(PMUC_TypeDef *PMUCx)
 {
@@ -2978,9 +3017,9 @@ static inline uint32_t ll_pmuc_prsr2_get_pa46(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA45 reset status (PRSR2.PA45).
+ * @brief Read the PA45 pad retention bit (PRSR2.PA45).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr2_get_pa45(PMUC_TypeDef *PMUCx)
 {
@@ -2988,9 +3027,9 @@ static inline uint32_t ll_pmuc_prsr2_get_pa45(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA44 reset status (PRSR2.PA44).
+ * @brief Read the PA44 pad retention bit (PRSR2.PA44).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr2_get_pa44(PMUC_TypeDef *PMUCx)
 {
@@ -2998,9 +3037,9 @@ static inline uint32_t ll_pmuc_prsr2_get_pa44(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA43 reset status (PRSR2.PA43).
+ * @brief Read the PA43 pad retention bit (PRSR2.PA43).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr2_get_pa43(PMUC_TypeDef *PMUCx)
 {
@@ -3008,9 +3047,9 @@ static inline uint32_t ll_pmuc_prsr2_get_pa43(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA42 reset status (PRSR2.PA42).
+ * @brief Read the PA42 pad retention bit (PRSR2.PA42).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr2_get_pa42(PMUC_TypeDef *PMUCx)
 {
@@ -3018,9 +3057,9 @@ static inline uint32_t ll_pmuc_prsr2_get_pa42(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA41 reset status (PRSR2.PA41).
+ * @brief Read the PA41 pad retention bit (PRSR2.PA41).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr2_get_pa41(PMUC_TypeDef *PMUCx)
 {
@@ -3028,9 +3067,9 @@ static inline uint32_t ll_pmuc_prsr2_get_pa41(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA40 reset status (PRSR2.PA40).
+ * @brief Read the PA40 pad retention bit (PRSR2.PA40).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr2_get_pa40(PMUC_TypeDef *PMUCx)
 {
@@ -3038,9 +3077,9 @@ static inline uint32_t ll_pmuc_prsr2_get_pa40(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA39 reset status (PRSR2.PA39).
+ * @brief Read the PA39 pad retention bit (PRSR2.PA39).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr2_get_pa39(PMUC_TypeDef *PMUCx)
 {
@@ -3048,9 +3087,9 @@ static inline uint32_t ll_pmuc_prsr2_get_pa39(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA38 reset status (PRSR2.PA38).
+ * @brief Read the PA38 pad retention bit (PRSR2.PA38).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr2_get_pa38(PMUC_TypeDef *PMUCx)
 {
@@ -3058,9 +3097,9 @@ static inline uint32_t ll_pmuc_prsr2_get_pa38(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA37 reset status (PRSR2.PA37).
+ * @brief Read the PA37 pad retention bit (PRSR2.PA37).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr2_get_pa37(PMUC_TypeDef *PMUCx)
 {
@@ -3068,9 +3107,9 @@ static inline uint32_t ll_pmuc_prsr2_get_pa37(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA36 reset status (PRSR2.PA36).
+ * @brief Read the PA36 pad retention bit (PRSR2.PA36).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr2_get_pa36(PMUC_TypeDef *PMUCx)
 {
@@ -3078,9 +3117,9 @@ static inline uint32_t ll_pmuc_prsr2_get_pa36(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA35 reset status (PRSR2.PA35).
+ * @brief Read the PA35 pad retention bit (PRSR2.PA35).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr2_get_pa35(PMUC_TypeDef *PMUCx)
 {
@@ -3088,9 +3127,9 @@ static inline uint32_t ll_pmuc_prsr2_get_pa35(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA34 reset status (PRSR2.PA34).
+ * @brief Read the PA34 pad retention bit (PRSR2.PA34).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr2_get_pa34(PMUC_TypeDef *PMUCx)
 {
@@ -3098,9 +3137,9 @@ static inline uint32_t ll_pmuc_prsr2_get_pa34(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA33 reset status (PRSR2.PA33).
+ * @brief Read the PA33 pad retention bit (PRSR2.PA33).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr2_get_pa33(PMUC_TypeDef *PMUCx)
 {
@@ -3108,9 +3147,9 @@ static inline uint32_t ll_pmuc_prsr2_get_pa33(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Read the PA32 reset status (PRSR2.PA32).
+ * @brief Read the PA32 pad retention bit (PRSR2.PA32).
  * @param[in] PMUCx PMUC instance pointer.
- * @return Non-zero when the pin reset state is set.
+ * @return Non-zero when pad retention is enabled for the pin.
  */
 static inline uint32_t ll_pmuc_prsr2_get_pa32(PMUC_TypeDef *PMUCx)
 {
@@ -3118,11 +3157,11 @@ static inline uint32_t ll_pmuc_prsr2_get_pa32(PMUC_TypeDef *PMUCx)
 }
 
 /*==============================================================================
- * Pin Reset Clear (PRCR1)
+ * PAD Retention Clear (PRCR1)
  *============================================================================*/
 
 /**
- * @brief Clear the PA31 reset flag (PRCR1.PA31, write 1).
+ * @brief Release the PA31 pad retention (PRCR1.PA31, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr1_clear_pa31(PMUC_TypeDef *PMUCx)
@@ -3131,7 +3170,7 @@ static inline void ll_pmuc_prcr1_clear_pa31(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA30 reset flag (PRCR1.PA30, write 1).
+ * @brief Release the PA30 pad retention (PRCR1.PA30, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr1_clear_pa30(PMUC_TypeDef *PMUCx)
@@ -3140,7 +3179,7 @@ static inline void ll_pmuc_prcr1_clear_pa30(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA29 reset flag (PRCR1.PA29, write 1).
+ * @brief Release the PA29 pad retention (PRCR1.PA29, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr1_clear_pa29(PMUC_TypeDef *PMUCx)
@@ -3149,7 +3188,7 @@ static inline void ll_pmuc_prcr1_clear_pa29(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA28 reset flag (PRCR1.PA28, write 1).
+ * @brief Release the PA28 pad retention (PRCR1.PA28, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr1_clear_pa28(PMUC_TypeDef *PMUCx)
@@ -3158,7 +3197,7 @@ static inline void ll_pmuc_prcr1_clear_pa28(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA27 reset flag (PRCR1.PA27, write 1).
+ * @brief Release the PA27 pad retention (PRCR1.PA27, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr1_clear_pa27(PMUC_TypeDef *PMUCx)
@@ -3167,7 +3206,7 @@ static inline void ll_pmuc_prcr1_clear_pa27(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA26 reset flag (PRCR1.PA26, write 1).
+ * @brief Release the PA26 pad retention (PRCR1.PA26, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr1_clear_pa26(PMUC_TypeDef *PMUCx)
@@ -3176,7 +3215,7 @@ static inline void ll_pmuc_prcr1_clear_pa26(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA25 reset flag (PRCR1.PA25, write 1).
+ * @brief Release the PA25 pad retention (PRCR1.PA25, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr1_clear_pa25(PMUC_TypeDef *PMUCx)
@@ -3185,7 +3224,7 @@ static inline void ll_pmuc_prcr1_clear_pa25(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA24 reset flag (PRCR1.PA24, write 1).
+ * @brief Release the PA24 pad retention (PRCR1.PA24, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr1_clear_pa24(PMUC_TypeDef *PMUCx)
@@ -3194,7 +3233,7 @@ static inline void ll_pmuc_prcr1_clear_pa24(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA23 reset flag (PRCR1.PA23, write 1).
+ * @brief Release the PA23 pad retention (PRCR1.PA23, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr1_clear_pa23(PMUC_TypeDef *PMUCx)
@@ -3203,7 +3242,7 @@ static inline void ll_pmuc_prcr1_clear_pa23(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA22 reset flag (PRCR1.PA22, write 1).
+ * @brief Release the PA22 pad retention (PRCR1.PA22, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr1_clear_pa22(PMUC_TypeDef *PMUCx)
@@ -3212,7 +3251,7 @@ static inline void ll_pmuc_prcr1_clear_pa22(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA21 reset flag (PRCR1.PA21, write 1).
+ * @brief Release the PA21 pad retention (PRCR1.PA21, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr1_clear_pa21(PMUC_TypeDef *PMUCx)
@@ -3221,7 +3260,7 @@ static inline void ll_pmuc_prcr1_clear_pa21(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA20 reset flag (PRCR1.PA20, write 1).
+ * @brief Release the PA20 pad retention (PRCR1.PA20, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr1_clear_pa20(PMUC_TypeDef *PMUCx)
@@ -3230,7 +3269,7 @@ static inline void ll_pmuc_prcr1_clear_pa20(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA19 reset flag (PRCR1.PA19, write 1).
+ * @brief Release the PA19 pad retention (PRCR1.PA19, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr1_clear_pa19(PMUC_TypeDef *PMUCx)
@@ -3239,7 +3278,7 @@ static inline void ll_pmuc_prcr1_clear_pa19(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA18 reset flag (PRCR1.PA18, write 1).
+ * @brief Release the PA18 pad retention (PRCR1.PA18, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr1_clear_pa18(PMUC_TypeDef *PMUCx)
@@ -3248,7 +3287,7 @@ static inline void ll_pmuc_prcr1_clear_pa18(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA17 reset flag (PRCR1.PA17, write 1).
+ * @brief Release the PA17 pad retention (PRCR1.PA17, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr1_clear_pa17(PMUC_TypeDef *PMUCx)
@@ -3257,7 +3296,7 @@ static inline void ll_pmuc_prcr1_clear_pa17(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA16 reset flag (PRCR1.PA16, write 1).
+ * @brief Release the PA16 pad retention (PRCR1.PA16, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr1_clear_pa16(PMUC_TypeDef *PMUCx)
@@ -3266,7 +3305,7 @@ static inline void ll_pmuc_prcr1_clear_pa16(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA15 reset flag (PRCR1.PA15, write 1).
+ * @brief Release the PA15 pad retention (PRCR1.PA15, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr1_clear_pa15(PMUC_TypeDef *PMUCx)
@@ -3275,7 +3314,7 @@ static inline void ll_pmuc_prcr1_clear_pa15(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA14 reset flag (PRCR1.PA14, write 1).
+ * @brief Release the PA14 pad retention (PRCR1.PA14, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr1_clear_pa14(PMUC_TypeDef *PMUCx)
@@ -3284,7 +3323,7 @@ static inline void ll_pmuc_prcr1_clear_pa14(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA13 reset flag (PRCR1.PA13, write 1).
+ * @brief Release the PA13 pad retention (PRCR1.PA13, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr1_clear_pa13(PMUC_TypeDef *PMUCx)
@@ -3293,7 +3332,7 @@ static inline void ll_pmuc_prcr1_clear_pa13(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA12 reset flag (PRCR1.PA12, write 1).
+ * @brief Release the PA12 pad retention (PRCR1.PA12, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr1_clear_pa12(PMUC_TypeDef *PMUCx)
@@ -3302,7 +3341,7 @@ static inline void ll_pmuc_prcr1_clear_pa12(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA11 reset flag (PRCR1.PA11, write 1).
+ * @brief Release the PA11 pad retention (PRCR1.PA11, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr1_clear_pa11(PMUC_TypeDef *PMUCx)
@@ -3311,7 +3350,7 @@ static inline void ll_pmuc_prcr1_clear_pa11(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA10 reset flag (PRCR1.PA10, write 1).
+ * @brief Release the PA10 pad retention (PRCR1.PA10, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr1_clear_pa10(PMUC_TypeDef *PMUCx)
@@ -3320,7 +3359,7 @@ static inline void ll_pmuc_prcr1_clear_pa10(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA9 reset flag (PRCR1.PA9, write 1).
+ * @brief Release the PA9 pad retention (PRCR1.PA9, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr1_clear_pa9(PMUC_TypeDef *PMUCx)
@@ -3329,7 +3368,7 @@ static inline void ll_pmuc_prcr1_clear_pa9(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA8 reset flag (PRCR1.PA8, write 1).
+ * @brief Release the PA8 pad retention (PRCR1.PA8, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr1_clear_pa8(PMUC_TypeDef *PMUCx)
@@ -3338,7 +3377,7 @@ static inline void ll_pmuc_prcr1_clear_pa8(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA7 reset flag (PRCR1.PA7, write 1).
+ * @brief Release the PA7 pad retention (PRCR1.PA7, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr1_clear_pa7(PMUC_TypeDef *PMUCx)
@@ -3347,7 +3386,7 @@ static inline void ll_pmuc_prcr1_clear_pa7(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA6 reset flag (PRCR1.PA6, write 1).
+ * @brief Release the PA6 pad retention (PRCR1.PA6, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr1_clear_pa6(PMUC_TypeDef *PMUCx)
@@ -3356,7 +3395,7 @@ static inline void ll_pmuc_prcr1_clear_pa6(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA5 reset flag (PRCR1.PA5, write 1).
+ * @brief Release the PA5 pad retention (PRCR1.PA5, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr1_clear_pa5(PMUC_TypeDef *PMUCx)
@@ -3365,7 +3404,7 @@ static inline void ll_pmuc_prcr1_clear_pa5(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA4 reset flag (PRCR1.PA4, write 1).
+ * @brief Release the PA4 pad retention (PRCR1.PA4, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr1_clear_pa4(PMUC_TypeDef *PMUCx)
@@ -3374,7 +3413,7 @@ static inline void ll_pmuc_prcr1_clear_pa4(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA3 reset flag (PRCR1.PA3, write 1).
+ * @brief Release the PA3 pad retention (PRCR1.PA3, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr1_clear_pa3(PMUC_TypeDef *PMUCx)
@@ -3383,7 +3422,7 @@ static inline void ll_pmuc_prcr1_clear_pa3(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA2 reset flag (PRCR1.PA2, write 1).
+ * @brief Release the PA2 pad retention (PRCR1.PA2, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr1_clear_pa2(PMUC_TypeDef *PMUCx)
@@ -3392,7 +3431,7 @@ static inline void ll_pmuc_prcr1_clear_pa2(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA1 reset flag (PRCR1.PA1, write 1).
+ * @brief Release the PA1 pad retention (PRCR1.PA1, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr1_clear_pa1(PMUC_TypeDef *PMUCx)
@@ -3401,7 +3440,7 @@ static inline void ll_pmuc_prcr1_clear_pa1(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA0 reset flag (PRCR1.PA0, write 1).
+ * @brief Release the PA0 pad retention (PRCR1.PA0, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr1_clear_pa0(PMUC_TypeDef *PMUCx)
@@ -3410,11 +3449,11 @@ static inline void ll_pmuc_prcr1_clear_pa0(PMUC_TypeDef *PMUCx)
 }
 
 /*==============================================================================
- * Pin Reset Clear (PRCR2)
+ * PAD Retention Clear (PRCR2)
  *============================================================================*/
 
 /**
- * @brief Clear the PRCR2 SA flag (PRCR2.SA, write 1).
+ * @brief Release the SA pad retention (PRCR2.SA, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr2_clear_sa(PMUC_TypeDef *PMUCx)
@@ -3423,7 +3462,7 @@ static inline void ll_pmuc_prcr2_clear_sa(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PRCR2 SB flag (PRCR2.SB, write 1).
+ * @brief Release the SB pad retention (PRCR2.SB, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr2_clear_sb(PMUC_TypeDef *PMUCx)
@@ -3432,7 +3471,7 @@ static inline void ll_pmuc_prcr2_clear_sb(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA57 reset flag (PRCR2.PA57, write 1).
+ * @brief Release the PA57 pad retention (PRCR2.PA57, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr2_clear_pa57(PMUC_TypeDef *PMUCx)
@@ -3441,7 +3480,7 @@ static inline void ll_pmuc_prcr2_clear_pa57(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA56 reset flag (PRCR2.PA56, write 1).
+ * @brief Release the PA56 pad retention (PRCR2.PA56, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr2_clear_pa56(PMUC_TypeDef *PMUCx)
@@ -3450,7 +3489,7 @@ static inline void ll_pmuc_prcr2_clear_pa56(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA55 reset flag (PRCR2.PA55, write 1).
+ * @brief Release the PA55 pad retention (PRCR2.PA55, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr2_clear_pa55(PMUC_TypeDef *PMUCx)
@@ -3459,7 +3498,7 @@ static inline void ll_pmuc_prcr2_clear_pa55(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA54 reset flag (PRCR2.PA54, write 1).
+ * @brief Release the PA54 pad retention (PRCR2.PA54, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr2_clear_pa54(PMUC_TypeDef *PMUCx)
@@ -3468,7 +3507,7 @@ static inline void ll_pmuc_prcr2_clear_pa54(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA53 reset flag (PRCR2.PA53, write 1).
+ * @brief Release the PA53 pad retention (PRCR2.PA53, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr2_clear_pa53(PMUC_TypeDef *PMUCx)
@@ -3477,7 +3516,7 @@ static inline void ll_pmuc_prcr2_clear_pa53(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA52 reset flag (PRCR2.PA52, write 1).
+ * @brief Release the PA52 pad retention (PRCR2.PA52, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr2_clear_pa52(PMUC_TypeDef *PMUCx)
@@ -3486,7 +3525,7 @@ static inline void ll_pmuc_prcr2_clear_pa52(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA51 reset flag (PRCR2.PA51, write 1).
+ * @brief Release the PA51 pad retention (PRCR2.PA51, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr2_clear_pa51(PMUC_TypeDef *PMUCx)
@@ -3495,7 +3534,7 @@ static inline void ll_pmuc_prcr2_clear_pa51(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA50 reset flag (PRCR2.PA50, write 1).
+ * @brief Release the PA50 pad retention (PRCR2.PA50, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr2_clear_pa50(PMUC_TypeDef *PMUCx)
@@ -3504,7 +3543,7 @@ static inline void ll_pmuc_prcr2_clear_pa50(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA49 reset flag (PRCR2.PA49, write 1).
+ * @brief Release the PA49 pad retention (PRCR2.PA49, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr2_clear_pa49(PMUC_TypeDef *PMUCx)
@@ -3513,7 +3552,7 @@ static inline void ll_pmuc_prcr2_clear_pa49(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA48 reset flag (PRCR2.PA48, write 1).
+ * @brief Release the PA48 pad retention (PRCR2.PA48, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr2_clear_pa48(PMUC_TypeDef *PMUCx)
@@ -3522,7 +3561,7 @@ static inline void ll_pmuc_prcr2_clear_pa48(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA47 reset flag (PRCR2.PA47, write 1).
+ * @brief Release the PA47 pad retention (PRCR2.PA47, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr2_clear_pa47(PMUC_TypeDef *PMUCx)
@@ -3531,7 +3570,7 @@ static inline void ll_pmuc_prcr2_clear_pa47(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA46 reset flag (PRCR2.PA46, write 1).
+ * @brief Release the PA46 pad retention (PRCR2.PA46, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr2_clear_pa46(PMUC_TypeDef *PMUCx)
@@ -3540,7 +3579,7 @@ static inline void ll_pmuc_prcr2_clear_pa46(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA45 reset flag (PRCR2.PA45, write 1).
+ * @brief Release the PA45 pad retention (PRCR2.PA45, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr2_clear_pa45(PMUC_TypeDef *PMUCx)
@@ -3549,7 +3588,7 @@ static inline void ll_pmuc_prcr2_clear_pa45(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA44 reset flag (PRCR2.PA44, write 1).
+ * @brief Release the PA44 pad retention (PRCR2.PA44, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr2_clear_pa44(PMUC_TypeDef *PMUCx)
@@ -3558,7 +3597,7 @@ static inline void ll_pmuc_prcr2_clear_pa44(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA43 reset flag (PRCR2.PA43, write 1).
+ * @brief Release the PA43 pad retention (PRCR2.PA43, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr2_clear_pa43(PMUC_TypeDef *PMUCx)
@@ -3567,7 +3606,7 @@ static inline void ll_pmuc_prcr2_clear_pa43(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA42 reset flag (PRCR2.PA42, write 1).
+ * @brief Release the PA42 pad retention (PRCR2.PA42, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr2_clear_pa42(PMUC_TypeDef *PMUCx)
@@ -3576,7 +3615,7 @@ static inline void ll_pmuc_prcr2_clear_pa42(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA41 reset flag (PRCR2.PA41, write 1).
+ * @brief Release the PA41 pad retention (PRCR2.PA41, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr2_clear_pa41(PMUC_TypeDef *PMUCx)
@@ -3585,7 +3624,7 @@ static inline void ll_pmuc_prcr2_clear_pa41(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA40 reset flag (PRCR2.PA40, write 1).
+ * @brief Release the PA40 pad retention (PRCR2.PA40, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr2_clear_pa40(PMUC_TypeDef *PMUCx)
@@ -3594,7 +3633,7 @@ static inline void ll_pmuc_prcr2_clear_pa40(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA39 reset flag (PRCR2.PA39, write 1).
+ * @brief Release the PA39 pad retention (PRCR2.PA39, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr2_clear_pa39(PMUC_TypeDef *PMUCx)
@@ -3603,7 +3642,7 @@ static inline void ll_pmuc_prcr2_clear_pa39(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA38 reset flag (PRCR2.PA38, write 1).
+ * @brief Release the PA38 pad retention (PRCR2.PA38, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr2_clear_pa38(PMUC_TypeDef *PMUCx)
@@ -3612,7 +3651,7 @@ static inline void ll_pmuc_prcr2_clear_pa38(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA37 reset flag (PRCR2.PA37, write 1).
+ * @brief Release the PA37 pad retention (PRCR2.PA37, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr2_clear_pa37(PMUC_TypeDef *PMUCx)
@@ -3621,7 +3660,7 @@ static inline void ll_pmuc_prcr2_clear_pa37(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA36 reset flag (PRCR2.PA36, write 1).
+ * @brief Release the PA36 pad retention (PRCR2.PA36, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr2_clear_pa36(PMUC_TypeDef *PMUCx)
@@ -3630,7 +3669,7 @@ static inline void ll_pmuc_prcr2_clear_pa36(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA35 reset flag (PRCR2.PA35, write 1).
+ * @brief Release the PA35 pad retention (PRCR2.PA35, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr2_clear_pa35(PMUC_TypeDef *PMUCx)
@@ -3639,7 +3678,7 @@ static inline void ll_pmuc_prcr2_clear_pa35(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA34 reset flag (PRCR2.PA34, write 1).
+ * @brief Release the PA34 pad retention (PRCR2.PA34, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr2_clear_pa34(PMUC_TypeDef *PMUCx)
@@ -3648,7 +3687,7 @@ static inline void ll_pmuc_prcr2_clear_pa34(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA33 reset flag (PRCR2.PA33, write 1).
+ * @brief Release the PA33 pad retention (PRCR2.PA33, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr2_clear_pa33(PMUC_TypeDef *PMUCx)
@@ -3657,13 +3696,17 @@ static inline void ll_pmuc_prcr2_clear_pa33(PMUC_TypeDef *PMUCx)
 }
 
 /**
- * @brief Clear the PA32 reset flag (PRCR2.PA32, write 1).
+ * @brief Release the PA32 pad retention (PRCR2.PA32, write 1).
  * @param[in] PMUCx PMUC instance pointer.
  */
 static inline void ll_pmuc_prcr2_clear_pa32(PMUC_TypeDef *PMUCx)
 {
     WRITE_REG(PMUCx->PRCR2, PMUC_PRCR2_PA32);
 }
+
+/*==============================================================================
+ * PBR Control (PBRCR)
+ *============================================================================*/
 
 /**
  * @brief Set the PBR debug select (PBRCR.DBG_SEL).
@@ -3685,10 +3728,6 @@ static inline void ll_pmuc_pbr_set_sns(PMUC_TypeDef *PMUCx, uint32_t en)
 {
     MODIFY_REG(PMUCx->PBRCR, PMUC_PBRCR_SNS, en ? PMUC_PBRCR_SNS : 0UL);
 }
-
-/*==============================================================================
- * PBR Control (PBRCR)
- *============================================================================*/
 
 /**
  * @brief Set the PBR reset-toggle bit (PBRCR.RTO).

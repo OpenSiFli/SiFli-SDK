@@ -373,6 +373,98 @@ static inline void ll_i2c_write_tcr(I2C_TypeDef *I2Cx, uint32_t tcr)
 }
 
 /**
+ * @brief Abort DMA transfer.
+ * @param[in] I2Cx I2C instance pointer.
+ */
+static inline void ll_i2c_abort_dma(I2C_TypeDef *I2Cx)
+{
+    SET_BIT(I2Cx->TCR, I2C_TCR_ABORTDMA);
+}
+
+/**
+ * @brief Request DMA RX operation.
+ * @param[in] I2Cx I2C instance pointer.
+ */
+static inline void ll_i2c_request_dma_rx(I2C_TypeDef *I2Cx)
+{
+    SET_BIT(I2Cx->TCR, I2C_TCR_RXREQ);
+}
+
+/**
+ * @brief Request DMA TX operation.
+ * @param[in] I2Cx I2C instance pointer.
+ */
+static inline void ll_i2c_request_dma_tx(I2C_TypeDef *I2Cx)
+{
+    SET_BIT(I2Cx->TCR, I2C_TCR_TXREQ);
+}
+
+/**
+ * @brief Abort current master transfer by issuing STOP immediately.
+ * @param[in] I2Cx I2C instance pointer.
+ */
+static inline void ll_i2c_master_abort(I2C_TypeDef *I2Cx)
+{
+    SET_BIT(I2Cx->TCR, I2C_TCR_MA);
+}
+
+/**
+ * @brief Configure next received byte to return ACK.
+ * @param[in] I2Cx I2C instance pointer.
+ */
+static inline void ll_i2c_set_ack_next(I2C_TypeDef *I2Cx)
+{
+    CLEAR_BIT(I2Cx->TCR, I2C_TCR_NACK);
+}
+
+/**
+ * @brief Configure next received byte to return NACK.
+ * @param[in] I2Cx I2C instance pointer.
+ */
+static inline void ll_i2c_set_nack_next(I2C_TypeDef *I2Cx)
+{
+    SET_BIT(I2Cx->TCR, I2C_TCR_NACK);
+}
+
+/**
+ * @brief Request STOP condition in master mode.
+ * @param[in] I2Cx I2C instance pointer.
+ */
+static inline void ll_i2c_request_stop(I2C_TypeDef *I2Cx)
+{
+    SET_BIT(I2Cx->TCR, I2C_TCR_STOP);
+}
+
+/**
+ * @brief Request START condition in master mode.
+ * @param[in] I2Cx I2C instance pointer.
+ */
+static inline void ll_i2c_request_start(I2C_TypeDef *I2Cx)
+{
+    SET_BIT(I2Cx->TCR, I2C_TCR_START);
+}
+
+/**
+ * @brief Transmit one data byte (write DBR then request byte transfer).
+ * @param[in] I2Cx I2C instance pointer.
+ * @param[in] data Byte to transmit.
+ */
+static inline void ll_i2c_transmit_byte(I2C_TypeDef *I2Cx, uint8_t data)
+{
+    WRITE_REG(I2Cx->DBR, ((uint32_t)data & I2C_DBR_DATA));
+    SET_BIT(I2Cx->TCR, I2C_TCR_TB);
+}
+
+/**
+ * @brief Request one-byte transfer (TX/RX phase).
+ * @param[in] I2Cx I2C instance pointer.
+ */
+static inline void ll_i2c_request_byte(I2C_TypeDef *I2Cx)
+{
+    SET_BIT(I2Cx->TCR, I2C_TCR_TB);
+}
+
+/**
  * @brief Disable all interrupts by clearing the full IER register.
  * @param[in] I2Cx I2C instance pointer.
  */

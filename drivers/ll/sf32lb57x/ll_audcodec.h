@@ -4,14 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/**
- * @file ll_audcodec.h
- * @brief Header-only low-level Audio Codec (AUDCODEC) APIs for SF32LB57x.
- *
- *        AUDCODEC provides stereo ADC (2 channels) and stereo DAC (2 channels)
- *        with internal PLL and bandgap reference.
- */
-
 #ifndef __LL_AUDCODEC_H
 #define __LL_AUDCODEC_H
 
@@ -21,6 +13,14 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/**
+ * @file ll_audcodec.h
+ * @brief Header-only low-level Audio Codec (AUDCODEC) APIs for SF32LB57x.
+ *
+ * AUDCODEC provides stereo ADC (2 channels) and stereo DAC (2 channels)
+ * with internal PLL and bandgap reference.
+ */
 
 /** @defgroup LL_AUDCODEC_IRQ_FLAGS AUDCODEC Interrupt Flags */
 /** @{ */
@@ -1374,7 +1374,7 @@ static inline void ll_audcodec_adc_set_micbias_enable(AUDCODEC_TypeDef *codec, u
  * @param[in] codec AUDCODEC instance pointer.
  * @param[in] en    1 = set the bit, 0 = clear it.
  */
-static inline void ll_audcodec_adc_set_psw_enable(AUDCODEC_TypeDef *codec, uint32_t en)
+static inline void ll_audcodec_adc_set_micbias_chop_enable(AUDCODEC_TypeDef *codec, uint32_t en)
 {
     MODIFY_REG(codec->ADC_ANA_CFG, AUDCODEC_ADC_ANA_CFG_PSW_EN, en ? AUDCODEC_ADC_ANA_CFG_PSW_EN : 0UL);
 }
@@ -1647,7 +1647,7 @@ static inline void ll_audcodec_adc2_set_rstb(AUDCODEC_TypeDef *codec, uint32_t e
 }
 
 /*==============================================================================
- * DAC Analog Path (DAC1_CFG / DAC2_CFG)
+ * DAC Analog Path (DAC1_CFG)
  *============================================================================*/
 
 /**

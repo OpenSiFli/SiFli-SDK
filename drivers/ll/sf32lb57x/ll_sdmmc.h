@@ -4,15 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/**
- * @file ll_sdmmc.h
- * @brief Header-only low-level SD/MMC controller (SDMMC) APIs for SF32LB57x.
- *
- *        The controller drives SD/MMC/eMMC cards over 1/4/8-wire buses, with a
- *        command/response engine, block/stream data transfer, optional CE-ATA mode
- *        and an AHB cache for read acceleration.
- */
-
 #ifndef __LL_SDMMC_H
 #define __LL_SDMMC_H
 
@@ -22,6 +13,15 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/**
+ * @file ll_sdmmc.h
+ * @brief Header-only low-level SD/MMC controller (SDMMC) APIs for SF32LB57x.
+ *
+ *        The controller drives SD/MMC/eMMC cards over 1/4/8-wire buses, with a
+ *        command/response engine, block/stream data transfer, optional CE-ATA mode
+ *        and an AHB cache for read acceleration.
+ */
 
 /**
  * @brief Disable the Command Complete Signal (CCR.CCS_DISABLE, CE-ATA).

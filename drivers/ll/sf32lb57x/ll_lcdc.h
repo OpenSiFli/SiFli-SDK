@@ -1378,6 +1378,46 @@ static inline void ll_lcdc_te_set_dly_cnt2(LCD_IF_TypeDef *lcd, uint32_t count)
 }
 
 /**
+ * @brief Set the number of TE triggers skipped before counting starts
+ *        (TE_CONF.CNT_DUMMY, 4 bits).
+ * @note Window mode only (TE_CONF.MODE = 2). The first CNT_DUMMY TE triggers
+ *       seen after the counter is enabled do not update TE_STAT.TE_C_CNT.
+ * @param[in] lcd LCD_IF instance pointer.
+ * @param[in] cnt Number of dummy TE triggers, 0..15.
+ */
+static inline void ll_lcdc_te_set_cnt_dummy(LCD_IF_TypeDef *lcd, uint32_t cnt)
+{
+    MODIFY_REG(lcd->TE_CONF, LCD_IF_TE_CONF_CNT_DUMMY,
+               MAKE_REG_VAL(cnt, LCD_IF_TE_CONF_CNT_DUMMY_Msk,
+                            LCD_IF_TE_CONF_CNT_DUMMY_Pos));
+}
+
+/**
+ * @brief Start/stop the TE window counter (TE_CONF.CNT_EN).
+ * @note Window mode only (TE_CONF.MODE = 2). Without this bit TE_STAT.TE_C_CNT
+ *       never advances, so the window never becomes active and
+ *       @ref ll_lcdc_te_get_count returns a stale value.
+ * @param[in] lcd LCD_IF instance pointer.
+ * @param[in] en  Non-zero to run the counter, zero to stop it.
+ */
+static inline void ll_lcdc_te_cnt_enable(LCD_IF_TypeDef *lcd, uint32_t en)
+{
+    MODIFY_REG(lcd->TE_CONF, LCD_IF_TE_CONF_CNT_EN,
+               en ? LCD_IF_TE_CONF_CNT_EN : 0UL);
+}
+
+/**
+ * @brief Clear the TE window counter (TE_CONF.CNT_CLR).
+ * @note Window mode only. CNT_CLR is a write-1 action; the read-modify-write
+ *       keeps every other TE_CONF field intact.
+ * @param[in] lcd LCD_IF instance pointer.
+ */
+static inline void ll_lcdc_te_cnt_clear(LCD_IF_TypeDef *lcd)
+{
+    SET_BIT(lcd->TE_CONF, LCD_IF_TE_CONF_CNT_CLR);
+}
+
+/**
  * @brief Get the TE current count (TE_STAT.TE_C_CNT).
  * @param[in] lcd LCD_IF instance pointer.
  * @return Current TE count.

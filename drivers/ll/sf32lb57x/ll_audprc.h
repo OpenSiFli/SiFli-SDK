@@ -846,6 +846,28 @@ static inline void ll_audprc_dac_set_ramp_l(AUDPRC_TypeDef *AUDPRCx, uint32_t en
 }
 
 /**
+ * @brief Set the DAC path mix mode (DAC_PATH_CFG3.MIX_MODE).
+ * @param[in] AUDPRCx AUDPRC instance pointer.
+ * @param[in] en      1 = enable, 0 = disable.
+ */
+static inline void ll_audprc_dac_set_mix_mode(AUDPRC_TypeDef *AUDPRCx, uint32_t en)
+{
+    MODIFY_REG(AUDPRCx->DAC_PATH_CFG3, AUDPRC_DAC_PATH_CFG3_MIX_MODE,
+               en ? AUDPRC_DAC_PATH_CFG3_MIX_MODE : 0UL);
+}
+
+/**
+ * @brief Set the DAC path mux mode (DAC_PATH_CFG3.MUX_MODE).
+ * @param[in] AUDPRCx AUDPRC instance pointer.
+ * @param[in] en      1 = enable, 0 = disable.
+ */
+static inline void ll_audprc_dac_set_mux_mode(AUDPRC_TypeDef *AUDPRCx, uint32_t en)
+{
+    MODIFY_REG(AUDPRCx->DAC_PATH_CFG3, AUDPRC_DAC_PATH_CFG3_MUX_MODE,
+               en ? AUDPRC_DAC_PATH_CFG3_MUX_MODE : 0UL);
+}
+
+/**
  * @brief Enable RX-to-TX loopback (ADC_PATH_CFG0.RX2TX_LOOPBACK).
  * @param[in] AUDPRCx AUDPRC instance pointer.
  */
@@ -1138,28 +1160,6 @@ static inline void ll_audprc_tx3_set_gain(AUDPRC_TypeDef *AUDPRCx, uint32_t gain
 {
     MODIFY_REG(AUDPRCx->TX_CH3_CFG, AUDPRC_TX_CH3_CFG_GAIN,
                MAKE_REG_VAL(gain, AUDPRC_TX_CH3_CFG_GAIN_Msk, AUDPRC_TX_CH3_CFG_GAIN_Pos));
-}
-
-/**
- * @brief Set the DAC path mix mode (DAC_PATH_CFG3.MIX_MODE).
- * @param[in] AUDPRCx AUDPRC instance pointer.
- * @param[in] en      1 = enable, 0 = disable.
- */
-static inline void ll_audprc_dac_set_mix_mode(AUDPRC_TypeDef *AUDPRCx, uint32_t en)
-{
-    MODIFY_REG(AUDPRCx->DAC_PATH_CFG3, AUDPRC_DAC_PATH_CFG3_MIX_MODE,
-               en ? AUDPRC_DAC_PATH_CFG3_MIX_MODE : 0UL);
-}
-
-/**
- * @brief Set the DAC path mux mode (DAC_PATH_CFG3.MUX_MODE).
- * @param[in] AUDPRCx AUDPRC instance pointer.
- * @param[in] en      1 = enable, 0 = disable.
- */
-static inline void ll_audprc_dac_set_mux_mode(AUDPRC_TypeDef *AUDPRCx, uint32_t en)
-{
-    MODIFY_REG(AUDPRCx->DAC_PATH_CFG3, AUDPRC_DAC_PATH_CFG3_MUX_MODE,
-               en ? AUDPRC_DAC_PATH_CFG3_MUX_MODE : 0UL);
 }
 
 #ifdef __cplusplus
