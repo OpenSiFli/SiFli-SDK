@@ -521,6 +521,27 @@ static void EPIC_DISABLE(EPIC_HandleTypeDef *hepic)
 
 static inline void EPIC_RUN(EPIC_HandleTypeDef *hepic)
 {
+#ifdef EPIC_SUPPORT_GREYSCALE
+    if (IS_REAL_INSTANCE(hepic->Instance))
+    {
+        uint32_t o_fmt = hepic->Instance->AHB_CTRL & EPIC_AHB_CTRL_O_FORMAT_Msk;
+        if ((EPIC_AHB_CTRL_O_FMT_GRAY8 == o_fmt)
+                || (EPIC_AHB_CTRL_O_FMT_GRAY4 == o_fmt)
+                || (EPIC_AHB_CTRL_O_FMT_GRAY2 == o_fmt)
+#ifdef EPIC_AHB_CTRL_O_FMT_F8
+                || (EPIC_AHB_CTRL_O_FMT_F8 == o_fmt)
+                || (EPIC_AHB_CTRL_O_FMT_F4 == o_fmt)
+                || (EPIC_AHB_CTRL_O_FMT_F2 == o_fmt)
+#endif /* EPIC_AHB_CTRL_O_FMT_F8 */
+           )
+        {
+            hepic->Instance->COMMAND = EPIC_COMMAND_RESET;
+            __DSB();
+            hepic->Instance->COMMAND = 0U;
+            __DSB();
+        }
+    }
+#endif /* EPIC_SUPPORT_GREYSCALE */
     //__asm("B .");
     hepic->Instance->COMMAND |= EPIC_COMMAND_START;
 }
