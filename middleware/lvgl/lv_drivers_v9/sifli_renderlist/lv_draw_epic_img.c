@@ -176,6 +176,12 @@ void lv_draw_epic_layer(lv_draw_task_t *draw_task, const lv_draw_image_dsc_t *dr
 /* The list consumes both the index plane and its palette after LVGL dispatch. */
 static void draw_indexed(lv_draw_task_t *task, const lv_draw_image_dsc_t *dsc, const lv_area_t *coords)
 {
+    if (dsc->skew_x || dsc->skew_y)
+    {
+        LV_LOG_WARN("EPIC: Indexed image skew is unsupported by the matrix engine");
+        return;
+    }
+
     drv_epic_render_buf *render_buf = render_list_get_current_buf();
     lv_area_t clip;
     if (!render_buf || !lv_area_intersect(&clip, &task->_real_area, &task->clip_area)) return;
