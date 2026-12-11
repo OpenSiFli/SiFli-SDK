@@ -359,7 +359,8 @@ static int bt_hfp_service_notify_event_handle(bt_app_notify_data_t *msg)
         }
         case BT_NOTIFY_HF_VOLUME_CHANGE:
         {
-            LOG_I("the remote phone want to change volume be: %d", msg->data[0]);
+            bt_notify_ag_at_arg_t *data = (bt_notify_ag_at_arg_t *)msg->data;
+            LOG_I("the remote phone want to change volume be: %d", data->payload[0]);
             break;
         }
         case BT_NOTIFY_HF_CALL_STATUS_UPDATE:
