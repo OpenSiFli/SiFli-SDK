@@ -415,7 +415,8 @@ typedef struct
     uint16_t lookup_table_size;  /**< Lookup table color numbers*/
 
     uint32_t dither_level : 2;  /**< Dither level for this layer, refer to #EPIC_DITHER_LEVEL_XXX */
-    uint32_t reserved  : 30;   /**< Reserved */
+    uint32_t reserved : 22;    /**< Reserved */
+    uint32_t filter_mask : 8;  /**< FILTER_MASK register value, shared by R, G and B when color filtering is enabled. */
     /** 4x5 color matrix (4 rows, 5 columns) :
      *
      *  | Ra    Rb    Rc   Rd   Re|
@@ -479,7 +480,8 @@ typedef struct
     uint16_t lookup_table_size;  /**< Lookup table color numbers, maximum is 'EPIC_MAX_LOOKUP_TABLE_CNT' */
 
     uint32_t dither_level : 2;  /**< Dither level for this layer, refer to #EPIC_DITHER_LEVEL_XXX */
-    uint32_t reserved  : 30;   /**< Reserved */
+    uint32_t reserved : 22;    /**< Reserved */
+    uint32_t filter_mask : 8;  /**< FILTER_MASK register value, shared by R, G and B when color filtering is enabled. */
     /** 4x5 color matrix (4 rows, 5 columns) :
      *
      *  | Ra    Rb    Rc   Rd   Re|

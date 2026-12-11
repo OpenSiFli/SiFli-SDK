@@ -1959,7 +1959,7 @@ static HAL_StatusTypeDef EPIC_ConfigLayer(EPIC_HandleTypeDef *hepic, EPIC_LAYER_
     else if (config->color_en)
     {
         layer_x->CFG |= EPIC_L0_CFG_FILTER_EN;
-        layer_x->FILTER = MAKE_REG_VAL(0x0, EPIC_L0_FILTER_FILTER_MASK_Msk, EPIC_L0_FILTER_FILTER_MASK_Pos)
+        layer_x->FILTER = MAKE_REG_VAL(config->filter_mask, EPIC_L0_FILTER_FILTER_MASK_Msk, EPIC_L0_FILTER_FILTER_MASK_Pos)
                           | MAKE_REG_VAL(config->color_r, EPIC_L0_FILTER_FILTER_R_Msk, EPIC_L0_FILTER_FILTER_R_Pos)
                           | MAKE_REG_VAL(config->color_g, EPIC_L0_FILTER_FILTER_G_Msk, EPIC_L0_FILTER_FILTER_G_Pos)
                           | MAKE_REG_VAL(config->color_b, EPIC_L0_FILTER_FILTER_B_Msk, EPIC_L0_FILTER_FILTER_B_Pos);
@@ -3125,7 +3125,7 @@ static HAL_StatusTypeDef EPIC_ConfigVideoLayer(EPIC_HandleTypeDef *epic_handle,
         else if (config->color_en)
         {
             Vlayer_x->CFG |= EPIC_VL_CFG_FILTER_EN;
-            Vlayer_x->FILTER = MAKE_REG_VAL(0x0, EPIC_VL_FILTER_FILTER_MASK_Msk, EPIC_VL_FILTER_FILTER_MASK_Pos)
+            Vlayer_x->FILTER = MAKE_REG_VAL(config->filter_mask, EPIC_VL_FILTER_FILTER_MASK_Msk, EPIC_VL_FILTER_FILTER_MASK_Pos)
                                | MAKE_REG_VAL(config->color_r, EPIC_VL_FILTER_FILTER_R_Msk, EPIC_VL_FILTER_FILTER_R_Pos)
                                | MAKE_REG_VAL(config->color_g, EPIC_VL_FILTER_FILTER_G_Msk, EPIC_VL_FILTER_FILTER_G_Pos)
                                | MAKE_REG_VAL(config->color_b, EPIC_VL_FILTER_FILTER_B_Msk, EPIC_VL_FILTER_FILTER_B_Pos);
@@ -4059,7 +4059,7 @@ static HAL_StatusTypeDef EPIC_ConfigMatrixTransLayer(EPIC_HandleTypeDef *hepic,
     else if (config->color_en)
     {
         layer_x->CFG |= EPIC_L0_CFG_FILTER_EN;
-        layer_x->FILTER = MAKE_REG_VAL(0x0, EPIC_L0_FILTER_FILTER_MASK_Msk, EPIC_L0_FILTER_FILTER_MASK_Pos)
+        layer_x->FILTER = MAKE_REG_VAL(config->filter_mask, EPIC_L0_FILTER_FILTER_MASK_Msk, EPIC_L0_FILTER_FILTER_MASK_Pos)
                           | MAKE_REG_VAL(config->color_r, EPIC_L0_FILTER_FILTER_R_Msk, EPIC_L0_FILTER_FILTER_R_Pos)
                           | MAKE_REG_VAL(config->color_g, EPIC_L0_FILTER_FILTER_G_Msk, EPIC_L0_FILTER_FILTER_G_Pos)
                           | MAKE_REG_VAL(config->color_b, EPIC_L0_FILTER_FILTER_B_Msk, EPIC_L0_FILTER_FILTER_B_Pos);
