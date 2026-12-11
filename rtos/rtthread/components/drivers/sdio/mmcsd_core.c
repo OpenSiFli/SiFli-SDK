@@ -714,12 +714,13 @@ void mmcsd_detect(void *param)
     {
         if (rt_mb_recv(&mmcsd_detect_mb, (rt_ubase_t *)&host, RT_WAITING_FOREVER) == RT_EOK)
         {
+            /* host->card is also cleared by other threads under this lock */
+            mmcsd_host_lock(host);
             if (host->card == RT_NULL)
             {
                 preferred = mmcsd_get_detect_mode(host);
                 detected = RT_FALSE;
 
-                mmcsd_host_lock(host);
                 mmcsd_power_up(host);
 
                 /* preferred type first; stop once a card of that type responds */
@@ -744,7 +745,6 @@ void mmcsd_detect(void *param)
             else
             {
                 /* card removed */
-                mmcsd_host_lock(host);
                 if (host->card->sdio_function_num != 0)
                 {
                     LOG_W("unsupport sdio card plug out!");
