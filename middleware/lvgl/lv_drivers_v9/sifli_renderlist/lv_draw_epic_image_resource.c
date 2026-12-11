@@ -97,8 +97,34 @@ static bool open_indexed(epic_image_resource_t *resource, const void *src, lv_dr
     return true;
 }
 
+/* A single shared compare mask can describe a closed RGB box only when
+ * all channels span equally sized, aligned power-of-two intervals. */
+static bool indexed_key_mask(const lv_image_colorkey_t *key, uint8_t *mask)
+{
+    lv_color_t low = key->low;
+    lv_color_t high = key->high;
+    uint8_t varying = low.red ^ high.red;
+    if ((varying & (varying + 1u)) != 0 ||
+        ((low.red | low.green | low.blue) & varying) != 0 ||
+        (low.red | varying) != high.red ||
+        (low.green | varying) != high.green ||
+        (low.blue | varying) != high.blue)
+        return false;
+
+    /* FILTER_MASK marks ignored bits; zero keeps exact RGB matching. */
+    *mask = varying;
+    return true;
+}
+
 static EPIC_LayerConfigTypeDef *indexed_prepare(const lv_draw_image_dsc_t *dsc)
 {
+    const lv_image_colorkey_t *key = dsc->colorkey;
+    uint8_t filter_mask = 0;
+    if (key && !indexed_key_mask(key, &filter_mask))
+    {
+        LV_LOG_WARN("EPIC: Indexed color key range cannot be represented by one RGB mask");
+        return NULL;
+    }
     size_t size = sizeof(epic_image_resource_t);
     if (dsc->recolor_opa > LV_OPA_MIN)
     {
@@ -144,6 +170,14 @@ static EPIC_LayerConfigTypeDef *indexed_prepare(const lv_draw_image_dsc_t *dsc)
         image->total_width = stride * 2u;
     }
     image->alpha = dsc->opa;
+    if (key)
+    {
+        image->color_en = true;
+        image->filter_mask = filter_mask;
+        image->color_r = key->low.red;
+        image->color_g = key->low.green;
+        image->color_b = key->low.blue;
+    }
 #ifdef EPIC_SUPPORT_COLOR_MATRIX
     if (dsc->recolor_opa > LV_OPA_MIN)
     {
