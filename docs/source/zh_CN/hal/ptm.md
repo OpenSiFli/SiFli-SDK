@@ -180,7 +180,7 @@ HAL_PTM_CoreStartMask(HAL_PTM_GetHandle(), (1U << 0) | (1U << 1), (1U << 0));
 
 ## 指令
 
-指令字由 `ptm_ins.h` 的宏生成，HAL 只负责装载与寄存器配置，不重新实现编码：
+指令字由 `ptm_ins.h` 的宏生成，HAL 只负责装载与寄存器配置，不重新实现编码。指令也可以写在 `.pasm` 文件里，由 [PTM 汇编器](ptm_asm.md) 在构建时生成数组。用宏写的程序如下：
 
 ```c
 static const uint32_t blink_code[] =

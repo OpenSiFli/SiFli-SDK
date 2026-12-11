@@ -149,7 +149,7 @@ myst_fence_as_directive = ["mermaid"]
 if "SF32LB55X" in tags:
     # HAL
     exclude_patterns = ["**/audcodec.md", "**/audprc.md", "**/atim.md", "**/facc.md", "**/fft.md", "**/hash.md", "**/mpi.md",
-                        "**/ptm.md"]
+                        "**/ptm.md", "**/ptm_asm.md"]
     # Drivers
     exclude_patterns += ["**/spi_flash_52x.md"]
     # App note
@@ -164,7 +164,7 @@ if "SF32LB55X" in tags:
 
 if "SF32LB58X" in tags:
     # HAL
-    exclude_patterns = ["**/hash.md", "**/psram.md", "**/qspi.md", "**/ptm.md"]
+    exclude_patterns = ["**/hash.md", "**/psram.md", "**/qspi.md", "**/ptm.md", "**/ptm_asm.md"]
     # Drivers
     exclude_patterns += ["**/spi_flash_52x.md"]
     # App note
@@ -179,7 +179,7 @@ if "SF32LB58X" in tags:
 
 if "SF32LB56X" in tags:
     # HAL
-    exclude_patterns = ["**/dsi.md", "**/psram.md", "**/qspi.md", "**/ptm.md"]
+    exclude_patterns = ["**/dsi.md", "**/psram.md", "**/qspi.md", "**/ptm.md", "**/ptm_asm.md"]
     # Drivers
     exclude_patterns += ["**/spi_flash_52x.md"]
     # App note
@@ -207,7 +207,7 @@ if "SF32LB57X" in tags:
 
 if "SF32LB52X" in tags:
     # HAL
-    exclude_patterns = ["**/busmon.md", "**/dsi.md", "**/facc.md", "**/fft.md", "**/nnacc.md", "**/psram.md", "**/qspi.md", "**/ptm.md"]
+    exclude_patterns = ["**/busmon.md", "**/dsi.md", "**/facc.md", "**/fft.md", "**/nnacc.md", "**/psram.md", "**/qspi.md", "**/ptm.md", "**/ptm_asm.md"]
     # Drivers
     exclude_patterns += ["**/spi_flash.md"]
     # App note

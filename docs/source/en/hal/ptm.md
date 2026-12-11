@@ -180,7 +180,7 @@ Constraints to keep in mind:
 
 ## Instructions
 
-The instruction words come from the `ptm_ins.h` macros; the HAL only loads them and configures the registers, it does not implement the encoding again:
+The instruction words come from the `ptm_ins.h` macros; the HAL only loads them and configures the registers, it does not implement the encoding again. The words can also be written in a `.pasm` file, which the [PTM assembler](ptm_asm.md) turns into an array during the build. With the macros, a program looks like this:
 
 ```c
 static const uint32_t blink_code[] =
