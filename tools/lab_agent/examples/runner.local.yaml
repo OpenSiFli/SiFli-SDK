@@ -38,6 +38,16 @@ testbed:
       port: COM13
       baud: 1000000
 
+    # The same board's additional UARTs, named by the role they serve (`lcpu`,
+    # `acpu`) and never by the UART instance. One physical port carries one
+    # stream (the main `console:` included): on 58X the LCPU and ACPU consoles
+    # share UART4, so that port can be named after only one of the two roles.
+    # A pytest case asks for one with `consoles: [lcpu]` and reads it through
+    # `dut.stream("lcpu")`; the name here is what that declaration is checked
+    # against before anything is built or flashed.
+    # consoles:
+    #   - {name: lcpu, port: COM7, baud: 1000000}
+
     # Connections gate `harness_config.fixture:` in a testcase; what the board
     # *can do* is the board's own declaration, in
     # `customer/boards/<board>/<core>/features.yaml`. A test is only scheduled

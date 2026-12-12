@@ -142,6 +142,38 @@ def dut_log_names(roles: Iterable[str]) -> Dict[str, str]:
     return names
 
 
+def console_log_names(names: Iterable[str], taken: Iterable[str] = ()) -> Dict[str, str]:
+    """One file name per named DUT console, in the order given.
+
+    Same rules as an instrument's: a name already used by a role log or a layer
+    log is skipped, and a name Windows resolves to a device is prefixed instead
+    of written. ``taken`` names files the caller already assigned (the role
+    logs), so a console called ``shell`` cannot overwrite the ``shell`` role's
+    transcript. Console names are allocated before instrument names, so an
+    instrument whose spec collides with a console yields to it.
+    """
+    names_out: Dict[str, str] = {}
+    used = {name.lower() for name in taken}
+    layer_names = {name.lower() for name in _RESERVED_LOG_NAMES}
+    for name in names:
+        safe = "".join(
+            char if char.isalnum() or char in "-_." else "-" for char in name
+        )
+        stem = (
+            f"console-{safe}"
+            if f"{safe}.log".lower() in layer_names or _is_reserved_stem(safe)
+            else safe
+        )
+        candidate = f"{stem}.log"
+        counter = 2
+        while candidate.lower() in used:
+            candidate = f"{stem}-{counter}.log"
+            counter += 1
+        used.add(candidate.lower())
+        names_out[name] = candidate
+    return names_out
+
+
 def instrument_log_name(spec: str) -> str:
     """The file name for a spec considered on its own.
 
@@ -223,6 +255,13 @@ class TestResult:
     #: opened is absent rather than written blank -- an empty log would claim a
     #: silent instrument.
     instrument_logs: Dict[str, str] = field(default_factory=dict)
+    #: Retained transcripts of the DUT's named consoles, keyed by role
+    #: (``lcpu``). Written next to ``device.log`` as ``<name>.log``.
+    #:
+    #: Same rule as ``instrument_logs``: only a console the backend opened is
+    #: present, so a harness that never used named consoles leaves this empty
+    #: rather than a set of blank files.
+    console_logs: Dict[str, str] = field(default_factory=dict)
     #: Evidence that could not be collected after the verdict, one line each.
     #:
     #: For an instrument console that could not be read back (agent error,
@@ -460,7 +499,8 @@ def instance_log_dir(out_dir: str, platform: str, instance_id: str) -> str:
 def write_instance_logs(out_dir: str, transcript: str, runner_log: str,
                         build_output: str = "",
                         instrument_logs: Optional[Dict[str, str]] = None,
-                        dut_logs: Optional[Dict[str, str]] = None) -> str:
+                        dut_logs: Optional[Dict[str, str]] = None,
+                        console_logs: Optional[Dict[str, str]] = None) -> str:
     """Write this instance's logs; return the directory.
 
     Each file is one layer's own words, verbatim -- no header, no separator --
@@ -470,6 +510,7 @@ def write_instance_logs(out_dir: str, transcript: str, runner_log: str,
         device.log    what the device said
         runner.log    what the harness made of it
         <role>.log    what one role of a paired run said (see below)
+        <name>.log    what one named DUT console said (see below)
         <fixture>.log what an instrument the test drove said (see below)
 
     ``build.log`` is written only when there is something to write: a test run
@@ -479,6 +520,11 @@ def write_instance_logs(out_dir: str, transcript: str, runner_log: str,
     ``dut_logs`` maps a role to its retained console transcript, so a failing
     pair can be read from both sides without re-running it. A single-DUT run
     passes none: its transcript is ``device.log``.
+
+    ``console_logs`` maps a named DUT console (``lcpu``) to its retained
+    transcript. Each becomes ``<name>.log`` beside ``device.log``, so the other
+    core's side of the conversation is readable without re-running the case.
+    Only a console the backend opened is passed here, never a blank one.
 
     ``instrument_logs`` maps a declared fixture spec to its retained console
     transcript. Each becomes ``<fixture>.log`` in the same directory as
@@ -511,8 +557,20 @@ def write_instance_logs(out_dir: str, transcript: str, runner_log: str,
         with open(path, "w", encoding="utf-8", errors="replace") as handle:
             handle.write(text)
 
+    consoles = console_logs or {}
+    console_names = console_log_names(
+        consoles, taken=set(role_names.values())
+    )
+    for name, text in consoles.items():
+        path = os.path.join(out_dir, console_names[name])
+        with open(path, "w", encoding="utf-8", errors="replace") as handle:
+            handle.write(text)
+
     logs = instrument_logs or {}
-    names = instrument_log_names(logs, taken=set(role_names.values()))
+    names = instrument_log_names(
+        logs,
+        taken=set(role_names.values()) | set(console_names.values()),
+    )
     for spec, text in logs.items():
         path = os.path.join(out_dir, names[spec])
         with open(path, "w", encoding="utf-8", errors="replace") as handle:
@@ -614,6 +672,15 @@ def _suite_to_dict(result: TestResult) -> Dict[str, Any]:
             for role, entry in result.duts.items()
         }
         suite["dut_logs"] = list(dut_log_names(result.dut_logs).values())
+    if result.console_logs:
+        # Names only, like every other transcript: the bytes live beside
+        # device.log. Role files are named first so a console cannot take one.
+        suite["console_logs"] = list(
+            console_log_names(
+                result.console_logs,
+                taken=set(dut_log_names(result.dut_logs).values()),
+            ).values()
+        )
     if result.out_dir:
         suite["out_dir"] = result.out_dir
     if result.stage:
@@ -636,7 +703,8 @@ def _suite_to_dict(result: TestResult) -> Dict[str, Any]:
         # instrument cannot take a role's file.
         names = instrument_log_names(
             result.instrument_logs,
-            taken=set(dut_log_names(result.dut_logs).values()),
+            taken=set(dut_log_names(result.dut_logs).values())
+            | set(console_log_names(result.console_logs).values()),
         )
         suite["instrument_logs"] = [names[spec] for spec in result.instrument_logs]
 

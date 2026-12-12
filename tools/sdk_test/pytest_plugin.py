@@ -29,6 +29,7 @@ from typing import Dict
 from typing import Iterator
 from typing import List
 from typing import Optional
+from typing import Tuple
 from typing import Union
 
 import pytest
@@ -42,6 +43,7 @@ from .fixtures import parse_fixture_ref
 from .harness.pytest import ENV_AGENT_URL
 from .harness.pytest import ENV_BUILD_DIR
 from .harness.pytest import ENV_CASE_ID
+from .harness.pytest import ENV_CONSOLES
 from .harness.pytest import ENV_DATA_FILE
 from .harness.pytest import ENV_DUTS_FILE
 from .harness.pytest import ENV_FIXTURES
@@ -57,6 +59,63 @@ from .usb_host import UsbHostUnavailable
 
 #: Default budget for a single `expect`, in seconds.
 DEFAULT_EXPECT_TIMEOUT = 10.0
+
+
+class _DutSession:
+    """Console state shared by the root DUT and every ``stream()`` view of it.
+
+    A reset has to start a fresh observation window on *every* console the test
+    case declared -- the main one and each named one -- because a view left at
+    its old cursor can satisfy a post-reset expectation from pre-reset text.
+    The reset cursor of each console therefore lives here rather than on an
+    individual view, and a view created after a reset starts there instead of
+    replaying the retained transcript.
+    """
+
+    def __init__(self, console_names: Tuple[str, ...] = ()) -> None:
+        #: The named consoles this test case declared (``lcpu``, ``acpu``).
+        self.console_names = tuple(console_names)
+        #: Every view of this DUT, keyed by the stream it reads: the root under
+        #: ``"dut"``, a named view under ``"dut:<name>"``.
+        self.views: Dict[str, "Dut"] = {}
+        #: Absolute cursor each console was advanced to by the last reset. A
+        #: view created afterwards starts here. An entry is absent before the
+        #: first reset, when a new view reads the retained boot transcript from
+        #: zero as documented.
+        self.reset_cursors: Dict[str, int] = {}
+
+    def streams(self) -> List[str]:
+        """The stream name of every console a reset must advance."""
+        return ["dut"] + [f"dut:{name}" for name in self.console_names]
+
+    def register(self, stream: str, view: "Dut") -> None:
+        self.views[stream] = view
+
+    def view(self, name: str) -> Optional["Dut"]:
+        """The view for ``name``, or ``None`` if it was never created."""
+        return self.views.get(f"dut:{name}")
+
+    def reset(self, client: LabAgentClient, testbed_id: str) -> None:
+        """Advance every console of this DUT, then reset the board.
+
+        The consoles are drained before the board is reset so that a view which
+        only reads afterwards begins at the reset, not at the transcript the
+        reset declared out of scope. The order is load-bearing: resetting first
+        would leave the new boot output indistinguishable from what arrived
+        before it.
+        """
+        for stream in self.streams():
+            view = self.views.get(stream)
+            console = (
+                view.console
+                if view is not None
+                else client.console_for(testbed_id, stream=stream)
+            )
+            self.reset_cursors[stream] = console.skip_to_end()
+        for view in self.views.values():
+            view._buffer = ""
+            view._cursor = 0
+        client.reset(testbed_id)
 
 
 class Dut:
@@ -75,7 +134,10 @@ class Dut:
         platform: Optional[str] = None,
         build_dir: Optional[str] = None,
         case_id: Optional[str] = None,
-        role: Optional[str] = None,
+        role: str = "dut",
+        console_names: Tuple[str, ...] = (),
+        session: Optional[_DutSession] = None,
+        console_stream: str = "dut",
     ) -> None:
         self.console = console
         self._client = client
@@ -83,10 +145,19 @@ class Dut:
         self.platform = platform
         self.build_dir = build_dir
         self.case_id = case_id
-        #: The role this board plays in a paired run, or ``None`` for a
-        #: single-DUT one. It prefixes a failure message, because two device
-        #: transcripts read one after the other otherwise look alike.
+        #: The role this board plays in a paired run, or ``"dut"`` for a
+        #: single-DUT one. A role other than ``"dut"`` prefixes a failure
+        #: message, because two device transcripts read one after the other
+        #: otherwise look alike.
         self.role = role
+        #: The named consoles this test case declared (``lcpu``, ``acpu``).
+        #: :meth:`stream` may only address these; the runner opened each one on
+        #: the agent before the reset, so reading them costs no extra setup.
+        self.console_names = tuple(console_names)
+        #: The console state shared with the root DUT and its views, so a reset
+        #: on any of them starts every console over.
+        self._session = session or _DutSession(console_names)
+        self._session.register(console_stream, self)
         self._sent: List[str] = []
         #: Everything read so far, and how much of it earlier expectations have
         #: already accounted for. One buffer for the whole session, walked by a
@@ -102,6 +173,56 @@ class Dut:
         suite that replaced it would be talking to a different testbed.
         """
         return self._client
+
+    def stream(self, name: str) -> "Dut":
+        """Another console of the same DUT, addressed by the role it serves.
+
+        ``dut.stream("lcpu")`` returns a :class:`Dut` with the same IO and
+        assertion methods, attached to a different serial port of the board.
+        The runner opened that port before the reset, so boot output the other
+        core printed is already in the agent's buffer.
+
+        Only a name the testcase declared in ``consoles:`` may be read: opening
+        a port the case did not claim would be a second, invisible requirement
+        that no pre-build check could catch. The view shares its client,
+        coordinates and reset state with ``dut`` but keeps its own buffer and
+        forward-only cursor, so reading one core never consumes what the other
+        said. A view first created after a reset starts at that reset instead of
+        replaying the retained transcript.
+        """
+        if name not in self.console_names:
+            available = ", ".join(self.console_names) or "none"
+            raise RuntimeError(
+                f'unknown DUT console "{name}": this test case declared '
+                f"{available}. Add it to the testcase's `consoles:` list first; "
+                "the runner opens declared consoles before the reset."
+            )
+        cached = self._session.view(name)
+        if cached is not None:
+            return cached
+        if self._client is None or not self.testbed_id:
+            raise RuntimeError(
+                f'stream("{name}") needs a Lab Agent connection; this DUT was '
+                "built without one"
+            )
+        stream = f"dut:{name}"
+        console = self._client.console_for(self.testbed_id, stream=stream)
+        reset_cursor = self._session.reset_cursors.get(stream)
+        if reset_cursor is not None:
+            console.reposition(reset_cursor)
+        view = Dut(
+            console=console,
+            client=self._client,
+            testbed_id=self.testbed_id,
+            platform=self.platform,
+            build_dir=self.build_dir,
+            case_id=self.case_id,
+            role=name,
+            console_names=self.console_names,
+            session=self._session,
+            console_stream=stream,
+        )
+        return view
 
     # -- io ------------------------------------------------------------------
 
@@ -180,7 +301,9 @@ class Dut:
                 return match.group(0)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                prefix = f"{self.role}: " if self.role else ""
+                # The main DUT keeps the message it always had; a paired role or
+                # a named console says which stream went quiet.
+                prefix = f"{self.role}: " if self.role and self.role != "dut" else ""
                 raise AssertionError(
                     f"{prefix}expected /{pattern}/ within {timeout:.0f}s.\n"
                     f"--- device said ---\n"
@@ -217,21 +340,25 @@ class Dut:
     # -- control -------------------------------------------------------------
 
     def reset(self) -> None:
-        """Ask the Lab Agent to reset the board.
+        """Ask the Lab Agent to reset the board and start every console over.
 
         On a bench with a probe this reboots the board; on an ``auto`` or
-        ``manual`` bench the agent does nothing, and only this side's cursor is
-        advanced to start a fresh observation window. The console stays open
+        ``manual`` bench the agent does nothing, and only this side's cursors
+        are advanced to start a fresh observation window. The console stays open
         either way, so boot output after a probe reset is captured rather than
         raced -- but a bench without a probe cannot bring back output that was
         already missed; see the autotest guide.
+
+        The window is reset on *every* console of the DUT -- the main one and
+        each name the testcase declared -- not only the view this was called on,
+        so no view can satisfy a post-reset expectation from pre-reset text. A
+        view created afterwards begins at the same point.
         """
         if self._client is None or not self.testbed_id:
             raise RuntimeError(
                 "reset() needs a Lab Agent connection; this DUT was built without one"
             )
-        self.drain()
-        self._client.reset(self.testbed_id)
+        self._session.reset(self._client, self.testbed_id)
 
     def flush_console(self) -> str:
         """Force a console read and return an empty string (readability alias)."""
@@ -461,6 +588,7 @@ def dut() -> Union[Dut, DutGroup]:
         platform=os.environ.get(ENV_PLATFORM),
         build_dir=os.environ.get(ENV_BUILD_DIR),
         case_id=os.environ.get(ENV_CASE_ID),
+        console_names=_declared_consoles(),
     )
 
 
@@ -602,6 +730,31 @@ def _declared_fixtures() -> List[str]:
             f"{ENV_FIXTURES} must be a JSON array of fixture specs, got {raw!r}"
         )
     return [str(entry) for entry in decoded]
+
+
+def _declared_consoles() -> Tuple[str, ...]:
+    """The DUT console names this test case declared, from the environment.
+
+    Same format and the same reasoning as :func:`_declared_fixtures`: a JSON
+    array, and a malformed value is an error rather than an empty list, because
+    reading it as "no consoles" would turn a runner bug into a suite that cannot
+    reach a console the test asked for.
+    """
+    raw = os.environ.get(ENV_CONSOLES, "")
+    if not raw:
+        return ()
+    try:
+        decoded = json.loads(raw)
+    except ValueError as exc:
+        raise RuntimeError(
+            f"{ENV_CONSOLES} is not valid JSON ({raw!r}); the runner writes this "
+            "variable, so a hand-rolled value is a mistake"
+        ) from exc
+    if not isinstance(decoded, list):
+        raise RuntimeError(
+            f"{ENV_CONSOLES} must be a JSON array of console names, got {raw!r}"
+        )
+    return tuple(str(entry) for entry in decoded)
 
 
 def _make_instrument_fixture(name: str, factory):

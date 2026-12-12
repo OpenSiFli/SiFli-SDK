@@ -838,9 +838,10 @@ def redact_result(result: Any, secrets: Iterable[str]) -> None:
 
     The logs and the report are projections of these fields, so doing it here --
     before anything is written -- covers ``device.log``, ``runner.log``,
-    ``<role>.log``, ``<fixture>.log``, ``sifli.json`` and ``sifli.xml`` at once.
-    It also covers the failure path, where an ``expect`` timeout folds the
-    device transcript into the assertion message.
+    ``<role>.log``, ``<name>.log`` (a named DUT console), ``<fixture>.log``,
+    ``sifli.json`` and ``sifli.xml`` at once. It also covers the failure path,
+    where an ``expect`` timeout folds the device transcript into the assertion
+    message.
     """
     if not secrets:
         return
@@ -848,7 +849,7 @@ def redact_result(result: Any, secrets: Iterable[str]) -> None:
         value = getattr(result, name, "")
         if isinstance(value, str) and value:
             setattr(result, name, redact_text(value, secrets))
-    for name in ("instrument_logs", "dut_logs"):
+    for name in ("instrument_logs", "dut_logs", "console_logs"):
         logs = getattr(result, name, None)
         if isinstance(logs, dict):
             for key, value in list(logs.items()):

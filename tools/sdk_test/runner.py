@@ -43,9 +43,13 @@ from .discovery import discover
 from .errors import BackendError
 from .errors import BuildError
 from .errors import DiscoveryError
+from .errors import LabAgentError
+from .errors import MatchError
 from .errors import SdkTestError
 from .fixture_types import default_fixture_types
+from .fixtures import console_gap
 from .fixtures import strict_fixture_types
+from .fixtures import testbeds_from_descriptions
 from .fixtures import unregistered_fixture_types
 from .harness import RunContext
 from .harness import run as run_harness
@@ -281,6 +285,25 @@ class FilteredRun:
     @property
     def id(self) -> str:
         return self.instance.id
+
+
+def console_check_targets(planned: List[PlannedRun]) -> List[PlannedRun]:
+    """The runs whose named consoles the pre-check would ask the lab about.
+
+    A host platform has no agent and no serial port, and a case the testcase
+    marked ``skip`` or ``build_only`` will not use the console it declared, so
+    none of those can be a console error. Both the pre-check and the caller
+    that turns an unreachable agent into per-run errors select their runs here,
+    so the two cannot drift apart.
+    """
+    return [
+        run
+        for run in planned
+        if run.instance.consoles
+        and not run.instance.skip
+        and not run.instance.build_only
+        and run.backend == "board"
+    ]
 
 
 class TestRunner:
@@ -755,6 +778,104 @@ class TestRunner:
         runs, _turned_away = self.plan_with_filtered()
         return runs
 
+    def check_console_offers(
+        self, planned: List[PlannedRun], *, strict: bool = True
+    ) -> Dict[int, str]:
+        """Check a run's named DUT consoles against the lab's wiring.
+
+        ``consoles: [lcpu]`` is a requirement on one board's wiring, and which
+        board that is only the lab knows. Asking ``GET /testbeds`` here -- before
+        any build, allocation or flash -- is what turns "the suite died in its
+        first test opening COM7" into "this platform has no lcpu console".
+
+        Only board runs are asked about: a host platform has no agent and no
+        serial port, and a case the testcase marked ``skip`` or ``build_only``
+        will not use the console it declared. A paired test cannot get here --
+        discovery refuses ``consoles`` beside ``dut``.
+
+        ``strict`` is what ``test plan`` uses: a plan is a question about the
+        whole selection, so one unhostable run makes the answer "no". A real run
+        uses ``strict=False`` and records the unhostable runs as per-case errors,
+        so the rest of the selection still builds and runs.
+
+        :returns: run id (``id(run)``) -> message, for the runs that cannot be
+            hosted; empty when every run is fine.
+        :raises MatchError: ``strict`` and at least one run cannot be hosted.
+        :raises LabAgentError: the agent could not be reached or answered badly.
+        """
+        wanted = console_check_targets(planned)
+        if not wanted:
+            return {}
+
+        testbeds = testbeds_from_descriptions(self._agent().testbeds())
+
+        unmet: List[PlannedRun] = []
+        messages: Dict[int, str] = {}
+        for run in wanted:
+            failed = False
+            problems: List[str] = []
+            checks = (
+                list(run.platforms.items()) if run.platforms else [("", run.platform)]
+            )
+            for role, platform in checks:
+                prefix = f'role "{role}": ' if role else ""
+                gap = console_gap(run.instance.consoles, platform, testbeds)
+                if gap is None:
+                    continue
+                failed = True
+                if gap.split:
+                    names = ", ".join(run.instance.consoles)
+                    problems.append(
+                        f"{prefix}no single testbed on {platform} declares all "
+                        f"consoles: {names}"
+                    )
+                    self._echo(
+                        f"case {run.id}: {prefix}no single testbed on {platform} "
+                        f"declares all consoles: {names}"
+                    )
+                    continue
+                for name in gap.unoffered:
+                    problems.append(
+                        f"{prefix}needs console {name}, no testbed on {platform} "
+                        "declares it"
+                    )
+                    self._echo(
+                        f"case {run.id}: {prefix}needs console {name}, no "
+                        f"testbed on {platform} declares it"
+                    )
+            if failed:
+                unmet.append(run)
+                messages[id(run)] = f'"{run.id}": ' + "; ".join(problems)
+
+        if not unmet:
+            return {}
+
+        # Both sides, as the fixture pre-check does: the reader can tell a lab
+        # that never wired the console from a test that spelled its name wrong.
+        seen: List[str] = []
+        for run in unmet:
+            platforms = list(run.platforms.values()) if run.platforms else [run.platform]
+            for platform in platforms:
+                if platform in seen:
+                    continue
+                seen.append(platform)
+                self._echo(f"platform {platform} consoles:")
+                on_platform = [
+                    testbed for testbed in testbeds if testbed.platform == platform
+                ]
+                if not on_platform:
+                    self._echo("  (no testbed on this platform)")
+                for testbed in on_platform:
+                    offered = ", ".join(sorted(testbed.consoles)) or "none"
+                    self._echo(f"  {testbed.id}: {offered}")
+
+        if strict:
+            raise MatchError(
+                f"console pre-check: {len(unmet)} run(s) need a DUT console the "
+                "lab does not declare"
+            )
+        return messages
+
     # -- running -------------------------------------------------------------
 
     def _agent(self) -> LabAgentClient:
@@ -1065,7 +1186,36 @@ class TestRunner:
                 result.capture_warnings.append(
                     f"per-role transcripts unavailable: {exc}"
                 )
+        self._capture_console_transcripts(session, result, planned)
         self._capture_instrument_transcripts(session, result, planned)
+
+    def _capture_console_transcripts(
+        self, session: Any, result: TestResult, planned: "PlannedRun"
+    ) -> None:
+        """Capture each named DUT console the backend opened, before release.
+
+        The reads go from cursor zero, like the instrument transcripts: the
+        agent keeps the whole stream's buffer and drops it on close, so this is
+        the last moment it can be read. A console the run did not open (a
+        harness that does not use them, or a session that failed before opening
+        it) is skipped -- a blank file would claim a silent core.
+        """
+        reader = getattr(session, "console_transcript", None)
+        if reader is None:
+            return
+        opened = getattr(session, "consoles", None) or {}
+        for name in planned.instance.consoles:
+            if name not in opened:
+                continue
+            try:
+                text = reader(name)
+            except Exception as exc:  # noqa: BLE001 - evidence, not the verdict
+                result.capture_warnings.append(
+                    f"{name}: console transcript unavailable: {exc}"
+                )
+                continue
+            if text is not None:
+                result.console_logs[name] = text
 
     def _capture_instrument_transcripts(
         self, session: Any, result: TestResult, planned: "PlannedRun"
@@ -1121,6 +1271,7 @@ class TestRunner:
                 build_output=result.build_output,
                 instrument_logs=result.instrument_logs,
                 dut_logs=result.dut_logs,
+                console_logs=result.console_logs,
             )
             result.out_dir = planned.out_dir
         except OSError as exc:
@@ -1294,6 +1445,27 @@ class TestRunner:
             plan.append((instance, planned_runs, filtered, None, started))
 
         scheduled = [(instance, run) for instance, runs, _, _, _ in plan for run in runs]
+        # Before the manifest and long before any build: a console the lab does
+        # not declare is a wiring answer, not something to discover while
+        # holding a bench. Only cases that will use one contact the agent.
+        #
+        # `strict=False`: the unhostable runs are recorded below as per-case
+        # errors, so one case with a mistyped console name does not stop the
+        # rest of the selection from building and running.
+        #
+        # The same holds when the agent cannot answer at all: every run whose
+        # consoles would have been checked becomes a plan-stage error, and the
+        # rest -- host and build-only cases, and the report -- still happen.
+        scheduled_runs = [run for _instance, run in scheduled]
+        try:
+            console_errors = self.check_console_offers(
+                scheduled_runs, strict=False
+            )
+        except LabAgentError as exc:
+            console_errors = {
+                id(run): f'"{run.id}": cannot check consoles: {exc}'
+                for run in console_check_targets(scheduled_runs)
+            }
         # The pairs planning refused, handed to the manifest so the opening
         # block accounts for them. They are results too -- recorded below as
         # skips, and counted by the closing summary -- so a manifest that named
@@ -1367,7 +1539,20 @@ class TestRunner:
                     f"[{done}/{total}] {planned.instance.id}  "
                     f"({planned.platform_label}, {planned.instance.harness})"
                 ))
-                result = self.run_one(planned)
+                console_error = console_errors.get(id(planned))
+                if console_error is not None:
+                    # A console the lab does not declare is this run's problem,
+                    # not the selection's: record it and keep going.
+                    result = TestResult(
+                        id=planned.instance.id,
+                        status=ERROR,
+                        duration=0.0,
+                        message=console_error,
+                        stage=report.STAGE_PLAN,
+                        platform=planned.platform_label,
+                    )
+                else:
+                    result = self.run_one(planned)
                 # And the verdict here, not only in the closing summary: a run
                 # that takes an hour should not withhold every result until the
                 # end of it.

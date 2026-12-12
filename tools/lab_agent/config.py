@@ -172,6 +172,33 @@ class RunnerConfig:
                     f'{testbed.id}: console port "{testbed.console.port}" is not a COM port '
                     "(expected on Windows)"
                 )
+            named_ports: Dict[str, str] = {}
+            for name, named in testbed.consoles.items():
+                # The binding parser already refuses these; rechecking here
+                # covers a config assembled in code, and reports it at startup
+                # rather than as an open failing halfway through a run.
+                if not str(named.port).strip():
+                    warnings.append(
+                        f'{testbed.id}: console "{name}" has no port'
+                    )
+                elif testbed.console is not None and _same_port(
+                    named.port, testbed.console.port
+                ):
+                    warnings.append(
+                        f'{testbed.id}: console "{name}" is on "{named.port}", '
+                        "the same port as the main console; one physical port "
+                        "carries one stream"
+                    )
+                else:
+                    key = str(named.port).strip().casefold()
+                    if key in named_ports:
+                        warnings.append(
+                            f'{testbed.id}: console "{name}" and console '
+                            f'"{named_ports[key]}" are both on "{named.port}"; '
+                            "one physical port carries one stream"
+                        )
+                    else:
+                        named_ports[key] = name
             if os.name != "nt" and any(
                 connection.fixture.name == USB_HOST_FIXTURE
                 for connection in testbed.connections
@@ -283,12 +310,48 @@ def _resolve_serial_port(port: Any, where: str) -> str:
     return matches[0]
 
 
+def _same_port(first: Any, second: Any) -> bool:
+    """Port equality as the OS sees it: case-insensitive, trimmed."""
+    return str(first).strip().casefold() == str(second).strip().casefold()
+
+
+def _check_resolved_console_ports(testbed: TestBed, source: str) -> None:
+    """Refuse two streams on one physical port, after descriptors are resolved.
+
+    The binding parser compares the written values, which cannot see that
+    ``DUT-SERIAL`` and ``COM7`` are the same device. This runs after resolution,
+    where every port is a concrete name.
+    """
+    seen: Dict[str, str] = {}
+    if testbed.console is not None:
+        port = str(testbed.console.port).strip()
+        if port:
+            seen[port.casefold()] = "the main console"
+    for name, console in testbed.consoles.items():
+        port = str(console.port).strip()
+        if not port:
+            # `check()` reports the missing port; there is nothing to collide.
+            continue
+        key = port.casefold()
+        if key in seen:
+            raise ConfigError(
+                f'{source}: testbed "{testbed.id}" console "{name}" and '
+                f'{seen[key]} both resolve to "{port}"; one physical port '
+                "carries one stream"
+            )
+        seen[key] = f'console "{name}"'
+
+
 def _resolve_testbed_serial_ports(testbeds: List[TestBed], source: str) -> None:
     """Resolve DUT, fixture, and flash serial ports after parsing the binding."""
     for testbed in testbeds:
         if testbed.console is not None:
             where = f'{source}: testbed "{testbed.id}" console.port'
             testbed.console.port = _resolve_serial_port(testbed.console.port, where)
+        for name, console in testbed.consoles.items():
+            where = f'{source}: testbed "{testbed.id}" consoles[{name}].port'
+            console.port = _resolve_serial_port(console.port, where)
+        _check_resolved_console_ports(testbed, source)
         flash = testbed.runner_option("flash")
         if (
             isinstance(flash, dict)

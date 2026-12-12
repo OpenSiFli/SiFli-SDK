@@ -495,6 +495,17 @@ class RemoteConsole:
         """Absolute offset of the oldest byte not yet returned to a caller."""
         return self._cursor
 
+    def reposition(self, cursor: int) -> None:
+        """Start the next read at an absolute ``cursor`` without reading anything.
+
+        Used by a view created after a reset: the agent retains the transcript
+        from stream start, and this is how the view skips the part a reset
+        already declared out of scope.
+        """
+        if isinstance(cursor, bool) or not isinstance(cursor, int) or cursor < 0:
+            raise ValueError(f"cursor must be a non-negative int, got {cursor!r}")
+        self._cursor = cursor
+
     def read(self, timeout: float = 1.0) -> str:
         """Return text received after the last read; ``""`` if nothing arrived."""
         data, self._cursor = self._client.console_read(

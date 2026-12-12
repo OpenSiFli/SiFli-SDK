@@ -417,7 +417,8 @@ tests:
 
 Other usable fields: `platform_allow` / `platform_exclude` / `integration_platforms` /
 `depends_on` (matches the instance types declared in the board's `features.yaml`, see section 8) / `extra_args` (passed through to scons) /
-`skip` / `build_only` / `project_dir`.
+`skip` / `build_only` / `project_dir` / `consoles` (the board's extra consoles a pytest suite
+reads, see "A second console on the same DUT" in section 6).
 
 **These fields are not all in the same state**, and it is worth knowing that before you write them — several are accepted by the schema but read by no code:
 
@@ -725,6 +726,7 @@ This variable is supplied by `sdk.py test run`; a pytest suite started manually 
 
 Available methods: `expect(regex, timeout)`, `send_line()`, `write()`, `read()`, `drain()`,
 `reset()`, `expect_unity_test_output(timeout)`, `symbol(name)`, `read_memory(address, length)`,
+`stream(name)` (another console of the same board, see "A second console on the same DUT" below),
 plus `dut.testbed_id` / `dut.platform` / `dut.build_dir`.
 
 Two of them reach past the console. `dut.read_memory(address, length)` asks the lab's probe for
@@ -959,6 +961,93 @@ section "TODO：烧录/复位后的主机可见重枚举".
 **Full contract.** The HTTP endpoints, error codes, client API and the per-example check points are in
 [`docs/design/usb-host-observation.md`](../../../design/usb-host-observation.md). That file is a design record kept
 in the repository, not part of the published documentation site -- the same arrangement as `BT_PEER_DESIGN.md`.
+
+### A second console on the same DUT: `consoles:` and `dut.stream()` {#named-consoles}
+
+Some cases have to watch more than one UART of the **same** board: on a multicore part the HCPU
+reports on the main console while the LCPU (or ACPU) speaks on another. That is neither a second
+`dut` nor an instrument -- it is one more console of the board already under test, so it is
+declared on the testbed in the binding and read through the `dut` you already have.
+
+**The binding.** Name the extra console by the role it serves (`lcpu`, `acpu`), never by the UART
+instance. One physical port carries one stream, the main `console:` included, and on 58X the LCPU
+and ACPU consoles share UART4 -- so that port can be named after only one of the two roles, and
+the other role would need a different binding or board:
+
+```yaml
+testbed:
+  - id: sf32lb58-lcd_n16r32n1_qspi_01
+    platform: sf32lb58-lcd_n16r32n1_qspi
+    console: {port: COM6, baud: 1000000}        # main console (HCPU UART1)
+    consoles:
+      - {name: lcpu, port: COM7, baud: 1000000}  # LCPU UART4
+```
+
+A name is unique within the testbed and may not be `dut` (the main console's reserved stream
+name). A named console on a port already used by the main console or another named console is
+refused when the binding loads: two readers on one serial port split or drop bytes, so that is
+an error rather than a race.
+`python tools/lab_agent/runner.py -c <file> --list` shows the result as
+`consoles   : lcpu=COM7@1000000`.
+
+**The test case.** Declare what the suite needs. This is a requirement, not wiring, so it names
+the role and never a port:
+
+```yaml
+tests:
+  - id: data_service.pytest
+    harness: pytest
+    project_dir: project/hcpu
+    consoles: [lcpu]
+    harness_config:
+      pytest_root: pytest
+```
+
+`sdk.py test plan` and `sdk.py test run` check that declaration against the agent's `/testbeds`
+**before the build**: a platform whose testbeds do not declare `lcpu` is refused, with the
+consoles each of them does declare. `test plan` refuses the selection (listing every such case);
+`test run` records each such case as a plan-stage error and still builds and runs the rest, so one
+mistyped console name does not cost the other cases their run. Nothing is compiled or flashed
+for the case that cannot run. This is an existence check: on a platform with several testbeds,
+only one of them has to declare the console, and allocation may pick another one; that run then
+fails when the console is opened (after the build, before the reset). Leaving the field out is
+the old behaviour: the runner opens only the main console, and a suite that calls
+`dut.stream("lcpu")` is told at run time that the case never claimed it.
+For the worked example, the pre-check is
+`sdk.py test plan -T example/multicore -t data_service.pytest -p sf32lb58-lcd_n16r32n1_qspi`.
+
+**The suite.** `dut.stream(name)` returns a view with the same API as `dut` (`expect`, `read`,
+`drain`, `send_line`, ...) and its own buffer and forward-only cursor, so reading one core never
+consumes what the other said. A failed expectation is prefixed with the name (`lcpu: ...`):
+
+```python
+def test_trigger_from_lcpu_console(dut):
+    lcpu = dut.stream("lcpu")
+    lcpu.send_line("trigger")
+    dut.expect(r"data ntf:\d+", timeout=10)
+```
+
+Only a name the test case declared may be addressed. `harness_config.fixture` is still about
+instruments and may be combined with `consoles:`. Declare `consoles:` on a `pytest` case: the
+`console` and `unity` harnesses read one console by construction, and discovery refuses
+`consoles:` on them rather than ignoring it.
+`example/multicore/data_service/` is the worked example (typed `trigger` on the LCPU shell,
+asserted on the HCPU console).
+
+**Ordering and logs.** The backend opens the declared consoles right after the main one and
+**before the reset**, so on a bench that resets through the probe (`reset: jlink`) the other
+core's boot output is already in the agent's buffer when the suite starts. On an `auto` bench
+the image boots before any console is opened, and boot-time output may be missed -- the same is
+true of the main console. The main console is still `device.log`; each named console is written
+beside it as `<name>.log` (here `lcpu.log`), and goes through the same redaction.
+
+**Compatibility.** The protocol is not bumped (it stays 4): `consoles` is an additive field in
+`/testbeds`. An older SDK ignores it. A newer SDK on an older agent sees no consoles, and a case
+that declared one is refused at the plan/run pre-check rather than failing inside the suite.
+
+**One DUT only.** A paired case (`dut:` roles) cannot declare `consoles:` -- a named console
+belongs to one board and neither role has one it can address yet; discovery refuses that
+combination.
 
 ### Negative verification: do it before submitting
 
@@ -1440,6 +1529,7 @@ table marks which, so copying it will not go wrong.
 | `testbed[].id` | agent | The testbed's identifier within this run. It must not repeat within one file |
 | `testbed[].platform` | **agent** | **Decides whether a test case can land on this board.** Must match the `-p` value **exactly**; the framework never adds a core suffix here. Convention: use the board name without a core suffix in both places (`-p sf32lb52-lcd_a128r16`) — only the build directory gets `_hcpu` appended. If you do include a suffix, include it in both places (`-p <board>_hcpu` and `platform: <board>_hcpu`) |
 | `testbed[].console` | **agent** | `{port, baud}`. `baud` defaults to 1000000 (the SDK console is fixed at 1 Mbaud) |
+| `testbed[].consoles[]` | **agent** | `{name, port, baud}`: the same DUT's extra consoles, named by role (`lcpu`, `acpu`), not by UART instance. `dut` is reserved, and one physical port carries one stream. A pytest case asks for one with `consoles:` and reads it through `dut.stream(name)`; see section 6 |
 | `testbed[].connections[].fixture` | agent | **Only consulted when a test case writes `harness_config.fixture`**. Write `name`, or `name:param` (`spi_nor_flash:spi2`) to anchor it exactly |
 | `testbed[].connections[].pinmap` | none | Records how the wiring is done (which pin is CS/CLK). **No code consumes it yet**; writing it is for the hardware team to check the wiring against |
 | `testbed[].connections[].mux` | agent (validation only) | Of the form `mux_01.channel.3`; used only to check that the mux it references really is declared under `muxes:` |

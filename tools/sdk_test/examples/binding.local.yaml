@@ -35,6 +35,17 @@ testbed:
       # baud defaults to 1000000, the SDK console's rate; spelled out here so
       # the default is visible.
 
+    # The same board's other UARTs, named by the role they serve (`lcpu`,
+    # `acpu`), not by the UART instance. One physical port carries one stream,
+    # the main `console:` included; on 58X the LCPU and ACPU consoles share
+    # UART4, so a bench can name that port after only one of the two roles. A
+    # pytest case asks for one with `consoles: [lcpu]` and reads it through
+    # `dut.stream("lcpu")`; without that declaration the runner opens only the
+    # main console. `runner.py -c <this file> --list` prints them as
+    # `consoles   : lcpu=COM7@1000000`.
+    # consoles:
+    #   - {name: lcpu, port: COM7, baud: 1000000}
+
     # Gates `harness_config.fixture:` in a testcase. A connection states one
     # thing: this fixture is wired to this testbed. Two connections naming the
     # same fixture are an assertion that they are interchangeable, so a test

@@ -1052,6 +1052,192 @@ class TestInstrumentConsoles(LabTestCase):
         self.assertIn("ble_peer", str(caught.exception))
 
 
+class TestNamedDutConsoles(LabTestCase):
+    """``consoles:`` are the board's own extra consoles, not instruments.
+
+    They belong to the DUT, so no allocation has to declare them; the binding is
+    the gate. Each gets its own stream, cursor and log, addressed as
+    ``dut:<name>``.
+    """
+
+    NAMED_CONFIG = """
+    runner:
+      name: test-runner
+      host: 127.0.0.1
+      port: 0
+      console_poll: 0.01
+
+    testbed:
+      - id: tb58
+        platform: board_a
+        console:
+          port: COM6
+        consoles:
+          - {name: lcpu, port: COM7}
+          - {name: acpu, port: COM8, baud: 921600}
+        connections:
+          - fixture: spi_nor_flash:spi1
+    """
+
+    def runtime(self, **kwargs):
+        manager = self.make_manager(self.NAMED_CONFIG, **kwargs)
+        return manager, manager.get("tb58")
+
+    def test_a_named_console_round_trips_independently_of_the_main_one(self):
+        manager, runtime = self.runtime(named_script="rx: hello\r\n")
+        runtime.console_open("dut")
+        runtime.console_open("dut:lcpu")
+
+        data, cursor = runtime.console_read(0, 2.0, "dut:lcpu")
+        self.assertIn("rx: hello", data)
+        self.assertGreater(cursor, 0)
+
+        # The main console has its own (empty) stream: the named one does not
+        # leak into it.
+        self.assertEqual(runtime.console_read(0, 0.0, "dut")[0], "")
+
+        runtime.console_send_line("trigger", "dut:lcpu")
+        self.assertEqual(
+            manager.named_transports[("tb58", "lcpu")].sent, "trigger\r\n"
+        )
+        self.assertEqual(manager.transports["tb58"].sent, "")
+
+        runtime.console_close("dut:lcpu")
+        self.assertEqual(manager.named_transports[("tb58", "lcpu")].closed, 1)
+        # Closing the named console leaves the main one open.
+        self.assertTrue(runtime.describe()["console_open"])
+
+    def test_opening_is_idempotent_per_name(self):
+        manager, runtime = self.runtime()
+        runtime.console_open("dut:lcpu")
+        runtime.console_open("dut:lcpu")
+        self.assertEqual(manager.named_transports[("tb58", "lcpu")].opened, 1)
+        self.assertEqual(len(manager.named_transports), 1)
+
+    def test_a_named_console_needs_no_allocation(self):
+        # It is part of the DUT, not an instrument: the allocation gate that
+        # protects a fixture console does not apply.
+        manager, runtime = self.runtime()
+        self.assertIsNone(runtime.holder)
+        runtime.console_open("dut:lcpu")
+        self.assertEqual(manager.named_transports[("tb58", "lcpu")].opened, 1)
+        self.assertFalse(runtime.describe()["console_open"])  # main untouched
+
+    def test_an_undeclared_name_is_refused_with_the_known_ones(self):
+        _, runtime = self.runtime()
+        with self.assertRaises(TestbedError) as caught:
+            runtime.console_open("dut:gpu")
+        message = str(caught.exception)
+        self.assertIn("gpu", message)
+        self.assertIn("lcpu", message)
+        self.assertIn("acpu", message)
+
+    def test_an_empty_name_is_refused(self):
+        _, runtime = self.runtime()
+        with self.assertRaises(TestbedError) as caught:
+            runtime.console_open("dut:")
+        self.assertIn("needs a name", str(caught.exception))
+
+    def test_reading_an_unopened_named_console_is_reported(self):
+        _, runtime = self.runtime()
+        with self.assertRaises(TestbedError) as caught:
+            runtime.console_read(0, 0.0, "dut:lcpu")
+        self.assertIn("not open", str(caught.exception))
+
+    def test_describe_lists_the_declared_consoles(self):
+        _, runtime = self.runtime()
+        consoles = runtime.describe()["consoles"]
+        self.assertEqual(
+            consoles,
+            [
+                {"name": "acpu", "port": "COM8", "baud": 921600},
+                {"name": "lcpu", "port": "COM7", "baud": 1000000},
+            ],
+        )
+
+    def test_release_closes_the_named_consoles(self):
+        manager, runtime = self.runtime()
+        allocate_one(manager, {"testbed_id": "tb58"})
+        runtime.console_open("dut:lcpu")
+        runtime.console_open("dut:acpu")
+        manager.release_group("tb58")
+        self.assertEqual(manager.named_transports[("tb58", "lcpu")].closed, 1)
+        self.assertEqual(manager.named_transports[("tb58", "acpu")].closed, 1)
+
+    def test_a_fixture_stream_still_routes_to_the_instrument_path(self):
+        manager = self.make_manager(
+            """
+            runner:
+              name: test-runner
+              port: 0
+              console_poll: 0.01
+            testbed:
+              - id: tb
+                platform: board_a
+                console: {port: COM6}
+                consoles:
+                  - {name: lcpu, port: COM7}
+                connections:
+                  - fixture: ble_peer
+                    console: {port: COM99}
+            """,
+            fixture_script="msh />\r\n",
+        )
+        runtime = allocate_one(manager, {"testbed_id": "tb", "fixtures": ["ble_peer"]})
+        # The fixture path through the generic console verbs behaves exactly as
+        # fixture_console_* did: the allocation gate still applies.
+        runtime.console_open("ble_peer")
+        data, _ = runtime.console_read(0, 2.0, "ble_peer")
+        self.assertIn("msh", data)
+        runtime.console_write("diss help\r\n", "ble_peer")
+        self.assertIn("diss help", manager.fixture_transports["ble_peer"].sent)
+
+    @mock.patch.object(testbed_module, "SftoolTransport")
+    def test_sftool_refuses_a_flash_port_held_by_a_named_console(
+        self, sftool_transport
+    ):
+        manager = self.make_manager(
+            """
+            testbed:
+              - id: tb
+                platform: board_a
+                console: {port: COM6}
+                consoles:
+                  - {name: lcpu, port: COM7}
+                flash: {method: sftool, port: COM7}
+            """
+        )
+        runtime = manager.get("tb")
+        runtime.console_open("dut:lcpu")
+        with self.assertRaises(TestbedError) as caught:
+            runtime.flash("/tmp/build")
+        message = str(caught.exception)
+        self.assertIn("lcpu", message)
+        self.assertIn("download port", message)
+        sftool_transport.assert_not_called()
+
+    @mock.patch.object(testbed_module, "SftoolTransport")
+    def test_sftool_can_use_another_port_while_a_named_console_is_open(
+        self, sftool_transport
+    ):
+        manager = self.make_manager(
+            """
+            testbed:
+              - id: tb
+                platform: board_a
+                console: {port: COM6}
+                consoles:
+                  - {name: lcpu, port: COM7}
+                flash: {method: sftool, port: COM9}
+            """
+        )
+        runtime = manager.get("tb")
+        runtime.console_open("dut:lcpu")
+        runtime.flash("/tmp/build")
+        sftool_transport.assert_called_once_with(port="COM9", sftool=None)
+        sftool_transport.return_value.flash.assert_called_once_with("/tmp/build")
+
+
 class TestRelay(LabTestCase):
     def test_relay_control_fails_loudly_rather_than_silently_doing_nothing(self):
         # A silent no-op would let a test "pass" without the power cycle it

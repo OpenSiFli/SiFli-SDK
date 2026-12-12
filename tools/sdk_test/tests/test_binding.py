@@ -97,6 +97,166 @@ class TestConsoleValidation(SdkTestCase):
         self.assertIn("baud must be an integer", str(caught.exception))
 
 
+class TestNamedConsoles(SdkTestCase):
+    """``consoles:`` -- the DUT's second UART, named by role.
+
+    The main ``console:`` is what a console harness reads; a named entry is
+    addressed as ``dut:<name>``. These rules exist because two streams on one
+    physical port split or drop bytes, and because a name a test can address
+    must be unambiguous.
+    """
+
+    def document(self, consoles, console=None):
+        entry = {"id": "tb", "platform": "p"}
+        if console is not None:
+            entry["console"] = console
+        entry["consoles"] = consoles
+        return {"testbed": [entry]}
+
+    def test_named_consoles_are_parsed_by_name(self):
+        testbeds = binding.parse_binding(
+            self.document(
+                [
+                    {"name": "lcpu", "port": "COM7"},
+                    {"name": "acpu", "port": "COM8", "baud": 921600},
+                ],
+                console={"port": "COM6"},
+            )
+        )
+        consoles = testbeds[0].consoles
+        self.assertEqual(sorted(consoles), ["acpu", "lcpu"])
+        self.assertEqual(consoles["lcpu"].port, "COM7")
+        self.assertEqual(consoles["lcpu"].baud, 1000000)  # the shared default
+        self.assertEqual(consoles["acpu"].baud, 921600)
+
+    def test_a_testbed_without_named_consoles_has_an_empty_map(self):
+        self.assertEqual(binding.parse_binding(MINIMAL)[0].consoles, {})
+
+    def test_the_instances_console_requirement_defaults_to_empty(self):
+        from sdk_test.model import TestInstance
+
+        instance = TestInstance(
+            id="t", testsuite_root="/s", testcase_dir="/s/d", tests_key="t"
+        )
+        self.assertEqual(instance.consoles, ())
+        self.assertEqual(
+            TestInstance(
+                id="t",
+                testsuite_root="/s",
+                testcase_dir="/s/d",
+                tests_key="t",
+                consoles=("lcpu",),
+            ).consoles,
+            ("lcpu",),
+        )
+
+    def test_consoles_must_be_a_list(self):
+        with self.assertRaises(BindingError) as caught:
+            binding.parse_binding(self.document({"name": "lcpu", "port": "COM7"}))
+        message = str(caught.exception)
+        self.assertIn("testbed[0].consoles", message)
+        self.assertIn("list", message)
+
+    def test_an_entry_must_be_a_mapping(self):
+        with self.assertRaises(BindingError) as caught:
+            binding.parse_binding(self.document(["COM7"]))
+        self.assertIn("testbed[0].consoles[0]", str(caught.exception))
+
+    def test_a_missing_name_is_reported(self):
+        with self.assertRaises(BindingError) as caught:
+            binding.parse_binding(self.document([{"port": "COM7"}]))
+        self.assertIn('non-empty "name"', str(caught.exception))
+
+    def test_an_empty_name_is_reported(self):
+        with self.assertRaises(BindingError) as caught:
+            binding.parse_binding(self.document([{"name": "  ", "port": "COM7"}]))
+        self.assertIn('non-empty "name"', str(caught.exception))
+
+    def test_the_reserved_name_dut_is_rejected(self):
+        with self.assertRaises(BindingError) as caught:
+            binding.parse_binding(self.document([{"name": "dut", "port": "COM7"}]))
+        message = str(caught.exception)
+        self.assertIn('"dut"', message)
+        self.assertIn("reserved", message)
+
+    def test_duplicate_names_are_rejected(self):
+        with self.assertRaises(BindingError) as caught:
+            binding.parse_binding(
+                self.document(
+                    [
+                        {"name": "lcpu", "port": "COM7"},
+                        {"name": "lcpu", "port": "COM8"},
+                    ]
+                )
+            )
+        self.assertIn('duplicate console name "lcpu"', str(caught.exception))
+
+    def test_a_missing_port_is_reported(self):
+        with self.assertRaises(BindingError) as caught:
+            binding.parse_binding(self.document([{"name": "lcpu", "baud": 9600}]))
+        self.assertIn('needs a "port"', str(caught.exception))
+
+    def test_a_non_integer_baud_is_reported(self):
+        with self.assertRaises(BindingError) as caught:
+            binding.parse_binding(
+                self.document([{"name": "lcpu", "port": "COM7", "baud": "fast"}])
+            )
+        self.assertIn("baud must be an integer", str(caught.exception))
+
+    def test_an_unknown_key_is_rejected_with_the_known_ones_listed(self):
+        # Unlike the testbed entry, a console entry has no runner-owned keys: a
+        # typo such as `badu` would otherwise leave the console at the default
+        # rate and surface as garbled output much later.
+        with self.assertRaises(BindingError) as caught:
+            binding.parse_binding(
+                self.document([{"name": "lcpu", "port": "COM7", "badu": 9600}])
+            )
+        message = str(caught.exception)
+        self.assertIn("badu", message)
+        for key in ("name", "port", "baud"):
+            self.assertIn(key, message)
+
+    def test_two_consoles_on_one_port_are_rejected(self):
+        with self.assertRaises(BindingError) as caught:
+            binding.parse_binding(
+                self.document(
+                    [
+                        {"name": "lcpu", "port": "COM7"},
+                        {"name": "acpu", "port": "COM7"},
+                    ]
+                )
+            )
+        message = str(caught.exception)
+        self.assertIn("COM7", message)
+        self.assertIn("one physical port", message)
+
+    def test_port_uniqueness_ignores_case_and_surrounding_space(self):
+        with self.assertRaises(BindingError):
+            binding.parse_binding(
+                self.document(
+                    [
+                        {"name": "lcpu", "port": "COM7"},
+                        {"name": "acpu", "port": " com7 "},
+                    ]
+                )
+            )
+
+    def test_a_named_console_may_not_share_the_main_console_port(self):
+        with self.assertRaises(BindingError) as caught:
+            binding.parse_binding(
+                self.document([{"name": "lcpu", "port": "com6"}], console={"port": "COM6"})
+            )
+        message = str(caught.exception)
+        self.assertIn("main console", message)
+        self.assertIn("com6", message.casefold())
+
+    def test_the_binding_keeps_consoles_verbatim_for_the_runner(self):
+        testbeds = binding.parse_binding(
+            self.document([{"name": "lcpu", "port": "COM7"}])
+        )
+        self.assertEqual(testbeds[0].raw["consoles"], [{"name": "lcpu", "port": "COM7"}])
+
+
 class TestConnectionValidation(SdkTestCase):
     def test_a_connection_without_a_fixture_is_reported(self):
         with self.assertRaises(BindingError) as caught:

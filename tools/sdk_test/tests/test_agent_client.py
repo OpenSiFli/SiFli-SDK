@@ -522,6 +522,24 @@ class TestRemoteConsoleCursor(ClientTestCase):
         self.assertEqual(console.skip_to_end(), 5)
         self.assertEqual(console.cursor, 5)
 
+    def test_reposition_starts_the_next_read_at_that_cursor(self):
+        self.route("/testbed/tb_01/console/read", {"data": "", "cursor": 12})
+        console = RemoteConsole(self.client, "tb_01")
+
+        console.reposition(12)
+
+        self.assertEqual(console.cursor, 12)
+        console.read(0.1)
+        self.assertIn("cursor=12", self.server.requests[-1]["path"])
+
+    def test_reposition_rejects_a_cursor_it_cannot_use(self):
+        console = RemoteConsole(self.client, "tb_01")
+
+        for bad in (True, -1, 1.5, "3", None):
+            with self.assertRaises(ValueError):
+                console.reposition(bad)
+        self.assertEqual(console.cursor, 0)
+
     def test_drain_discards_without_advancing_past_the_timeout(self):
         self.route("/testbed/tb_01/console/read", {"data": "", "cursor": 3})
         console = RemoteConsole(self.client, "tb_01")

@@ -87,6 +87,7 @@ def list_tests(
                         "tags": instance.tags,
                         "timeout": instance.timeout,
                         "fixtures": [fixture.spec for fixture in instance.fixtures],
+                        "consoles": list(instance.consoles),
                         # Key names only, derived without reading a params file:
                         # this command must stay usable on a machine that has no
                         # credentials at all.
@@ -153,6 +154,11 @@ def describe_plan(
     the lab actually offer the fixtures each run asks for? It is off by default
     because it is the only option here that contacts an agent -- without it a
     plan stays a pure computation.
+
+    Named DUT consoles (``consoles:``) are the exception: they are always checked
+    when a selected case declares one, because the answer decides whether the
+    run would work at all. A plan that needs no console and no fixture check
+    still touches nothing but the tree.
     """
     echo = echo or print
     runner = TestRunner(
@@ -165,7 +171,9 @@ def describe_plan(
             agent_url=agent_url,
             params_file=params_file,
             param_overrides=dict(param_overrides or {}),
-        )
+        ),
+        client_factory=client_factory,
+        echo=echo,
     )
     planned, turned_away = runner.plan_with_filtered()
 
@@ -174,6 +182,7 @@ def describe_plan(
     # compile would waste the expensive part.
     if check_fixtures:
         check_fixture_offers(planned, agent_url, echo, client_factory)
+    runner.check_console_offers(planned)
 
     if not planned and not turned_away:
         echo("Nothing to run.")

@@ -228,6 +228,8 @@ class LabTestCase(unittest.TestCase):
         chunk: int = 1,
         fixture_script: str = "",
         fixture_chunk: int = 1,
+        named_script: str = "",
+        named_chunk: int = 1,
     ):
         """A LabManager whose consoles and probes are fakes."""
         from lab_agent.testbed import LabManager
@@ -253,14 +255,23 @@ class LabTestCase(unittest.TestCase):
             fixture_transports[connection.fixture.spec] = transport
             return transport
 
+        named_transports = {}
+
+        def named_console_factory(testbed, name):
+            transport = FakeSerialTransport(script=named_script, chunk=named_chunk)
+            named_transports[(testbed.id, name)] = transport
+            return transport
+
         manager = LabManager(
             self.make_config(yaml_text),
             sdk_root=self.root,
             console_factory=console_factory,
             jlink_factory=jlink_factory,
             fixture_console_factory=fixture_console_factory,
+            named_console_factory=named_console_factory,
         )
         manager.transports = transports  # type: ignore[attr-defined]
         manager.probes = jlinks  # type: ignore[attr-defined]
         manager.fixture_transports = fixture_transports  # type: ignore[attr-defined]
+        manager.named_transports = named_transports  # type: ignore[attr-defined]
         return manager

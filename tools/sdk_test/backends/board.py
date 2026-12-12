@@ -11,7 +11,9 @@ each step exists to prevent a specific and quiet failure:
 2. **allocate** -- one test program per testbed, so two runs cannot interleave.
 3. **flash** -- with the console still *closed*. For a board flashed over UART
    the console port *is* the download port, so the two cannot be open at once.
-4. **open the console** -- before the reset, not after.
+4. **open the console** -- before the reset, not after. A test that declared
+   named DUT consoles (``consoles: [lcpu]``) has each of them opened here too:
+   they belong to other cores of the same board, and those cores boot with it.
 5. **reset** -- last, so the boot log lands in an already-open console's buffer.
 
 If step 4 came after step 5, the earliest lines of the boot log would race the
@@ -40,6 +42,8 @@ from ..agent_client import require_group
 from ..errors import BackendError
 from ..errors import LabAgentError
 from ..firmware import build_package
+from ..fixtures import testbeds_from_descriptions
+from ..model import ConsoleConfig
 from ..model import DutPlan
 from ..model import TestInstance
 from ..platforms import jlink_device
@@ -66,6 +70,7 @@ class BoardSession:
         manual_reset: bool = False,
         agent_revision: str = "",
         group: Optional[str] = None,
+        consoles: Optional[Dict[str, RemoteConsole]] = None,
     ) -> None:
         self._client = client
         self.testbed_id = testbed_id
@@ -73,6 +78,10 @@ class BoardSession:
         #: is the testbed's own name, which is what one release call covers both.
         self.group = group or testbed_id
         self.console = console
+        #: The DUT's named consoles the runner opened before the reset, keyed by
+        #: role (``lcpu``). Their transcripts are written beside ``device.log``,
+        #: one file per name.
+        self.consoles: Dict[str, RemoteConsole] = dict(consoles or {})
         self.platform = platform
         self.holder = holder
         #: This board has no probe: its reset button is the operator's job.
@@ -144,6 +153,25 @@ class BoardSession:
             raise
         return data
 
+    def console_transcript(self, name: str) -> Optional[str]:
+        """What one named DUT console said, or ``None`` if it was never opened.
+
+        The same read-from-zero the DUT's transcript uses, on a sibling stream.
+        ``None`` covers a console this run did not open (a harness that does not
+        use named consoles), so the runner does not write a blank file claiming
+        a silent port; an agent failure is raised for the caller to record.
+        """
+        console = self.consoles.get(name)
+        if console is None:
+            return None
+        try:
+            data, _end = console.read_from(0, 0.0)
+        except LabAgentError as exc:
+            if exc.status == 409:
+                return None
+            raise
+        return data
+
     def close(self) -> None:
         """Close the console and give the testbed back.
 
@@ -153,6 +181,15 @@ class BoardSession:
         """
         if self._released:
             return
+
+        for name in self.consoles:
+            try:
+                self._client.console_close(
+                    self.testbed_id, stream=f"dut:{name}"
+                )
+            except Exception:
+                # Best effort -- `release` below tears the console down anyway.
+                pass
 
         try:
             self._client.console_close(self.testbed_id)
@@ -394,6 +431,13 @@ class BoardBackend(Backend):
         # reports by itself, so there is no command to lose.
         autorun = bool(instance.harness_config.get("autorun"))
 
+        #: Named DUT consoles this run opens and must give back on failure. The
+        #: main console is tracked separately because its open is the point the
+        #: two become independent streams.
+        console_opened = False
+        named_opened: Dict[str, RemoteConsole] = {}
+        attempted_named: List[str] = []
+
         try:
             if (
                 manual_reset
@@ -435,6 +479,13 @@ class BoardBackend(Backend):
 
             console = self.client.console_for(testbed_id)
 
+            # What the board declares about its extra consoles, checked before
+            # a port is touched: the plan refuses this case already, so arriving
+            # here with a missing name means the two sides disagree about the
+            # lab, and opening the rest of the board first would only make the
+            # same mistake harder to read.
+            named_configs = self._testbed_consoles(testbed_id, instance)
+
             # Send the build, then flash from what the agent unpacked. Nothing
             # here names a path on this machine: the two sides need share no
             # filesystem, which is the whole reason the package travels.
@@ -444,20 +495,37 @@ class BoardBackend(Backend):
             # to be open first (see the module docstring).
             self.client.prepare(testbed_id, firmware=token, reset=False)
             self.client.console_open(testbed_id)
+            console_opened = True
+            # Named consoles open next, for the same reason the main one does:
+            # a core resets together with the board, so anything it prints about
+            # its own boot is gone if the port is opened afterwards.
+            for name, config in named_configs.items():
+                attempted_named.append(name)
+                try:
+                    self.client.console_open(
+                        testbed_id, stream=f"dut:{name}"
+                    )
+                except Exception as exc:
+                    raise BackendError(
+                        f'"{instance.id}": opening console "{name}" of testbed '
+                        f"{testbed_id} on {config.port} failed: {exc}"
+                    ) from exc
+                named_opened[name] = self.client.console_for(
+                    testbed_id, stream=f"dut:{name}"
+                )
             self.client.reset(testbed_id)
         except BackendError:
-            # Already says what is wrong; just give the board back untouched.
-            try:
-                self.client.release(group, holder)
-            except Exception:
-                pass
+            # Already says what is wrong; give back the board and every stream
+            # this call opened, so a retry starts from a clean testbed.
+            self._give_back(
+                group, holder, testbed_id, console_opened, attempted_named
+            )
             raise
         except Exception as exc:
             # Never leave a testbed allocated behind a failed preparation.
-            try:
-                self.client.release(group, holder)
-            except Exception:
-                pass
+            self._give_back(
+                group, holder, testbed_id, console_opened, attempted_named
+            )
             raise BackendError(
                 f"Preparing testbed {testbed_id} failed: {exc}"
             ) from exc
@@ -471,7 +539,77 @@ class BoardBackend(Backend):
             manual_reset=manual_reset,
             agent_revision=str(allocation.get("revision") or ""),
             group=group,
+            consoles=named_opened,
         )
+
+    def _testbed_consoles(
+        self, testbed_id: str, instance: TestInstance
+    ) -> Dict[str, ConsoleConfig]:
+        """The named consoles of the allocated testbed, for this run in order.
+
+        Read from ``GET /testbeds`` rather than from the allocation: the
+        allocation names a board, and which consoles it declares is a property
+        of the lab's binding that the SDK side already knows how to parse. This
+        is the defence behind the plan's pre-build check; it also supplies the
+        port, so an open failure can say which one is busy.
+
+        Only named consoles are opened, and only for the pytest harness -- the
+        other harnesses read one console by construction.
+        """
+        if not instance.consoles or instance.harness != "pytest":
+            return {}
+        try:
+            testbeds = testbeds_from_descriptions(self.client.testbeds())
+        except LabAgentError as exc:
+            raise BackendError(
+                f'"{instance.id}": cannot read the consoles of testbed '
+                f"{testbed_id}: {exc}"
+            ) from exc
+        testbed = next((item for item in testbeds if item.id == testbed_id), None)
+        if testbed is None:
+            raise BackendError(
+                f'"{instance.id}": testbed {testbed_id} is not in the agent\'s '
+                "inventory, so its consoles cannot be resolved"
+            )
+        missing = [
+            name for name in instance.consoles if name not in testbed.consoles
+        ]
+        if missing:
+            available = ", ".join(sorted(testbed.consoles)) or "none"
+            raise BackendError(
+                f'"{instance.id}": testbed {testbed_id} does not declare '
+                f'console(s) {", ".join(missing)} (it declares: {available})'
+            )
+        return {name: testbed.consoles[name] for name in instance.consoles}
+
+    def _give_back(
+        self,
+        group: str,
+        holder: Optional[str],
+        testbed_id: str,
+        console_opened: bool,
+        named: List[str],
+    ) -> None:
+        """Close every stream this call opened, then release the testbed.
+
+        Best effort throughout: the caller is already raising the failure that
+        brought it here, and a cleanup error must not replace it. The agent
+        closes whatever is left when the release lands.
+        """
+        for name in named:
+            try:
+                self.client.console_close(testbed_id, stream=f"dut:{name}")
+            except Exception:
+                pass
+        if console_opened:
+            try:
+                self.client.console_close(testbed_id)
+            except Exception:
+                pass
+        try:
+            self.client.release(group, holder)
+        except Exception:
+            pass
 
     def open_group(
         self,

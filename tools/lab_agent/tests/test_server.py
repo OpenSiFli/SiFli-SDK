@@ -34,6 +34,8 @@ class ServerTestCase(LabTestCase):
     script = ""
     #: Transcript the fake instrument console replays, if the config has one.
     fixture_script = ""
+    #: Transcript the fake named DUT console replays, if the config has one.
+    named_script = ""
     #: Runner config the agent is built from; override for a different lab.
     config_yaml = CONFIG_YAML
 
@@ -44,6 +46,7 @@ class ServerTestCase(LabTestCase):
             script=self.script,
             chunk=1,
             fixture_script=self.fixture_script,
+            named_script=self.named_script,
         )
         self.manager.config.settings.host = "127.0.0.1"
         self.manager.config.settings.port = 0  # let the OS choose
@@ -392,6 +395,95 @@ class TestInstrumentConsoleOverHttp(ServerTestCase):
         )
         self.assertEqual(status, 400)
         self.assertIn("bogus", payload["error"])
+
+
+class TestNamedDutConsoleOverHttp(ServerTestCase):
+    """The same console routes, addressed with ``stream=dut:<name>``.
+
+    A named console is the board's own second UART -- not an instrument -- so it
+    is opened without an allocation asking for a fixture, and ``/testbeds``
+    advertises it for the SDK side to check before a build.
+    """
+
+    config_yaml = """
+    runner:
+      name: test-runner
+      host: 127.0.0.1
+      port: 0
+      console_poll: 0.01
+
+    testbed:
+      - id: tb58
+        platform: sf32lb58-lcd_n16r32n1_qspi
+        console:
+          port: COM6
+        consoles:
+          - {name: lcpu, port: COM7}
+    """
+    named_script = "rx: hello\r\n"
+
+    def test_the_listing_advertises_the_named_consoles(self):
+        status, payload = self.request("GET", "/testbeds")
+        self.assertEqual(status, 200)
+        testbed = payload["testbeds"][0]
+        self.assertEqual(
+            testbed["consoles"],
+            [{"name": "lcpu", "port": "COM7", "baud": 1000000}],
+        )
+
+    def test_open_read_write_close_round_trips(self):
+        status, payload = self.request(
+            "POST", "/testbed/tb58/console/open?stream=dut:lcpu"
+        )
+        self.assertEqual(status, 200, payload)
+        self.assertEqual(payload["stream"], "dut:lcpu")
+
+        status, payload = self.request(
+            "GET",
+            "/testbed/tb58/console/read?stream=dut:lcpu&cursor=0&timeout=2",
+        )
+        self.assertEqual(status, 200)
+        self.assertIn("rx: hello", payload["data"])
+
+        status, _ = self.request(
+            "POST",
+            "/testbed/tb58/console/write?stream=dut:lcpu",
+            {"data": "trigger\r\n"},
+        )
+        self.assertEqual(status, 200)
+        transport = self.manager.named_transports[("tb58", "lcpu")]
+        self.assertEqual(transport.sent, "trigger\r\n")
+        # The main console was never opened, let alone written to.
+        self.assertNotIn("tb58", self.manager.transports)
+
+        status, payload = self.request(
+            "POST", "/testbed/tb58/console/close?stream=dut:lcpu"
+        )
+        self.assertEqual(status, 200)
+        self.assertFalse(payload["console_open"])
+        self.assertEqual(transport.closed, 1)
+
+    def test_an_undeclared_name_is_a_4xx_that_lists_the_known_ones(self):
+        status, payload = self.request(
+            "POST", "/testbed/tb58/console/open?stream=dut:acpu"
+        )
+        self.assertEqual(status, 409)
+        self.assertIn("acpu", payload["error"])
+        self.assertIn("lcpu", payload["error"])
+
+    def test_an_empty_named_stream_is_a_400(self):
+        status, payload = self.request(
+            "POST", "/testbed/tb58/console/open?stream=dut:"
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("name", payload["error"])
+
+    def test_reading_without_opening_the_named_console_is_a_409(self):
+        status, payload = self.request(
+            "GET", "/testbed/tb58/console/read?stream=dut:lcpu&cursor=0"
+        )
+        self.assertEqual(status, 409)
+        self.assertIn("not open", payload["error"])
 
 
 class TestPreparationOverHttp(ServerTestCase):

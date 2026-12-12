@@ -96,9 +96,17 @@ def _print_testbeds(manager: LabManager) -> None:
             f"{console['port']} @ {console['baud']}" if console else "no console"
         )
         fixtures = ", ".join(testbed["fixtures"]) or "none"
+        consoles = (
+            ", ".join(
+                f"{item['name']}={item['port']}@{item['baud']}"
+                for item in testbed.get("consoles") or []
+            )
+            or "none"
+        )
         print(f"  {testbed['id']}")
         print(f"    platform   : {testbed['platform']}")
         print(f"    console    : {console_text}")
+        print(f"    consoles   : {consoles}")
         print(f"    fixtures   : {fixtures}")
         if testbed["busy"]:
             print(f"    BUSY       : held by {testbed['holder']}")

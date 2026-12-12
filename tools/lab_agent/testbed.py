@@ -100,6 +100,36 @@ def _default_fixture_console(testbed: TestBed, connection: Connection) -> Serial
     return SerialTransport(port=config.port, baud=config.baud)
 
 
+def _named_console_config(testbed: TestBed, name: str) -> ConsoleConfig:
+    """One named DUT console's config, or a message listing what the binding declares.
+
+    A name the binding never declared is the caller's mistake, not a missing
+    board: saying which consoles *do* exist is what turns a 4xx into a fix.
+    """
+    if not name:
+        raise TestbedError(
+            f'testbed "{testbed.id}": a "dut:" console stream needs a name'
+        )
+    config = testbed.consoles.get(name)
+    if config is None:
+        known = ", ".join(sorted(testbed.consoles)) or "none"
+        raise TestbedError(
+            f'testbed "{testbed.id}": no DUT console named "{name}" '
+            f"(the binding declares: {known})"
+        )
+    if not str(config.port).strip():
+        raise TestbedError(
+            f'testbed "{testbed.id}": DUT console "{name}" has no port configured'
+        )
+    return config
+
+
+def _default_named_console(testbed: TestBed, name: str) -> SerialTransport:
+    """The real transport for a named DUT console, built from its binding entry."""
+    config = _named_console_config(testbed, name)
+    return SerialTransport(port=config.port, baud=config.baud)
+
+
 def _requests_usb_host(entries: List[str]) -> bool:
     """Whether an allocation's fixture list asked for ``usb_host``.
 
@@ -284,6 +314,7 @@ class TestBedRuntime:
         firmware_root: Optional[str] = None,
         fixture_console_factory: Optional[Callable[[TestBed, Any], Any]] = None,
         usb_host_factory: Optional[Callable[[TestBed], UsbHostService]] = None,
+        named_console_factory: Optional[Callable[[TestBed, str], Any]] = None,
     ) -> None:
         self.testbed = testbed
         self.settings = settings or RunnerSettings()
@@ -302,6 +333,11 @@ class TestBedRuntime:
         #: flashed for them, and they are only opened when the allocation
         #: requested the fixture.
         self._fixture_consoles: Dict[str, ConsoleStream] = {}
+        #: The DUT's extra consoles, keyed by the name the binding gave them.
+        #: Unlike ``_fixture_consoles`` they belong to the board under test, so
+        #: they are not gated on the allocation's fixture list; they are still
+        #: closed with the claim that had them open.
+        self._dut_consoles: Dict[str, ConsoleStream] = {}
         #: The fixture specs this allocation asked for, so an instrument cannot
         #: be driven by a test that never declared it.
         self._requested_fixtures: List[str] = []
@@ -323,6 +359,16 @@ class TestBedRuntime:
         #: before a release can finish after it and leave a serial port held on
         #: a testbed nobody owns.
         self._fixture_lock = threading.Lock()
+        #: Serializes opening and closing named DUT consoles against each other:
+        #: ``transport.open()`` blocks, so without it two opens could both start
+        #: a stream for one name, and a close's ``stop()`` could race an open.
+        #: It does not stop an open that begins after ``release()`` has already
+        #: closed the streams -- the console routes carry no claim identity, so
+        #: that open can still start and register a stream on a testbed nobody
+        #: owns. Named consoles deliberately need no allocation (the main
+        #: console always behaved this way); closing the window fully would need
+        #: the client to send its claim, i.e. a protocol addition.
+        self._dut_console_lock = threading.Lock()
         #: Serializes creation of the USB host service and its teardown. The
         #: service is built lazily: a testbed whose tests never ask for USB
         #: never pays for an enumeration, and a non-Windows agent only reports
@@ -343,6 +389,7 @@ class TestBedRuntime:
             lambda tb: SerialTransport(port=tb.console.port, baud=tb.console.baud)
         )
         self._fixture_console_factory = fixture_console_factory or _default_fixture_console
+        self._named_console_factory = named_console_factory or _default_named_console
         self._jlink_factory = jlink_factory
 
     # -- allocation ----------------------------------------------------------
@@ -435,6 +482,7 @@ class TestBedRuntime:
 
     def _teardown(self) -> None:
         self.console_close()
+        self.dut_consoles_close()
         self.fixture_consoles_close()
         # USB serial sessions belong to the claim that opened them. They are
         # closed here for the same reason the consoles are: a run that is
@@ -591,6 +639,16 @@ class TestBedRuntime:
         """
         return self.flash_method() == "jlink" or self.reset_mode() == "jlink"
 
+    def _open_console_ports(self) -> List[Tuple[str, str]]:
+        """``(label, port)`` of the consoles this runtime currently has open."""
+        open_ports: List[Tuple[str, str]] = []
+        if self._console is not None and self.testbed.console is not None:
+            open_ports.append(("the console", str(self.testbed.console.port)))
+        for name, config in self.testbed.consoles.items():
+            if name in self._dut_consoles:
+                open_ports.append((f'the DUT console "{name}"', str(config.port)))
+        return open_ports
+
     def flash(self, build_dir: str) -> str:
         """Program the images built in ``build_dir``.
 
@@ -616,19 +674,16 @@ class TestBedRuntime:
                     f'testbed "{self.testbed.id}": sftool flashing needs '
                     '"flash.port" or a console port to be configured'
                 )
-            if (
-                self._console is not None
-                and self.testbed.console is not None
-                and str(self.testbed.console.port).casefold()
-                == str(flash_port).casefold()
-            ):
-                # The download and console ports cannot be open at once when
-                # they refer to the same port.
-                raise TestbedError(
-                    f'testbed "{self.testbed.id}": the console is open on '
-                    f"{self.testbed.console.port}, which is also the download "
-                    "port; close the console before flashing over UART"
-                )
+            # The download and a console cannot be open on one port at once. The
+            # main console used to be the only one this could happen to; a named
+            # DUT console is another reader of the board and joins the same set.
+            for label, port in self._open_console_ports():
+                if str(port).strip().casefold() == str(flash_port).strip().casefold():
+                    raise TestbedError(
+                        f'testbed "{self.testbed.id}": {label} is open on '
+                        f"{port}, which is also the download port; close the "
+                        "console before flashing over UART"
+                    )
             return SftoolTransport(
                 port=flash_port,
                 sftool=flash_options.get("sftool"),
@@ -683,8 +738,22 @@ class TestBedRuntime:
             self.reset()
 
     # -- console -------------------------------------------------------------
+    #
+    # A console is addressed by a stream name: "dut" is the main console,
+    # "dut:<name>" one the binding declares for the same board, and any other
+    # name an instrument fixture. The dispatch lives here so the HTTP route and
+    # an in-process caller agree on what a stream name means.
 
-    def console_open(self) -> None:
+    def console_open(self, stream: str = "dut") -> None:
+        if stream == "dut":
+            self._open_main_console()
+            return
+        if stream.startswith("dut:"):
+            self._open_dut_console(stream.split(":", 1)[1])
+            return
+        self.fixture_console_open(stream)
+
+    def _open_main_console(self) -> None:
         if self._console is not None:
             return
         if self.testbed.console is None:
@@ -700,26 +769,79 @@ class TestBedRuntime:
         stream.start()
         self._console = stream
 
-    def console_close(self) -> None:
-        stream, self._console = self._console, None
-        if stream is not None:
-            stream.stop()
+    def _open_dut_console(self, name: str) -> None:
+        """Open one named DUT console, creating its stream on first use.
 
-    def _require_console(self) -> ConsoleStream:
-        if self._console is None:
-            raise TestbedError(
-                f'testbed "{self.testbed.id}": console is not open'
+        No allocation gate: the console belongs to the board under test, not to
+        an instrument the allocation has to declare. The binding is the gate --
+        a name it does not declare is refused with the names it does.
+        """
+        _named_console_config(self.testbed, name)
+        with self._dut_console_lock:
+            if name in self._dut_consoles:
+                return
+            stream = ConsoleStream(
+                self._named_console_factory(self.testbed, name),
+                max_buffer=self.settings.max_buffer,
+                poll=self.settings.console_poll,
             )
-        return self._console
+            stream.start()
+            self._dut_consoles[name] = stream
 
-    def console_read(self, cursor: int, timeout: float) -> Tuple[str, int]:
-        return self._require_console().read_from(cursor, timeout)
+    def console_close(self, stream: str = "dut") -> None:
+        if stream == "dut":
+            console, self._console = self._console, None
+            if console is not None:
+                console.stop()
+            return
+        if stream.startswith("dut:"):
+            name = stream.split(":", 1)[1]
+            _named_console_config(self.testbed, name)
+            # ``stop()`` closes the port only after its reader has exited, so
+            # the lock is held across it: a reopen must not find the port busy.
+            with self._dut_console_lock:
+                console = self._dut_consoles.pop(name, None)
+                if console is not None:
+                    console.stop()
+            return
+        self.fixture_console_close(stream)
 
-    def console_write(self, data: str) -> None:
-        self._require_console().write(data)
+    def dut_consoles_close(self) -> None:
+        with self._dut_console_lock:
+            streams = list(self._dut_consoles.values())
+            self._dut_consoles.clear()
+            for console in streams:
+                console.stop()
 
-    def console_send_line(self, line: str) -> None:
-        self._require_console().write(line + "\r\n")
+    def _require_console(self, stream: str = "dut") -> ConsoleStream:
+        if stream == "dut":
+            if self._console is None:
+                raise TestbedError(
+                    f'testbed "{self.testbed.id}": console is not open'
+                )
+            return self._console
+        if stream.startswith("dut:"):
+            name = stream.split(":", 1)[1]
+            _named_console_config(self.testbed, name)
+            with self._dut_console_lock:
+                console = self._dut_consoles.get(name)
+            if console is None:
+                raise TestbedError(
+                    f'testbed "{self.testbed.id}": DUT console "{name}" is not open'
+                )
+            return console
+        return self._require_fixture_console(stream)
+
+    def console_read(
+        self, cursor: int, timeout: float, stream: str = "dut"
+    ) -> Tuple[str, int]:
+        return self._require_console(stream).read_from(cursor, timeout)
+
+    def console_write(self, data: str, stream: str = "dut") -> None:
+        self._require_console(stream).write(data)
+
+    def console_send_line(self, line: str, stream: str = "dut") -> None:
+        self._require_console(stream).write(line + "\r\n")
 
     @property
     def console_cursor(self) -> int:
@@ -992,6 +1114,12 @@ class TestBedRuntime:
                 if testbed.console
                 else None
             ),
+            # The DUT's extra consoles, so the SDK side can refuse a test that
+            # asks for one this board does not have before it builds anything.
+            "consoles": [
+                {"name": name, "port": config.port, "baud": config.baud}
+                for name, config in sorted(testbed.consoles.items())
+            ],
             "busy": self.busy,
             "holder": self.holder,
             "console_open": self._console is not None,
@@ -1080,6 +1208,7 @@ class LabManager:
         firmware_root: Optional[str] = None,
         fixture_console_factory: Optional[Callable[[TestBed, Any], Any]] = None,
         usb_host_factory: Optional[Callable[[TestBed], UsbHostService]] = None,
+        named_console_factory: Optional[Callable[[TestBed, str], Any]] = None,
     ) -> None:
         self.config = config
         self.sdk_root = sdk_root
@@ -1099,6 +1228,7 @@ class LabManager:
                 firmware_root,
                 fixture_console_factory,
                 usb_host_factory,
+                named_console_factory,
             )
             for testbed in config.testbeds
         }

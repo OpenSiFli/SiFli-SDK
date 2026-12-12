@@ -65,6 +65,11 @@ ENV_TESTCASE_DIR = "SIFLI_TEST_TESTCASE_DIR"
 #: skip precisely when it needs an instrument the test case did not ask for,
 #: instead of guessing from what the agent happens to offer.
 ENV_FIXTURES = "SIFLI_TEST_FIXTURES"
+#: DUT consoles this instance declared, as a JSON array of names (``["lcpu"]``).
+#: ``Dut.stream()`` only opens a name from here, so a suite that asks for an
+#: undeclared console fails where the mistake is instead of reading a port the
+#: test never claimed.
+ENV_CONSOLES = "SIFLI_TEST_CONSOLES"
 #: The test id, for reporting.
 ENV_CASE_ID = "SIFLI_TEST_CASE_ID"
 #: This instance's evidence directory for this run; a suite that writes files of
@@ -89,6 +94,7 @@ COORDINATE_VARS = (
     ENV_DUTS_FILE,
     ENV_TESTCASE_DIR,
     ENV_FIXTURES,
+    ENV_CONSOLES,
     ENV_CASE_ID,
     ENV_OUT_DIR,
     ENV_DATA_FILE,
@@ -127,6 +133,10 @@ def plugin_env(
         # JSON rather than a comma-separated list: a fixture parameter may itself
         # contain a comma (`bt_peer:ble,1`), which the delimiter would split.
         ENV_FIXTURES: json.dumps([fixture.spec for fixture in instance.fixtures]),
+        # The consoles the backend opened before the reset. `Dut.stream()` reads
+        # this list, so it can only address a console the testcase declared --
+        # the runner has already refused a platform that does not declare one.
+        ENV_CONSOLES: json.dumps(list(instance.consoles)),
         # So `-p sdk_test.pytest_plugin` resolves inside the subprocess, and so
         # a suite can import sdk_test helpers (ConsoleMatcher, parse_unity_output)
         # without every test directory shipping a conftest.py.

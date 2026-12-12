@@ -60,7 +60,7 @@
 | 测试参数与凭据链（P1） | ✅ 完成：`testcase.yaml` 的 `params:`、fixture 类型契约、`params.yaml` 解析/下发/脱敏、`params check` / `binding check`、pytest 的 `params` 与 `dut.fixture_options`；设计见 [`docs/design/test_data_and_secrets.md`](../../docs/design/test_data_and_secrets.md) |
 | 资产链（P2） | ⬜ 设计态：清单 + 内容寻址存储 + `asset()` + `test assets` 均未实现 |
 | agent 侧执行秘密 / agent 认证（P3） | ⬜ 未实现 |
-| 需求 4（多设备） | 🟢 配对（N=2）已实现并上板：testcase 的 `dut:` 列表、binding 的 `pairs:`、协议 4 的组分配与释放、pytest 的 `DutGroup`、报告的 `duts` / `<role>.log`；仪表控制台流同样已完成。can 的多 DUT 迁移、N>2 与组内复用未做 |
+| 需求 4（多设备） | 🟢 配对（N=2）已实现并上板：testcase 的 `dut:` 列表、binding 的 `pairs:`、协议 4 的组分配与释放、pytest 的 `DutGroup`、报告的 `duts` / `<role>.log`；仪表控制台流同样已完成。同一 DUT 的命名 console（D+，binding `consoles:` + `dut.stream()`）也已实现并上板，见「需求 4」一节。can 的多 DUT 迁移、N>2 与组内复用未做；一条用例读多路命名 console 的实现已在，但尚无接线与用例验证 |
 
 **自测怎么跑**（不需要硬件、不需要 Lab Agent）：
 
@@ -255,7 +255,7 @@ untracked 文件不算 dirty：这个仓库的 checkout 里堆着构建树和下
 |---|---|
 | `cli.py` + `tools/sdk_py_actions/test_ext.py` | 注册 `sdk.py test`（`CommandRegistry`，路径 `test`/`test/run`/`test/list`）。`test_ext.py` 只转发。 |
 | `discovery.py` | 从 `-T/--testsuite-root` 递归找 `testcase.yaml`，按 `common:` + `tests:` 展开为 `TestInstance`，ID = 相对路径 + tests 键（twister 规则）。 |
-| `schema/testcase.schema.json` | jsonschema 校验，schema 是允许键的唯一来源：`id / description / tags / harness / harness_config / timeout / platform_allow / platform_exclude / integration_platforms / depends_on / extra_args / build_only / skip / project_dir / params`；多设备另加 `dut / start_order / platform_sets`（`dut_client` 未实现，见 TODO 表）。`type / min_flash / min_ram / slow / extra_configs / filter` 已移除、不再被接受。 |
+| `schema/testcase.schema.json` | jsonschema 校验，schema 是允许键的唯一来源：`id / description / tags / harness / harness_config / timeout / platform_allow / platform_exclude / integration_platforms / depends_on / extra_args / build_only / skip / project_dir / consoles / params`；多设备另加 `dut / start_order / platform_sets`（`dut_client` 未实现，见 TODO 表）。`type / min_flash / min_ram / slow / extra_configs / filter` 已移除、不再被接受。 |
 | `model.py` | `TestInstance` / `TestBed` / `FixtureRef` / `RunnerConfig` 数据类。 |
 | `binding.py` | 载入 binding/hardware-map YAML（testbed、console、connections、muxes），校验 fixture 引用存在；`check_fixture_contracts` 拒绝 binding 里出现 params 来源的选项。 |
 | `fixtures.py` | fixture 能力匹配、`fixture:name:param` 后缀解析（twister 语义）。参数化 fixture（契约含 `source: params`）要求 spec 精确相等。 |
@@ -318,7 +318,7 @@ untracked 文件不算 dirty：这个仓库的 checkout 里堆着构建树和下
 | `console` | 没有 | 正则匹配串口输出；`harness_config.record` 支持 twister 的 `type: one_line\|multi_line`、`ordered`、`repeat`、`separator` | ✅ |
 | `unity` | 有（Unity） | **固件上电自己把每个 suite 跑一遍**（`TEST_FWK_AUTORUN`），宿主只读串口；一份转录含全部 suite，按 `<file>:<line>:<suite.case>:PASS\|FAIL` 里 case 名前那段 suite 名归属，写了 `suite` 的用例只看自己那几条 | ✅ |
 | `shell` | 没有 | 按序下发 `{command, regex, ordered, repeat}` 到 msh | 设计 |
-| `pytest` | 可选 | 用例目录自带 `test_*.py`，拿 `dut` fixture 自由编排（多设备/外部仪器）；解析 Unity 时用 `dut.expect_unity_test_output()` | 设计 |
+| `pytest` | 可选 | 用例目录自带 `test_*.py`，拿 `dut` fixture 自由编排（多设备/外部仪器）；解析 Unity 时用 `dut.expect_unity_test_output()` | ✅（提前到本期，见下方「实际交付比原计划多做了两件」） |
 
 `harness_config` 键名沿用 twister：`fixture`、`record`、`pytest_root`、`pytest_args`；`unity` 另有 `prompt`（默认 `msh [^>\n]*>`，两种拼法都收）、`cmd`、`suite`、`autorun`。`dut_fixture` / `pytest_dut_client` 未实现，schema 不接受。
 
@@ -545,6 +545,25 @@ HAL_QSPIEX_WRITE_PAGE       plain:[]   _rom:[]          <- 完全不在表中
   `tools/sdk_test/instruments/`，与仪表固件之间是 `@info`/`@ok`/`@err`/`@evt` 行协议——
   命令集、规则与宿主 API 见 [`BT_PEER_DESIGN.md`](BT_PEER_DESIGN.md)。仪表不编译、不烧录、不复位——
   固件由实验室固定。多 DUT 走上面那条配对路径；仪表是固定固件的第二块板，两者不互相替代。
+- **同一 DUT 的命名 console（D+，2026-12 已实现并上板）**。第二路 console 属于**被测板**，
+  不是仪表：binding 在 testbed 上写 `consoles: [{name, port, baud}]`，名字按角色
+  （`lcpu`、`acpu`）而不是 UART 实例；一个物理端口只挂一路 stream（含主 `console:`），
+  58X 上 LCPU 与 ACPU 共用 UART4，所以一台实验台只能把这一路命名成其中一个角色。
+  pytest 侧用 `dut.stream(name)` 取同 API 视图（独立 buffer / 只前进的游标 / 独立的
+  `drain`，失败消息带 `name:` 前缀）；testcase 可选写 `consoles: [name]` 声明需求，
+  `test plan` 与 `test run` 在**构建前**用它和 agent 的 `/testbeds.consoles` 比对，缺 console
+  时不构建、不烧板。backend 在主 console 之后、`reset` **之前**打开声明的 console，所以能
+  捕获 LCPU/ACPU 的启动日志；主 console 仍是 `device.log`，命名 console 落 `<name>.log`
+  并走同一套脱敏。`harness_config.fixture` 仍只表示仪表，可与 `consoles:` 并存。
+  **为什么复用 `?stream=dut:<name>`**：console 路由本来就按 `stream` 分派（默认 `dut`，
+  其余是仪表），`ConsoleStream`、游标与 `RemoteConsole` 都是现成的；命名 DUT console
+  既不能走仪表分支——它属于被测板，不该受 allocation 的 fixture gate 约束——又需要同一组
+  open/read/write/close verb，于是只在 `server.py` 的流解析里加一个 `dut:<name>` 分支：
+  不新增端点，也不给协议加字段。**协议不升（仍为 4）**：`/testbeds` 的 `consoles` 是加法
+  字段，旧 SDK 忽略它；新 SDK 在旧 agent 上会把声明了 console 的用例挡在构建前的预检，
+  对未声明/不可用的名字 `dut.stream()` 明确报错，不静默错读。**只支持单 DUT**：配对用例
+  （`dut:`）不能声明 `consoles:`（discovery 拒绝），`open_group` 也不打开命名 console。
+  一条用例声明多路命名 console 在 agent/pytest 层已经支持，但尚无接线与用例验证。
 - **手机**：建模成 fixture（如 `fixture: android_phone:pixel_01`），由 runner 侧 driver 插件驱动（adb / BLE central），手机池化后按能力分配；多台手机＝同名 fixture 多实例，等价性由硬件团队保证。
 - **带外硬约束**（docx 强调两次）：mux/电源/复位**不得**用 MCU 自己的 IO 做控制信号，必须走 runner 的 relay/driver。`transport/relay.py` 与 fixture driver 接口就是为此预留。
 
@@ -558,7 +577,7 @@ HAL_QSPIEX_WRITE_PAGE       plain:[]   _rom:[]          <- 完全不在表中
 - `external/unity` + `middleware/test_fwk`（unity_config + sifli_unity_runner + SConscript/Kconfig）。
 - 两个测试工程 + 示例 binding/runner 配置 + 一份文档。
 
-**不做（但接口留好）**：`backends/pc_sim.py`（抛 `NotImplementedError`，接口按"无需 Lab Agent"设计）、CMock 与全部打桩实现（`middleware/test_fwk/mocks/` 只建目录 + 设计说明 + 生成好的 mock）、`transport/relay.py` 实体、active fixture driver、控制平面/dashboard、多 DUT 实际调度（schema 与插件接口先支持）。
+**不做（但接口留好）**：`backends/pc_sim.py`（抛 `NotImplementedError`，接口按"无需 Lab Agent"设计）、CMock 与全部打桩实现（`middleware/test_fwk/mocks/` 只建目录 + 设计说明 + 生成好的 mock）、`transport/relay.py` 实体、active fixture driver、控制平面/dashboard、多 DUT 的 N>2 与组内复用（配对 N=2 已实现，见「需求 4」一节）。
 
 **实际交付比原计划多做了两件**（都被"先做出来才能验"推着走）：
 

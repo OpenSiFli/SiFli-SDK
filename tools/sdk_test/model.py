@@ -16,6 +16,7 @@ from typing import Any
 from typing import Dict
 from typing import List
 from typing import Optional
+from typing import Tuple
 
 
 @dataclass(frozen=True)
@@ -137,6 +138,14 @@ class TestBed:
     platform: str
     runner: Optional[str] = None
     console: Optional[ConsoleConfig] = None
+    consoles: Dict[str, ConsoleConfig] = field(default_factory=dict)
+    """The DUT's additional consoles, keyed by role (``lcpu``, ``acpu``).
+
+    ``console`` stays the one a console harness reads; an entry here is another
+    UART on the same board, addressed as ``dut:<name>``. The name is a role, not
+    a UART instance: a board that shares one UART between two cores declares a
+    single entry, because one physical port carries one stream.
+    """
     connections: List[Connection] = field(default_factory=list)
     muxes: List[Mux] = field(default_factory=list)
     raw: Dict[str, Any] = field(default_factory=dict)
@@ -248,6 +257,14 @@ class TestInstance:
     #: project is the testcase directory or its ``project`` subdirectory.
     project_dir: Optional[str] = None
     fixtures: List[FixtureRef] = field(default_factory=list)
+    consoles: Tuple[str, ...] = ()
+    """DUT console names this test needs, from ``testcase.yaml`` ``consoles:``.
+
+    A requirement, never wiring: which consoles exist is the binding's business.
+    The runner checks the names against the agent's listing before building, and
+    the backend opens only these before reset so their boot output is captured.
+    Empty means the test uses the main console only, exactly as before.
+    """
     #: Keys this test needs from the runner-side params file, as declared in
     #: ``testcase.yaml``. A scalar is a default value; ``{required: true}``
     #: declares a key that must be supplied. Fixture options are *not* listed

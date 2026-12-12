@@ -23,6 +23,7 @@ from typing import Iterable
 from typing import List
 from typing import Optional
 from typing import Sequence
+from typing import Tuple
 
 from .errors import DiscoveryError
 from .fixtures import instance_fixtures_from_config
@@ -92,6 +93,39 @@ def _as_list(value: Any, field: str) -> List[str]:
     if isinstance(value, (list, tuple)):
         return [str(item) for item in value]
     raise DiscoveryError(f'Field "{field}" must be a string or a list of strings')
+
+
+def _console_names(entry: Dict[str, Any], test_id: str) -> Tuple[str, ...]:
+    """Read ``consoles:`` -- the DUT consoles this test needs beyond the main one.
+
+    The schema states the same rules, but discovery repeats them so a tree
+    without ``jsonschema`` behaves identically: the field is a non-empty list of
+    non-empty names, each used once. A bare string is refused rather than read as
+    a one-item list -- a misspelled list is easier to see than a silently
+    accepted scalar.
+    """
+    raw = entry.get("consoles")
+    if raw is None:
+        return ()
+    if not isinstance(raw, list) or not raw:
+        raise DiscoveryError(
+            f'"{test_id}": "consoles" must be a non-empty list of console names'
+        )
+
+    names: List[str] = []
+    for index, item in enumerate(raw):
+        if not isinstance(item, str) or not item.strip():
+            raise DiscoveryError(
+                f'"{test_id}": consoles[{index}] must be a non-empty string'
+            )
+        name = item.strip()
+        if name in names:
+            raise DiscoveryError(
+                f'"{test_id}": console "{name}" is listed twice in "consoles"; '
+                "each name is one console on the board"
+            )
+        names.append(name)
+    return tuple(names)
 
 
 def _merged_document(raw: dict) -> dict:
@@ -237,6 +271,12 @@ def _check_multi_dut_shape(entry: Dict[str, Any], where: str) -> None:
                 f'({", ".join(ref.spec for ref in fixtures)}): one fixture list '
                 "is requested for every role, and a paired suite has no "
                 "per-role instrument; leave it out until a role can hold its own"
+            )
+        if entry.get("consoles"):
+            raise DiscoveryError(
+                f'{where}: a test with "dut" cannot declare "consoles": a named '
+                "DUT console belongs to one board, and neither role has one to "
+                "address yet. Leave it out until a role can declare its own"
             )
         return
 
@@ -447,6 +487,17 @@ def _build_instance(
     start_order = _start_order(entry, test_id, roles)
     platform_sets = _platform_sets(entry, test_id, duts)
 
+    harness = str(entry.get("harness") or "console")
+    consoles = _console_names(entry, test_id)
+    if consoles and harness != "pytest":
+        # A named console is opened by the pytest harness before the reset; the
+        # other harnesses never open one, so accepting the declaration here
+        # would be silently ignored.
+        raise DiscoveryError(
+            f'"{test_id}": "consoles" is only supported by harness "pytest" '
+            f'(this test uses "{harness}")'
+        )
+
     instance = TestInstance(
         id=test_id,
         testsuite_root=testsuite_root,
@@ -454,7 +505,7 @@ def _build_instance(
         tests_key=tests_key,
         description=str(entry.get("description", "")),
         tags=_as_list(entry.get("tags"), "tags"),
-        harness=str(entry.get("harness") or "console"),
+        harness=harness,
         harness_config=dict(harness_config),
         timeout=int(entry.get("timeout", 60)),
         platform_allow=_as_list(entry.get("platform_allow"), "platform_allow"),
@@ -468,6 +519,7 @@ def _build_instance(
         skip=bool(entry.get("skip", False)),
         project_dir=entry.get("project_dir"),
         fixtures=instance_fixtures_from_config(harness_config),
+        consoles=consoles,
         params=dict(params),
         duts=duts,
         start_order=start_order,

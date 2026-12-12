@@ -399,7 +399,8 @@ tests:
 
 其它可用字段：`platform_allow` / `platform_exclude` / `integration_platforms` /
 `depends_on`（匹配板子 `features.yaml` 声明的实例类型，见第 8 节）/ `extra_args`（透传给 scons）/
-`skip` / `build_only` / `project_dir`。
+`skip` / `build_only` / `project_dir` / `consoles`（pytest 套件要读的板载额外 console，
+见第 6 节「同一 DUT 的第二路 console」）。
 
 **这些字段的现状并不一样**，写之前值得知道——有几项 schema 接受、但没有代码读：
 
@@ -690,7 +691,8 @@ with open(os.path.join(out_dir, "capture.bin"), "wb") as artifact:
 该变量由 `sdk.py test run` 设置；手动启动 pytest 套件时可能没有这个变量。
 
 可用方法：`expect(regex, timeout)`、`send_line()`、`write()`、`read()`、`drain()`、
-`reset()`、`expect_unity_test_output(timeout)`、`symbol(name)`、`read_memory(address, length)`，
+`reset()`、`expect_unity_test_output(timeout)`、`symbol(name)`、`read_memory(address, length)`、
+`stream(name)`（同一块板的另一路 console，见下文「同一 DUT 的第二路 console」），
 以及 `dut.testbed_id` / `dut.platform` / `dut.build_dir`。
 
 其中两个方法越过串口。`dut.read_memory(address, length)` 向实验台的探针读取目标 RAM 的字节，
@@ -906,6 +908,82 @@ def test_msc_readme(usb_host):
 **完整契约。** HTTP 端点、错误码、客户端 API 与每个例程的检查点见
 [`docs/design/usb-host-observation.md`](../../../design/usb-host-observation.md)。该文件是仓库内的设计记录，
 不随文档站发布——与 `BT_PEER_DESIGN.md` 的安排相同。
+
+### 同一 DUT 的第二路 console：`consoles:` 与 `dut.stream()` {#named-consoles}
+
+有些用例必须同时看**同一块板**的两路 UART：多核芯片上 HCPU 走主 console，LCPU（或 ACPU）
+在另一路说话。这既不是第二个 `dut`，也不是仪表——它是被测板自己的又一路 console，所以在
+binding 的 testbed 上声明，用已有的 `dut` 去读。
+
+**binding。** 这路 console 按它服务的**角色**命名（`lcpu`、`acpu`），不要按 UART 实例命名。
+一个物理端口只挂一路 stream（主 `console:` 也算），而 58X 上 LCPU 与 ACPU 的 console 共用
+UART4——所以那个端口只能命名成其中一个角色，要测另一个角色得换一份 binding 或换一块板：
+
+```yaml
+testbed:
+  - id: sf32lb58-lcd_n16r32n1_qspi_01
+    platform: sf32lb58-lcd_n16r32n1_qspi
+    console: {port: COM6, baud: 1000000}        # 主 console（HCPU UART1）
+    consoles:
+      - {name: lcpu, port: COM7, baud: 1000000}  # LCPU UART4
+```
+
+名字在 testbed 内唯一，且不能叫 `dut`（主 console 保留的 stream 名）。命名 console 用了主
+console 或另一路命名 console 已占的端口时，binding 加载就会拒绝：两个读者抢一个串口会拆包
+或丢字节，所以这是错误，不是竞态。
+`python tools/lab_agent/runner.py -c <文件> --list` 会把它显示为
+`consoles   : lcpu=COM7@1000000`。
+
+**testcase。** 声明用例需要什么。它是**需求**，不是接线，所以只写角色、永远不写端口：
+
+```yaml
+tests:
+  - id: data_service.pytest
+    harness: pytest
+    project_dir: project/hcpu
+    consoles: [lcpu]
+    harness_config:
+      pytest_root: pytest
+```
+
+`sdk.py test plan` 与 `sdk.py test run` 会在**构建之前**拿它与 agent 的 `/testbeds` 比对：
+平台上没有 testbed 声明 `lcpu` 时直接拒绝，并把各 testbed 实际声明的 console 列出来。
+`test plan` 会拒绝整份计划（逐条列出这些用例）；`test run` 把它们记为 plan 阶段的错误，
+其余用例照常构建和运行，所以一个拼错的 console 名字不会连累其他用例。这条用例不会被构建
+或烧板。这是“存在性”检查：同一 platform 有多台 testbed 时，只要有一台声明即可，分配可能选中另一台；
+那次运行会在打开 console 时（构建之后、复位之前）明确失败。不写这个字段就是旧行为：
+runner 只打开主 console，套件调用 `dut.stream("lcpu")` 时会在运行期明确告诉它用例没有声明。
+以随仓库的用例为例，预检命令是
+`sdk.py test plan -T example/multicore -t data_service.pytest -p sf32lb58-lcd_n16r32n1_qspi`。
+
+**套件。** `dut.stream(name)` 返回一个与 `dut` 同 API 的视图（`expect`、`read`、`drain`、
+`send_line`……），有自己的缓冲和只前进的游标，读一个核不会消费另一个核的内容。
+断言失败的消息带名字前缀（`lcpu: ...`）：
+
+```python
+def test_trigger_from_lcpu_console(dut):
+    lcpu = dut.stream("lcpu")
+    lcpu.send_line("trigger")
+    dut.expect(r"data ntf:\d+", timeout=10)
+```
+
+只能寻址用例声明过的名字。`harness_config.fixture` 仍然只表示仪表，可以和 `consoles:`
+同时出现。`consoles:` 只对 `pytest` 用例有效：`console` 与 `unity` 按设计只读一路 console，
+discovery 会直接拒绝它们声明 `consoles:`，而不是静默忽略。完整示例是
+`example/multicore/data_service/`（在 LCPU shell 敲 `trigger`，在 HCPU console 上断言）。
+
+**打开顺序与日志。** backend 在主 console 之后、**复位之前**打开声明的命名 console，
+所以在走探针复位的台架（`reset: jlink`）上，套件开始运行时另一个核的启动输出已经在 agent
+的缓冲里。`auto` 台架则是在任何 console 打开之前镜像就已启动，启动期输出可能看不到——
+主 console 也是同样情况。主 console 仍是 `device.log`；每一路命名 console 在旁边写成
+`<name>.log`（这里是 `lcpu.log`），并走同一套脱敏。
+
+**兼容性。** 协议不升（仍为 4）：`consoles` 是 `/testbeds` 的加法字段。旧 SDK 会忽略它；
+新 SDK 配旧 agent 时看不到 console，声明了的用例在 plan/run 预检阶段就被拒绝，而不是
+在套件里失败。
+
+**只支持单 DUT。** 成对用例（`dut:` role）不能声明 `consoles:`——命名 console 属于某一块板，
+而两个 role 目前还没有各自可寻址的 console；discovery 会拒绝这个组合。
 
 ### 负向验证：提交前必做
 
@@ -1358,6 +1436,7 @@ Lab Agent 自己的设置（探针序列号、烧录方式）也写在这个文�
 | `testbed[].id` | agent | 这个 testbed 在本次运行里的标识。同一个文件里不能重复 |
 | `testbed[].platform` | **agent** | **决定这条用例能不能落在这块板**。必须与 `-p` 的值**逐字相同**，框架不会在这里补核后缀。约定两边都写板名本身、不带核后缀（`-p sf32lb52-lcd_a128r16`）——只有 build 目录会自动补 `_hcpu`。确实要带后缀时就两边都带（`-p <board>_hcpu` 与 `platform: <board>_hcpu`） |
 | `testbed[].console` | **agent** | `{port, baud}`。`baud` 默认 1000000（SDK console 固定 1 Mbaud） |
+| `testbed[].consoles[]` | **agent** | `{name, port, baud}`：同一 DUT 的额外 console，按角色（`lcpu`、`acpu`）命名，不按 UART 实例。`dut` 是保留名，一个物理端口只挂一路 stream。pytest 用例用 `consoles:` 申请、用 `dut.stream(name)` 读取；见第 6 节 |
 | `testbed[].connections[].fixture` | agent | **只当用例写了 `harness_config.fixture` 时才会被查**。写 `name`，或 `name:param`（`spi_nor_flash:spi2`）精确锚定 |
 | `testbed[].connections[].pinmap` | 无 | 记录怎么接的线（哪个脚是 CS/CLK）。**目前没有代码消费**，写它是给硬件团队对线用的 |
 | `testbed[].connections[].mux` | agent（仅校验） | 形如 `mux_01.channel.3`；只用于检查它引用的 mux 确实在 `muxes:` 里声明过 |

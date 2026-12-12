@@ -177,6 +177,142 @@ class TestSerialPortResolution(LabTestCase):
         self.assertIn("COM11, COM12", str(caught.exception))
 
 
+class TestNamedConsoles(LabTestCase):
+    """``consoles:`` on a testbed reaches the agent through the shared parser."""
+
+    NAMED_CONFIG = """
+    testbed:
+      - id: tb
+        platform: board_a
+        console: {port: COM6}
+        consoles:
+          - {name: lcpu, port: COM7, baud: 921600}
+    """
+
+    def test_the_shared_parser_carries_them_into_the_config(self):
+        testbed = self.make_config(self.NAMED_CONFIG).by_id("tb")
+        self.assertEqual(sorted(testbed.consoles), ["lcpu"])
+        self.assertEqual(testbed.consoles["lcpu"].port, "COM7")
+        self.assertEqual(testbed.consoles["lcpu"].baud, 921600)
+
+    def test_consoles_is_not_treated_as_a_runner_owned_testbed_key(self):
+        # The SDK-side binding parser accepts the key, and nothing on the agent
+        # path may reject it as unknown. The raw view keeps it as written.
+        testbed = self.make_config(self.NAMED_CONFIG).by_id("tb")
+        self.assertEqual(
+            testbed.raw["consoles"], [{"name": "lcpu", "port": "COM7", "baud": 921600}]
+        )
+
+    def test_a_named_console_port_may_be_a_serial_descriptor(self):
+        with mock.patch("serial.tools.list_ports.comports") as comports:
+            comports.side_effect = [
+                self._ports(("COM11", "DUT-SERIAL", "USB Serial")),
+                self._ports(("COM12", "LCPU-SERIAL", "USB Serial")),
+            ]
+            config = self.make_config(
+                """
+                testbed:
+                  - id: tb
+                    platform: board_a
+                    console: {port: DUT-SERIAL}
+                    consoles:
+                      - {name: lcpu, port: LCPU-SERIAL}
+                """
+            )
+        testbed = config.by_id("tb")
+        self.assertEqual(testbed.console.port, "COM11")
+        self.assertEqual(testbed.consoles["lcpu"].port, "COM12")
+
+    def test_a_descriptor_that_lands_on_the_main_console_port_is_refused(self):
+        with mock.patch("serial.tools.list_ports.comports") as comports:
+            comports.side_effect = [
+                self._ports(("COM11", "DUT-SERIAL", "USB Serial")),
+                self._ports(("COM11", "LCPU-SERIAL", "USB Serial")),
+            ]
+            with self.assertRaises(ConfigError) as caught:
+                self.make_config(
+                    """
+                    testbed:
+                      - id: tb
+                        platform: board_a
+                        console: {port: DUT-SERIAL}
+                        consoles:
+                          - {name: lcpu, port: LCPU-SERIAL}
+                    """
+                )
+        self.assertIn("both resolve to", str(caught.exception))
+        self.assertIn("COM11", str(caught.exception))
+
+    def test_two_named_consoles_that_land_on_one_port_are_refused(self):
+        with mock.patch("serial.tools.list_ports.comports") as comports:
+            comports.side_effect = [
+                self._ports(("COM12", "LCPU-SERIAL", "USB Serial")),
+                self._ports(("COM12", "ACPU-SERIAL", "USB Serial")),
+            ]
+            with self.assertRaises(ConfigError) as caught:
+                self.make_config(
+                    """
+                    testbed:
+                      - id: tb
+                        platform: board_a
+                        console: {port: COM6}
+                        consoles:
+                          - {name: lcpu, port: LCPU-SERIAL}
+                          - {name: acpu, port: ACPU-SERIAL}
+                    """
+                )
+        self.assertIn("both resolve to", str(caught.exception))
+        self.assertIn("COM12", str(caught.exception))
+
+    def test_an_unresolvable_named_console_descriptor_names_its_path(self):
+        with mock.patch("serial.tools.list_ports.comports") as comports:
+            comports.return_value = []
+            with self.assertRaises(ConfigError) as caught:
+                self.make_config(
+                    """
+                    testbed:
+                      - id: tb
+                        platform: board_a
+                        console: {port: COM6}
+                        consoles:
+                          - {name: lcpu, port: UNKNOWN-SERIAL}
+                    """
+                )
+        message = str(caught.exception)
+        self.assertIn("tb", message)
+        self.assertIn("lcpu", message)
+
+    def _ports(self, *ports):
+        return [
+            mock.Mock(device=device, serial_number=serial, description=description)
+            for device, serial, description in ports
+        ]
+
+    def test_check_reports_nothing_for_a_well_formed_named_console(self):
+        self.assertEqual(self.make_config(self.NAMED_CONFIG).check(), [])
+
+    def test_check_flags_a_named_console_on_the_main_console_port(self):
+        # The parser already refuses this; rechecking catches a config built in
+        # code, and reports it at startup rather than as a failed open.
+        config = self.make_config(self.NAMED_CONFIG)
+        console = config.by_id("tb").consoles["lcpu"]
+        console.port = " com6 "
+        warnings = config.check()
+        self.assertTrue(
+            any('"lcpu"' in warning and "same port" in warning for warning in warnings),
+            warnings,
+        )
+
+    def test_check_flags_a_named_console_without_a_port(self):
+        config = self.make_config(self.NAMED_CONFIG)
+        config.by_id("tb").consoles["lcpu"].port = "  "
+        warnings = config.check()
+        self.assertTrue(
+            any('"lcpu"' in warning and "no port" in warning for warning in warnings),
+            warnings,
+        )
+
+
 class TestCheck(LabTestCase):
     def test_a_well_formed_config_reports_nothing(self):
         self.assertEqual(self.make_config().check(), [])

@@ -25,6 +25,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from typing import Any
+from typing import Dict
 from typing import Iterable
 from typing import List
 from typing import Mapping
@@ -206,12 +207,15 @@ def testbeds_from_descriptions(entries: Any) -> List[TestBed]:
                 # The model's own default, rather than a second copy of it here.
                 console = ConsoleConfig(port=str(console_raw["port"]))
 
+        consoles = _named_consoles(entry.get("consoles"), where)
+
         testbeds.append(
             TestBed(
                 id=str(testbed_id),
                 platform=str(platform),
                 runner=entry.get("runner"),
                 console=console,
+                consoles=consoles,
                 connections=connections,
                 # `busy`, `holder` and the rest are the agent's own; keeping
                 # them verbatim is the same rule as for a binding entry.
@@ -219,6 +223,60 @@ def testbeds_from_descriptions(entries: Any) -> List[TestBed]:
             )
         )
     return testbeds
+
+
+def _named_consoles(entries: Any, where: str) -> Dict[str, ConsoleConfig]:
+    """The DUT's extra consoles from one ``GET /testbeds`` entry.
+
+    Rebuilt rather than kept as raw text so the SDK side compares names against
+    the same structure the runner pre-checks. An agent from before the field
+    existed sends none, which reads as "this bench has no named console" -- and
+    that is what makes ``dut.stream()`` say so instead of silently reading the
+    wrong port.
+
+    :raises LabAgentError: the field is not a list of ``{name, port, baud}``.
+    """
+    if entries is None:
+        return {}
+    if not isinstance(entries, (list, tuple)):
+        raise LabAgentError(
+            f"The Lab Agent returned a malformed {where}.consoles: expected a "
+            "list of {name, port, baud} objects"
+        )
+
+    consoles: Dict[str, ConsoleConfig] = {}
+    for index, raw in enumerate(entries):
+        console_where = f"{where}.consoles[{index}]"
+        if not isinstance(raw, dict):
+            raise LabAgentError(
+                f"The Lab Agent returned a malformed {console_where}: expected "
+                f"an object, got {type(raw).__name__}"
+            )
+        name = raw.get("name")
+        port = raw.get("port")
+        if not isinstance(name, str) or not name.strip():
+            raise LabAgentError(
+                f"The Lab Agent returned a {console_where} without a name"
+            )
+        name = name.strip()
+        if not port:
+            raise LabAgentError(
+                f'The Lab Agent returned console "{name}" without a port'
+            )
+        if name in consoles:
+            raise LabAgentError(
+                f'The Lab Agent returned console "{name}" twice on one testbed'
+            )
+        baud = ConsoleConfig(port=str(port)).baud
+        if "baud" in raw:
+            try:
+                baud = int(raw["baud"])
+            except (TypeError, ValueError) as exc:
+                raise LabAgentError(
+                    f"The Lab Agent returned a non-numeric {console_where}.baud"
+                ) from exc
+        consoles[name] = ConsoleConfig(port=str(port), baud=baud)
+    return consoles
 
 
 @dataclass(frozen=True)
@@ -274,6 +332,60 @@ def fixture_gap(
     if unoffered:
         return FixtureGap(unoffered=unoffered)
     return FixtureGap(split=True)
+
+
+@dataclass(frozen=True)
+class ConsoleGap:
+    """Why a test's named DUT consoles cannot all be hosted on one platform.
+
+    The two shapes mirror :class:`FixtureGap`, because the failure they explain
+    is the same one: allocation picks a single testbed per run, and a named
+    console belongs to the board that testbed is.
+
+    * :attr:`unoffered` names consoles *nobody* on the platform declares;
+    * :attr:`split` means every name exists somewhere on the platform, but no
+      single testbed declares them all.
+    """
+
+    unoffered: Tuple[str, ...] = ()
+    split: bool = False
+
+    def __bool__(self) -> bool:
+        return bool(self.unoffered) or self.split
+
+
+def console_gap(
+    required: Iterable[str],
+    platform: str,
+    testbeds: Iterable[TestBed],
+) -> Optional[ConsoleGap]:
+    """Why ``required`` consoles cannot all be read on ``platform``, or ``None``.
+
+    A test that declares ``consoles: [lcpu]`` asks for one board's extra UART,
+    so one testbed has to declare every name -- the same one-testbed-per-run
+    rule :func:`fixture_gap` applies to fixtures. A busy testbed still counts:
+    whether the hardware is free right now is the allocation's question.
+
+    This is an existence check, not an allocation: on a platform with several
+    testbeds only one of them has to declare the names, and allocation may later
+    pick a different one that does not. That run fails when its consoles are
+    opened (loudly, after the build).
+    """
+    wanted = list(required)
+    candidates = [testbed for testbed in testbeds if testbed.platform == platform]
+    if not wanted:
+        return None
+    if any(all(name in testbed.consoles for name in wanted) for testbed in candidates):
+        return None
+
+    unoffered = tuple(
+        name
+        for name in wanted
+        if not any(name in testbed.consoles for testbed in candidates)
+    )
+    if unoffered:
+        return ConsoleGap(unoffered=unoffered)
+    return ConsoleGap(split=True)
 
 
 def select_testbeds(

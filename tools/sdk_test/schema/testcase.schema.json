@@ -152,6 +152,13 @@
           "description": "Directory containing the SConstruct to build, relative to the testcase file. Defaults to the testcase directory, or its `project` subdirectory.",
           "type": "string"
         },
+        "consoles": {
+          "description": "DUT consoles this test needs beyond the main one, by role (`lcpu`, `acpu`). A requirement, not wiring: the binding declares which consoles a board has. The runner refuses a case whose platform lacks one, before building anything; omitting the field means the test uses the main console only.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        },
         "params": { "$ref": "#/$defs/paramsDeclaration" }
       }
     },

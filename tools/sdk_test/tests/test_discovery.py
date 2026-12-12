@@ -249,6 +249,70 @@ class TestFixtures(SdkTestCase):
         self.assertEqual(discovery.discover(self.root)[0].fixtures, [])
 
 
+class TestConsoles(SdkTestCase):
+    """``consoles:`` names the DUT's extra consoles a test needs."""
+
+    def parse(self, entry: str):
+        self.write(
+            "case/testcase.yaml",
+            f"""
+            tests:
+              - id: probe
+                harness: pytest
+{entry}
+            """,
+        )
+        return discovery.discover(self.root)
+
+    def test_names_are_parsed_in_order(self):
+        instance = self.parse("                consoles: [lcpu, acpu]")[0]
+        self.assertEqual(instance.consoles, ("lcpu", "acpu"))
+
+    def test_omitting_the_field_means_the_main_console_only(self):
+        instance = self.parse("                timeout: 30")[0]
+        self.assertEqual(instance.consoles, ())
+
+    def test_a_bare_string_is_refused(self):
+        with self.assertRaises(DiscoveryError):
+            self.parse("                consoles: lcpu")
+
+    def test_an_empty_list_is_refused(self):
+        with self.assertRaises(DiscoveryError):
+            self.parse("                consoles: []")
+
+    def test_a_duplicate_name_is_refused(self):
+        with self.assertRaises(DiscoveryError):
+            self.parse("                consoles: [lcpu, lcpu]")
+
+    def test_a_non_string_name_is_refused(self):
+        with self.assertRaises(DiscoveryError):
+            self.parse("                consoles: [1]")
+
+    def test_a_paired_test_cannot_declare_consoles(self):
+        with self.assertRaises(DiscoveryError) as caught:
+            self.parse(
+                "                dut:\n"
+                "                  - {role: master}\n"
+                "                  - {role: slave}\n"
+                "                consoles: [lcpu]"
+            )
+        self.assertIn("consoles", str(caught.exception))
+
+    def test_only_the_pytest_harness_may_declare_consoles(self):
+        self.write(
+            "case/testcase.yaml",
+            """
+            tests:
+              - id: probe
+                harness: console
+                consoles: [lcpu]
+            """,
+        )
+        with self.assertRaises(DiscoveryError) as caught:
+            discovery.discover(self.root)
+        self.assertIn("pytest", str(caught.exception))
+
+
 class TestDiscoveryErrors(SdkTestCase):
     def test_missing_root_is_reported(self):
         with self.assertRaises(DiscoveryError) as caught:

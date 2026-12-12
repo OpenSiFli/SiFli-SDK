@@ -23,6 +23,10 @@ Shape (see ``examples/binding.local.yaml``)::
         console:
           port: /dev/ttyACM0
           baud: 1000000
+        # The same board's additional UARTs, named by role. `console:` stays the
+        # one a console harness reads; a named one is addressed as `dut:<name>`.
+        consoles:
+          - {name: lcpu, port: /dev/ttyACM1, baud: 1000000}
         connections:
           - fixture: spi_nor_flash_py25q128:spi1
             pinmap:
@@ -98,6 +102,79 @@ def _parse_console(value: Any, where: str) -> Optional[ConsoleConfig]:
     return ConsoleConfig(port=str(port), baud=baud)
 
 
+#: Keys a ``consoles:`` entry may carry. Unlike the testbed entry, whose extra
+#: keys belong to the Lab Agent, a named console has exactly these three; a typo
+#: such as ``badu`` must not be dropped and leave the console at the default rate.
+NAMED_CONSOLE_KEYS = ("name", "port", "baud")
+
+
+def _port_key(port: Any) -> str:
+    """How two port spellings are compared: case-insensitive, trimmed.
+
+    ``COM7`` and ``com7 `` are one port to the OS, and opening both would split
+    bytes between two readers; that is the failure this comparison prevents.
+    """
+    return str(port).strip().casefold()
+
+
+def _parse_named_consoles(
+    value: Any, where: str, main_console: Optional[ConsoleConfig]
+) -> Dict[str, ConsoleConfig]:
+    """Parse the DUT's additional consoles, keyed by name.
+
+    The rules are the ones a second reader of one board needs: a name that is
+    not the reserved ``dut``, and one physical port used once -- including the
+    main console's, because two streams on one port split or drop bytes.
+    """
+    if value is None:
+        return {}
+    if not isinstance(value, list):
+        raise BindingError(
+            f'{where} must be a list (e.g. "- {{name: lcpu, port: COM7}}"), '
+            f"got {type(value).__name__}"
+        )
+
+    consoles: Dict[str, ConsoleConfig] = {}
+    owners: Dict[str, str] = {}
+    if main_console is not None:
+        owners[_port_key(main_console.port)] = "the main console"
+
+    for index, entry in enumerate(value):
+        item_where = f"{where}[{index}]"
+        mapping = _require_mapping(entry, item_where)
+
+        unknown = set(mapping) - set(NAMED_CONSOLE_KEYS)
+        if unknown:
+            raise BindingError(
+                f"{item_where} has unknown key(s) {', '.join(sorted(unknown))} "
+                f"(known: {', '.join(NAMED_CONSOLE_KEYS)})"
+            )
+
+        name = mapping.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise BindingError(f'{item_where} needs a non-empty "name"')
+        name = name.strip()
+        if name == "dut":
+            raise BindingError(
+                f'{item_where}: "dut" is reserved for the main console; name '
+                "the second console after its role (e.g. lcpu)"
+            )
+        if name in consoles:
+            raise BindingError(f'{where}: duplicate console name "{name}"')
+
+        console = _parse_console(mapping, item_where)
+        owner = owners.get(_port_key(console.port))
+        if owner is not None:
+            raise BindingError(
+                f'{item_where} ("{name}") uses port "{console.port}", already '
+                f"used by {owner}; one physical port carries one stream"
+            )
+        owners[_port_key(console.port)] = f'console "{name}"'
+        consoles[name] = console
+
+    return consoles
+
+
 def _parse_connection(value: Any, where: str) -> Connection:
     mapping = _require_mapping(value, where)
     if "fixture" not in mapping:
@@ -168,11 +245,17 @@ def _parse_testbed(value: Any, index: int) -> TestBed:
                     f"(known: {sorted(mux_ids)})"
                 )
 
+    console = _parse_console(mapping.get("console"), f"{where}.console")
+    consoles = _parse_named_consoles(
+        mapping.get("consoles"), f"{where}.consoles", console
+    )
+
     return TestBed(
         id=str(testbed_id),
         platform=str(platform),
         runner=mapping.get("runner"),
-        console=_parse_console(mapping.get("console"), f"{where}.console"),
+        console=console,
+        consoles=consoles,
         connections=connections,
         muxes=muxes,
         # Kept verbatim: the Lab Agent reads its own settings (probe serial,

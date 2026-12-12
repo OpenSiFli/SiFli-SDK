@@ -24,10 +24,10 @@ Routes::
     POST /testbed/{id}/reset
     POST /testbed/{id}/flash           {firmware}
     GET  /testbed/{id}/memory?address=0x...&length=N
-    POST /testbed/{id}/console/open           [?stream=dut|ble_peer]
-    POST /testbed/{id}/console/close          [?stream=dut|ble_peer]
+    POST /testbed/{id}/console/open           [?stream=dut|dut:<name>|ble_peer]
+    POST /testbed/{id}/console/close          [?stream=dut|dut:<name>|ble_peer]
     GET  /testbed/{id}/console/read?cursor=N&timeout=SECONDS[&stream=...]
-    POST /testbed/{id}/console/write   {data}   [?stream=dut|ble_peer]
+    POST /testbed/{id}/console/write   {data}   [?stream=dut|dut:<name>|ble_peer]
     GET  /testbed/{id}/usb/capabilities
     GET  /testbed/{id}/usb/devices
     POST /testbed/{id}/usb/wait                {match, since, timeout, interval}
@@ -657,13 +657,18 @@ class _Handler(BaseHTTPRequestHandler):
     def _dispatch_console(
         self, method: str, runtime, testbed_id: str, action: str, query: Dict[str, list]
     ) -> Tuple[int, Any]:
-        # One console per DUT, plus one per instrument fixture the allocation
-        # asked for. `stream` names which; the default keeps every existing
-        # caller and URL unchanged.
+        # One console for the DUT (plus any named ones its binding declares),
+        # plus one per instrument fixture the allocation asked for. `stream`
+        # names which; the default keeps every existing caller and URL unchanged.
         stream = (query.get("stream") or ["dut"])[0]
         if not stream:
             return 400, {"error": '"stream" must not be empty'}
-        instrument = stream != "dut"
+        named_dut = stream.startswith("dut:")
+        if named_dut and not stream[len("dut:"):]:
+            return 400, {"error": '"stream" needs a console name after "dut:"'}
+        # Anything that is neither "dut" nor "dut:<name>" names an instrument
+        # fixture, which the allocation has to have declared.
+        instrument = stream != "dut" and not named_dut
 
         if action == "open":
             if method != "POST":
@@ -671,7 +676,7 @@ class _Handler(BaseHTTPRequestHandler):
             if instrument:
                 runtime.fixture_console_open(stream)
             else:
-                runtime.console_open()
+                runtime.console_open(stream)
             return 200, {"console_open": True, "testbed_id": testbed_id, "stream": stream}
 
         if action == "close":
@@ -680,7 +685,7 @@ class _Handler(BaseHTTPRequestHandler):
             if instrument:
                 runtime.fixture_console_close(stream)
             else:
-                runtime.console_close()
+                runtime.console_close(stream)
             return 200, {"console_open": False, "testbed_id": testbed_id, "stream": stream}
 
         if action == "read":
@@ -694,7 +699,7 @@ class _Handler(BaseHTTPRequestHandler):
             if instrument:
                 data, new_cursor = runtime.fixture_console_read(stream, cursor, timeout)
             else:
-                data, new_cursor = runtime.console_read(cursor, timeout)
+                data, new_cursor = runtime.console_read(cursor, timeout, stream)
             return 200, {"data": data, "cursor": new_cursor}
 
         if action == "write":
@@ -706,7 +711,7 @@ class _Handler(BaseHTTPRequestHandler):
             if instrument:
                 runtime.fixture_console_write(stream, str(data))
             else:
-                runtime.console_write(str(data))
+                runtime.console_write(str(data), stream)
             return 200, {"written": len(str(data))}
 
         return 404, {"error": f"No such console action: {action}"}
