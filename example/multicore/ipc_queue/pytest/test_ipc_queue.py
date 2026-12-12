@@ -4,7 +4,9 @@
 
 The example prints nothing until the HCPU shell sends a message, so a
 read-only console harness cannot check it. This suite types the commands
-through `dut` and asserts on the `rx:` lines the HCPU prints.
+through `dut` and asserts on the `rx:` lines. The LCPU's own console is
+`dut.stream("lcpu")`; one test reads it to assert the payload the LCPU prints,
+which is the README's own example.
 
 Three properties shape the code below:
 
@@ -25,11 +27,12 @@ Three properties shape the code below:
   test drains what is left before sending its command -- a stale reply left
   behind could otherwise satisfy this one's expectation.
 
-What this suite cannot prove with a single console: which of the messages the
-LCPU read, and that a reply came from the LCPU rather than from the HCPU's own
-read path. The reply is a fixed string, so it carries no attribution. The tests
-below prove that a round trip happens and that the HCPU does not echo its own
-message; they do not prove the identity of the reader.
+Two consoles are read. The HCPU-side tests below still see only the fixed reply
+`rx: lcpu received msg`, which carries no attribution; the LCPU-console test
+adds the LCPU's own `rx: <payload>` line, so it proves which text the LCPU
+read. What remains unproved is narrower: the fixed reply that reaches the HCPU
+still has no attribution (the LCPU's own `send()` prints nothing), and the
+HCPU-side tests cannot attribute a reply to one particular warm-up send.
 """
 
 from __future__ import annotations
@@ -165,3 +168,24 @@ def test_hcpu_does_not_read_its_own_message(dut):
     text = _collect(dut, REPLY_TIMEOUT)
     assert text.count(REPLY) == 1, text
     assert "rx: ipc_probe_echo" not in text, text
+
+
+def test_lcpu_console_prints_the_sent_message(dut):
+    """The README's own example, read on the LCPU's console.
+
+    The HCPU-side tests can only see the fixed reply `rx: lcpu received msg`,
+    which says nothing about which text was read. Here the LCPU prints the
+    payload itself, so the assertion names the exact message typed on the HCPU
+    shell.
+
+    No prompt check afterwards: the LCPU's `rx:` line is printed by its receive
+    thread, and the LCPU shell prints no new prompt for a message it did not
+    take, so waiting for one would only time out.
+    """
+    lcpu = dut.stream("lcpu")
+    _ensure_lcpu(dut)
+    # Drop the LCPU boot log and the warm-up replies `_ensure_lcpu` provoked, so
+    # the text read below can only come from the send typed here.
+    lcpu.drain()
+    dut.send_line('send "Hello LCPU, this is HCPU"')
+    lcpu.expect(r"rx: Hello LCPU, this is HCPU", timeout=REPLY_TIMEOUT)

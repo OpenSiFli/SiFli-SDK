@@ -1,8 +1,9 @@
 # ipc_queue runs on two cores: the HCPU shell starts the LCPU (`lcpu on`) and
 # then writes a message into the IPC queue, and the LCPU answers with a fixed
-# string that the HCPU prints. Only the HCPU console is observed -- the LCPU
-# has no console of its own on the bench -- so the whole check is the `rx:`
-# lines that reach the HCPU shell.
+# string that the HCPU prints. The bench opens two consoles: the main HCPU
+# console and a second one named `lcpu` (the LCPU's own UART), so both the
+# LCPU's `rx: <payload>` lines and the `rx:` reply reaching the HCPU shell are
+# observed.
 #
 # `lcpu on` itself has no acknowledgement, so the reply to a message is the
 # only evidence that the second core is running. A message written before the
@@ -22,102 +23,78 @@
 # Run it with:
 #     sdk.py test run -T example/multicore -t ipc_queue.pytest -p sf32lb58-lcd_n16r32n1_qspi
 #
-# Negative verification -- executed on 2026-11-15 on testbed
-# sf32lb58-lcd_n16r32n1_qspi_01 (COM6, reset=jlink, flash=jlink). The suite
-# hashes were: test_ipc_queue.py f360bca76f7c28be100e4f903a1ee19c9107a11f,
-# lcpu/main.c b874414f28621107585a220aec92d445bcc4bc54, hcpu/main.c
+# Positive run and negative verification -- executed on 2026-12-12 on testbed
+# sf32lb58-lcd_n16r32n1_qspi_01 (COM6 main console, COM7 `lcpu` console,
+# reset=jlink, flash=jlink). Suite hashes before any sabotage:
+# test_ipc_queue.py 2f5cb546f166608c22b2cbd4009326de0fa3907f, lcpu/main.c
+# b874414f28621107585a220aec92d445bcc4bc54, hcpu/main.c
 # b7723b79c522b4e0b0ed008d5cfd91c8da4785a1, this file
-# 98965f0a7d9dfc1669eacc78b37910db616f787f (before this block was added).
+# 51e83e10c731b7b0bc20d46ea04dcbdf3911c516 (before this block was added).
 # Every sabotage was undone and `git hash-object` returned the same value
-# again. `sdk.py` exits 1 when a case fails; it only reports that code when the
-# caller propagates it (`exit $LASTEXITCODE` in PowerShell), otherwise the
-# wrapper returns 0.
+# again. `sdk.py` exits 1 when a case fails; that code reaches the script's
+# caller only because the wrapper does `exit $LASTEXITCODE`.
 #
-# Positive run `sdk.py test run ... -i` (test-out/2026-11-15T23-03-34): exit 0,
-# `1 test(s): 1 passed, 0 failed, 0 errored, 0 skipped  in 70.5s`
-# ([PASS] 70.2s), pytest `4 passed in 24.37s`, console 2817 bytes. Real
-# device.log lines:
+# Positive run `sdk.py test run ... -i` (test-out/2026-12-12T18-41-19): exit 0,
+# `1 test(s): 1 passed, 0 failed, 0 errored, 0 skipped  in 140.5s` ([PASS]
+# 140.2s), pytest `5 passed in 24.67s`, device.log 2981 bytes, lcpu.log 223
+# bytes. Real device.log lines:
 #   line 4   : `- SiFli Corporation`
-#   line 75  : `msh />`
-#   line 77  : `msh />lcpu on`
-#   line 79  : `msh />send ipc_warmup_0`
 #   line 81  : `msh />rx: lcpu received msg`
-#   line 84  : `msh />send ipc_probe_b`
 #   line 86  : `msh />rx: lcpu received msg`
-#   line 89  : `msh />send ipc_probe_echo`
 #   line 91  : `msh />rx: lcpu received msg`
-# (the last window has no `rx: ipc_probe_echo`, which is what the echo test
-#  asserts). After all restorations the same command with a rebuild
-# (test-out/2026-11-15T23-27-43) passed again: exit 0, [PASS] 67.0s,
-# `1 test(s): 1 passed ... in 67.2s`, pytest `4 passed in 24.39s`, console
-# 2817 bytes. That build is the image left on the board -- the runs after it
-# used `--no-build`.
+#   line 92  : `send "Hello LCPU, this is HCPU"`
+#   line 94  : `msh />rx: lcpu received msg`
+# lcpu.log (the second console -- a different file, not a copy of device.log):
+#   line 3   : `- SiFli Corporation`             (LCPU boot banner)
+#   line 6   : `msh >rx: ipc_warmup_0`
+#   line 7   : `rx: ipc_probe_b`
+#   line 8   : `rx: ipc_probe_echo`
+#   line 9   : `rx: Hello LCPU, this is HCPU`
 #
-#   * A (test side, no reflash, `--no-build`): `dut.send_line("lcpu on")` in
-#     `_ensure_lcpu` commented out (hash 222557c7ffec8922394ee66b93381c9a7cdfc692).
-#     test-out/2026-11-15T23-32-05, exit 1, pytest `3 failed, 1 passed in
-#     91.06s`: `test_lcpu_on_and_first_round_trip`,
-#     `test_second_round_trip_is_a_new_reply` and
-#     `test_hcpu_does_not_read_its_own_message` fail with
-#     `AssertionError: expected /rx: lcpu received msg/ within 10s` and the
-#     console shows only `send ipc_warmup_2` plus two prompts. `test_boot_and_shell`
-#     passes: it needs no LCPU.
-#   * B (firmware): lcpu/main.c `argv[1] = "lcpu received msg"` ->
-#     `"lcpu ack"` (hash afd7cb2fd5c1a7927bb6c9b0170ce633bb597dd2), rebuilt
-#     and flashed. test-out/2026-11-15T23-18-24, exit 1, pytest
-#     `3 failed, 1 passed in 91.21s`, same three tests, same
-#     `expected /rx: lcpu received msg/`, and the console shows
-#     `msh />rx: lcpu ack` -- the rebuilt LCPU really answered.
-#   * C1 (firmware, back-to-back reply): a second `send(2, argv)` right after
-#     the first (hash 5982c67338ae906cf307dc8bbe08c51daa8678b6).
-#     test-out/2026-11-15T23-21-15, exit 1, pytest `2 failed, 2 passed in
-#     64.18s`, but NOT at the count: both tests fail in `_wait_prompt` with
-#     `expected /msh [^>\n]*>/ within 30s` and `<nothing>`, because the HCPU
-#     receive loop hit `RT_ASSERT(rd_size == size)` at hcpu/main.c:86:
-#     `Assertion failed at function:main, line number:86 ,(rd_size == size)`
-#     followed by the thread dump. Two replies written back-to-back leave the
-#     mailbox with a pending-size that a single `ipc_queue_read` no longer
-#     matches. The suite reports this as "no prompt", not as "two replies".
-#   * C2 (firmware, same idea, 100 ms apart): `rt_thread_mdelay(100)` between
-#     the two sends (hash 0db97cab3678b8fdbcb3479b8f64d4908bb81015).
-#     test-out/2026-11-15T23-24-36, exit 1, pytest `2 failed, 2 passed in
-#     24.69s`. `test_second_round_trip_is_a_new_reply` fails at
-#     test_ipc_queue.py:150 with `assert 2 == 1`, text
-#     `...msh />rx: lcpu received msg\r\nrx: lcpu received msg\r\n`;
-#     `test_hcpu_does_not_read_its_own_message` fails at :166 the same way.
-#     This is the evidence that the `count == 1` assertion is live.
-#   * D (firmware): `rt_kprintf("rx: %s\n", argv[1]);` after the queue write in
-#     hcpu/main.c `send()` (hash 661907fd4fc30e4ccb738c6c3abcbc1d9f1cff51).
-#     test-out/2026-11-15T23-26-08, exit 1, pytest `1 failed, 3 passed in
-#     24.61s`: only `test_hcpu_does_not_read_its_own_message` fails, at
-#     test_ipc_queue.py:167 `assert 'rx: ipc_probe_echo' not in ...`; the count
-#     assertion above it still passes (the echo is not the reply string), so
-#     the two assertions fail independently.
-#
-# Single test with `pytest_args: [-k, "test_second_round_trip_is_a_new_reply"]`
-# and `--no-build` (test-out/2026-11-15T23-29-27, exit 0):
-# `1 passed, 3 deselected in 14.16s`, case [PASS] 31.9s, device.log shows
-# `send ipc_warmup_0` -> `rx: lcpu received msg` with no boot test run, so
-# `_ensure_lcpu` starts the LCPU when `test_boot_and_shell` is deselected. The
-# `pytest_args` line was then removed; `git hash-object` returned 98965f0a...
-# and only this evidence block is new.
+#   * A (test side, no rebuild, `--no-build`): the new test's expected payload
+#     became `Hello LCPU, this is WRONG` (the sabotaged blob hashes to
+#     3aead07f6f280a891151c46cf970847479b44283).
+#     test-out/2026-12-12T18-50-41, exit 1, pytest `1 failed, 4 passed in
+#     34.80s`: only `test_lcpu_console_prints_the_sent_message` fails, at
+#     test_ipc_queue.py:191 through pytest_plugin.py:238, with
+#     `AssertionError: lcpu: expected /rx: Hello LCPU, this is WRONG/ within
+#     10s.` and the LCPU text `rx: Hello LCPU, this is HCPU`. The `lcpu:`
+#     prefix is the named stream's; the other four tests pass.
+#   * B (firmware): lcpu/main.c `rt_kprintf("rx: %s\n", buf)` became
+#     `rt_kprintf("got: %s\n", buf)` (hash
+#     2249f5df748536923fd4a3d3618d41f0b7e25246), rebuilt and flashed.
+#     test-out/2026-12-12T18-54-18, exit 1, pytest `1 failed, 4 passed in
+#     35.03s`: only the new test fails at the same line, with
+#     `lcpu: expected /rx: Hello LCPU, this is HCPU/ within 10s` and the LCPU
+#     text `got: Hello LCPU, this is HCPU`. The rebuilt LCPU really printed
+#     the sabotaged prefix, so the assertion reads the LCPU's own words.
+# After all restorations the same command with a rebuild
+# (test-out/2026-12-12T18-57-44) passed again: exit 0, [PASS] 93.1s,
+# `1 test(s): 1 passed ... in 93.8s`, pytest `5 passed in 24.62s`, device.log
+# 2981 bytes, lcpu.log 223 bytes, the same lines. That build is the image left
+# on the board.
 #
 # Not proved by this case (recorded rather than skipped):
-#   * which of the messages the LCPU read, and that the reply came from the
-#     LCPU rather than from the HCPU's own read path. The reply is a fixed
-#     string with no attribution; the echo test only rules out the HCPU
-#     printing the sent text itself. A firmware that printed
+#   * which message each HCPU-side reply belongs to, and that the fixed reply
+#     (`rx: lcpu received msg`) came from the LCPU's `send()` call rather than
+#     from another HCPU path. The LCPU console now shows the payload the LCPU
+#     read, but the LCPU's own `send()` prints nothing, so the HCPU-side reply
+#     still carries no attribution. A firmware that printed
 #     `rx: lcpu received msg` once per `send` command without touching the
-#     queue would pass tests 2-4.
-#   * a bench whose reset method is `auto` boots the image before the console
-#     opens, so `test_boot_and_shell` cannot pass there.
-#   * the console has no LCPU side: an LCPU that never started but whose
-#     messages are answered by some other path would still look identical.
-#   * the two-replies case only fails visibly as a count when the writes are
-#     far enough apart; back-to-back writes kill the HCPU receive loop first
-#     (`RT_ASSERT(rd_size == size)` at hcpu/main.c:86), as C1 shows. The suite
-#     cannot tell those two failures apart.
-#
+#     queue would still pass tests 2-4; the new test fails such a firmware
+#     only if it also omits the payload print on the LCPU side.
+#   * that the LCPU's `rx: <payload>` line came from a queue read rather than
+#     from the LCPU printing what it was handed: the new test proves the LCPU
+#     saw the exact payload typed on the HCPU shell, not how it got it. Only
+#     tests 2-4 assert the HCPU side of the queue write.
+#   * the LCPU's own boot banner in lcpu.log is captured only because the agent
+#     opens COM7 before the suite types `lcpu on`; the suite does not assert on
+#     it. A bench whose reset method is `auto` boots the image before the
+#     console opens, so `test_boot_and_shell` cannot pass there.
+#   * two replies written back-to-back (no gap between the LCPU's sends) kill
+#     the HCPU receive loop (`RT_ASSERT(rd_size == size)` at hcpu/main.c:86)
+#     before the count assertion can see two replies; only a ~100 ms gap makes
+#     the count visible. Observed on 2026-11-15 and not re-run in this session.
 tests:
   - id: ipc_queue.pytest
     description: Start LCPU from the HCPU shell, round-trip an IPC-queue message, and assert the fixed LCPU reply on the HCPU console.
@@ -125,5 +102,6 @@ tests:
     tags: [pytest, multicore, ipc_queue]
     timeout: 240
     project_dir: project/hcpu
+    consoles: [lcpu]
     harness_config:
       pytest_root: pytest

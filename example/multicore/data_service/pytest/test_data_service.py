@@ -8,9 +8,11 @@ the request direction needs a command typed at the HCPU shell. This suite
 reads the boot transcript the runner kept, types `request` through `dut`, and
 asserts on the `data rsp:` / `data ntf:` / `data2 ind:` lines the HCPU prints.
 
-Only the HCPU console is observed. The LCPU prints on its own uart, which the
-bench cannot see, so the only evidence that the other core served the request
-or pushed a notification is what the HCPU prints on its behalf.
+Two consoles are read: the main HCPU one and `dut.stream("lcpu")`, the LCPU's
+own uart. The README's `trigger`/`trigger2` direction is typed on the LCPU
+shell, and the LCPU's own log lines (`receive msg DATA_REQ`,
+`push DATA_NTF_IND to all clients`) are read there rather than inferred from
+the HCPU side.
 
 Four properties shape the code below:
 
@@ -35,11 +37,14 @@ Four properties shape the code below:
   counter, so they cannot be confused with a `request` reply, but they do mean
   that "the console was quiet" is never a usable condition.
 
-What this suite cannot prove with a single console: that the `data rsp` value
-was produced by the LCPU's handler rather than by the HCPU printing an
-increasing counter of its own. The reply carries no attribution. The two
-requests do prove that each request is answered, and the notification tests
-prove that both push paths keep producing fresh values.
+What this suite cannot prove: that the `data rsp` value was produced by the
+LCPU's handler rather than by an HCPU counter of its own -- the LCPU console
+shows it handled a `DATA_REQ`, but not the value it returned, and the reply
+carries no attribution. Nor can it tie one `data ntf`/`data2 ind` line to the
+`trigger`/`trigger2` typed on the LCPU rather than to the automatic 5 s loop:
+both share the counter and the loop keeps running. The two requests do prove
+that each request is answered, and the notification tests prove that both push
+paths keep producing fresh values.
 """
 
 from __future__ import annotations
@@ -65,6 +70,9 @@ BOOT_WINDOW = 30.0
 #: Budget for the reply to one `request`. The LCPU answers as soon as its
 #: service thread runs the queued message, so this is generous by design.
 REPLY_TIMEOUT = 10.0
+
+#: Budget for the LCPU shell to return its prompt after a typed command.
+COMMAND_TIMEOUT = 5.0
 
 #: Sampling window for the later automatic pushes. The LCPU alternates the two
 #: kinds every 5 s, so 25 s carries about five pushes -- at least two of each
@@ -183,3 +191,45 @@ def test_later_notifications_are_monotonic(dut):
     assert len(ind) >= 2, ind
     assert all(b > a for a, b in zip(ntf, ntf[1:])), ntf
     assert all(b > a for a, b in zip(ind, ind[1:])), ind
+
+
+def _run_lcpu_command(lcpu, command):
+    """Type ``command`` on the LCPU shell and prove the shell ran it.
+
+    A missing command still returns a prompt (msh prints ``command not found``),
+    and the LCPU's automatic 5 s loop keeps producing notifications, so "the
+    HCPU got a data ntf" alone could be satisfied by the loop. The shell's own
+    answer is therefore checked as well.
+    """
+    lcpu.drain()
+    lcpu.send_line(command)
+    text = lcpu.expect(r"[\s\S]*?msh [^>\n]*>", timeout=COMMAND_TIMEOUT)
+    assert "command not found" not in text, text
+
+
+def test_trigger_from_lcpu_console(dut):
+    """Type `trigger` and `trigger2` on the LCPU shell, as the README does.
+
+    The LCPU runs the same two commands from its own 5 s loop, so a bare
+    `data ntf:` / `data2 ind:` line cannot be attributed to the typed command.
+    This test therefore requires both halves: the command returns on the LCPU
+    shell without a `command not found` error, and the matching notification
+    reaches the HCPU afterwards. Neither count nor value is asserted, because
+    the loop shares the counter with the commands.
+    """
+    lcpu = dut.stream("lcpu")
+    # The LCPU shell must be ready before the command is typed; the transcript
+    # the runner kept (opened before the reset) ends with its prompt.
+    lcpu.send_line("")
+    lcpu.expect(PROMPT, timeout=PROMPT_TIMEOUT)
+
+    # Clear the HCPU side so the notifications asserted below are read after
+    # the commands, not lines already sitting in the buffer.
+    dut.drain()
+    _wait_prompt(dut)
+
+    _run_lcpu_command(lcpu, "trigger")
+    dut.expect(r"data ntf:\d+", timeout=REPLY_TIMEOUT)
+
+    _run_lcpu_command(lcpu, "trigger2")
+    dut.expect(r"data2 ind:\d+", timeout=REPLY_TIMEOUT)
