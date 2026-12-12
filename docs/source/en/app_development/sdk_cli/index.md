@@ -29,7 +29,7 @@ its `--help`) as the source of truth, and `sdk.py --help` / `sdk.py <command>
 | Command | Purpose | Documentation |
 | --- | --- | --- |
 | `test` | Automated test framework: discover, build, run | [Automated Test Guide](../../app_note/autotest_guide.md) |
-| `debug` | Local serial/probe diagnostics without a test case | [sdk.py debug](debug.md) |
+| `debug` | Serial/console/probe diagnostics, locally or through a Lab Agent, without a test case | [sdk.py debug](debug.md) |
 | `crash-dump` | Capture and analyze crash dumps | [Crash Dump CLI](../../app_note/crash_dump_cli.md), [Crash Analysis](../../app_note/crash_analysis.md) |
 
 ## Packages and Boards

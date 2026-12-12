@@ -3,21 +3,28 @@
 # SPDX-FileCopyrightText: 2026 SiFli Technologies(Nanjing) Co., Ltd
 #
 # SPDX-License-Identifier: Apache-2.0
-"""Tests for ``sdk.py debug`` (phase 1, local direct connect).
+"""Tests for ``sdk.py debug`` (local and remote, no hardware).
 
-Everything here runs against fake serial ports and a fake J-Link transport: no
-test may touch a real COM port or probe, because another session may hold the
-bench. What is pinned is the command construction -- the part that decides what
-the hardware is asked to do.
+Everything here runs against fake serial ports, a fake J-Link transport and a
+stub HTTP server bound to an ephemeral loopback port: no test may touch a real
+COM port, a probe, or a Lab Agent on 8760. What is pinned is the command
+construction -- the part that decides what hardware (or agent) is asked to do.
 """
 
 from __future__ import annotations
 
+import base64
 import json
 import os
+import socket
 import sys
 import tempfile
+import threading
+import time
 import unittest
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
@@ -30,10 +37,16 @@ from sdk_py_actions import debug_ext  # noqa: E402
 from sdk_py_actions.cli.context import SdkConfig  # noqa: E402
 from sdk_py_actions.cli.registry import CommandRegistry  # noqa: E402
 from sdk_py_actions.debug import binding as debug_binding  # noqa: E402
+from sdk_py_actions.debug import backends as debug_backends  # noqa: E402
 from sdk_py_actions.debug import console as debug_console  # noqa: E402
 from sdk_py_actions.debug import ports as debug_ports  # noqa: E402
 from sdk_py_actions.debug import probe as debug_probe  # noqa: E402
+from sdk_py_actions.debug import remote as debug_remote  # noqa: E402
+from sdk_py_actions.debug import state as debug_state  # noqa: E402
 from sdk_py_actions.debug import transport as debug_transport  # noqa: E402
+from sdk_py_actions.debug.agent import AgentDebugClient  # noqa: E402
+from sdk_py_actions.debug.agent import AgentError  # noqa: E402
+from sdk_py_actions.debug.console import run_remote_console  # noqa: E402
 from sdk_py_actions.debug.errors import DebugError  # noqa: E402
 from sdk_py_actions.debug.ports import OpenCheck  # noqa: E402
 from sdk_py_actions.debug.ports import PortInfo  # noqa: E402
@@ -756,7 +769,9 @@ class CliTests(unittest.TestCase):
     def test_ports_json_uses_stable_field_names(self) -> None:
         entries = [debug_ports.PortInfo("COM7", "CH342 A", "VID:PID=1A86:55D2")]
 
-        with mock.patch.object(debug_ext, "describe_ports", return_value=entries):
+        with mock.patch.object(
+            debug_backends.LocalDebugBackend, "list_ports", return_value=entries
+        ):
             result = CliRunner().invoke(
                 build_cli(),
                 ["debug", "ports", "--json"],
@@ -781,9 +796,9 @@ class CliTests(unittest.TestCase):
         ]
 
         with mock.patch.object(
-            debug_ext, "describe_ports", return_value=entries
+            debug_backends.LocalDebugBackend, "list_ports", return_value=entries
         ), mock.patch.object(
-            debug_ext, "check_ports_open", return_value=checks
+            debug_backends.LocalDebugBackend, "open_check", return_value=checks
         ) as check_ports_open:
             result = CliRunner().invoke(
                 build_cli(),
@@ -804,9 +819,11 @@ class CliTests(unittest.TestCase):
         entries = [PortInfo("COM7", "CH342 A", "VID:PID=1A86:55D2")]
 
         with mock.patch.object(
-            debug_ext, "describe_ports", return_value=entries
+            debug_backends.LocalDebugBackend, "list_ports", return_value=entries
         ), mock.patch.object(
-            debug_ext, "check_ports_open", return_value=[OpenCheck("COM7", True)]
+            debug_backends.LocalDebugBackend,
+            "open_check",
+            return_value=[OpenCheck("COM7", True)],
         ):
             result = CliRunner().invoke(
                 build_cli(),
@@ -826,10 +843,10 @@ class CliTests(unittest.TestCase):
         ]
 
         with mock.patch.object(
-            debug_ext, "describe_ports", return_value=entries
+            debug_backends.LocalDebugBackend, "list_ports", return_value=entries
         ), mock.patch.object(
-            debug_ext,
-            "check_ports_open",
+            debug_backends.LocalDebugBackend,
+            "open_check",
             return_value=[OpenCheck("COM7", False, "Access is denied")],
         ) as check_ports_open:
             result = CliRunner().invoke(
@@ -849,7 +866,9 @@ class CliTests(unittest.TestCase):
         self.assertEqual(2, result.exception.exit_code)
 
     def test_console_options_reach_the_capture_layer(self) -> None:
-        with mock.patch.object(debug_ext, "run_console") as capture:
+        with mock.patch.object(
+            debug_backends.LocalDebugBackend, "capture"
+        ) as capture:
             result = CliRunner().invoke(
                 build_cli(),
                 [
@@ -1006,6 +1025,1971 @@ class CliTests(unittest.TestCase):
         self.assertIsInstance(result.exception, UsageError)
         self.assertIn("--speed", str(result.exception))
         resolve.assert_not_called()
+
+
+# -- remote mode -------------------------------------------------------------
+
+
+class _StubHandler(BaseHTTPRequestHandler):
+    """Records requests and answers from ``server.routes``."""
+
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *_args):
+        pass
+
+    def do_GET(self):
+        self._handle("GET")
+
+    def do_POST(self):
+        self._handle("POST")
+
+    def _handle(self, method: str) -> None:
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) if length else b""
+        body = None
+        if raw:
+            try:
+                body = json.loads(raw.decode("utf-8"))
+            except ValueError:
+                body = raw
+
+        self.server.requests.append(
+            {"method": method, "path": self.path, "body": body}
+        )
+        path = self.path.split("?", 1)[0]
+        rule = self.server.routes.get((method, path))
+        if rule is None:
+            # The real agent's router answers an unknown route with the route
+            # table; a known route answers 404 for a missing testbed/console
+            # with only an error message.
+            status, payload = 404, {"error": "Not found", "routes": "GET /testbeds ..."}
+        elif callable(rule):
+            status, payload = rule(body)
+        else:
+            status, payload = rule
+
+        data = json.dumps(payload).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+class StubAgent:
+    """A loopback HTTP server standing in for a Lab Agent."""
+
+    def __init__(self) -> None:
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), _StubHandler)
+        self.httpd.requests = []
+        self.httpd.routes = {}
+        self.thread = threading.Thread(
+            target=lambda: self.httpd.serve_forever(poll_interval=0.05),
+            daemon=True,
+        )
+
+    def __enter__(self) -> "StubAgent":
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.thread.join(timeout=5)
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.httpd.server_address[1]}"
+
+    def route(self, method: str, path: str, payload, status: int = 200) -> None:
+        self.httpd.routes[(method, path)] = (status, payload)
+
+    def handler(self, method: str, path: str, function) -> None:
+        self.httpd.routes[(method, path)] = function
+
+    @property
+    def requests(self):
+        return self.httpd.requests
+
+    def requests_to(self, method: str, path: str):
+        return [
+            request
+            for request in self.httpd.requests
+            if request["method"] == method
+            and request["path"].split("?", 1)[0] == path
+        ]
+
+
+#: A firmware record shaped exactly like the agent's ``program`` field.
+PROGRAM = {"token": "tok-current", "sha256": "c" * 64, "source": "prepare"}
+
+
+def testbed_entry(**overrides):
+    entry = {
+        "id": "bench_01",
+        "platform": "bench_platform",
+        "busy": False,
+        "holder": None,
+        "console": {"port": "COM6", "baud": 1000000},
+        "consoles": [{"name": "lcpu", "port": "COM7", "baud": 1000000}],
+        "debug_lease": None,
+        "program": PROGRAM,
+    }
+    entry.update(overrides)
+    return entry
+
+
+def lease_payload(holder="tester@host", ttl=1800, program=PROGRAM):
+    return {
+        "testbed": "bench_01",
+        "holder": holder,
+        "expires_at": time.time() + ttl,
+        "expires_in": float(ttl),
+        "program": program,
+    }
+
+
+def configure_agent(stub: StubAgent, testbeds=None, program=PROGRAM) -> None:
+    """Install the routes every remote command needs."""
+    entries = testbeds if testbeds is not None else [testbed_entry()]
+    stub.route("GET", "/testbeds", {"testbeds": entries})
+
+    def lease(body):
+        return 200, lease_payload(body.get("holder"), body.get("ttl_seconds", 1800), program)
+
+    stub.handler("POST", "/debug/lease", lease)
+    stub.handler("POST", "/debug/renew", lease)
+    stub.handler("POST", "/debug/release", lambda body: (200, {
+        "testbed": body.get("testbed"), "holder": body.get("holder"), "released": True,
+    }))
+    stub.route("POST", "/debug/open-check", {
+        "testbed": "bench_01",
+        "consoles": [
+            {"console": "dut", "port": "COM6", "ok": True},
+            {"console": "lcpu", "port": "COM7", "ok": True},
+        ],
+    })
+
+
+@contextmanager
+def remote_state():
+    """A temporary lease file and a fixed holder for one test."""
+    with tempfile.TemporaryDirectory() as temp_dir:
+        path = os.path.join(temp_dir, "debug-leases.json")
+        with mock.patch.object(
+            debug_state, "state_path", return_value=path
+        ), mock.patch.object(
+            debug_state, "holder_name", return_value="tester@host"
+        ):
+            yield path
+
+
+def invoke(args):
+    return CliRunner().invoke(
+        build_cli(), args, obj={"sdk_context": make_sdk_ctx()}
+    )
+
+
+class LeaseStateTests(unittest.TestCase):
+    def test_two_agents_can_hold_the_same_testbed_name(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = os.path.join(temp_dir, "state.json")
+            leases = {}
+            debug_state.upsert(
+                leases,
+                debug_state.LeaseRecord(
+                    "http://a:8760/", "bench", "u@h", 123.0, {"token": "t"}
+                ),
+            )
+            debug_state.upsert(
+                leases,
+                debug_state.LeaseRecord("http://b:8760", "bench", "u@h"),
+            )
+            debug_state.save_state(leases, path)
+
+            loaded = debug_state.load_state(path)
+
+        self.assertEqual(
+            {"http://a:8760|bench", "http://b:8760|bench"}, set(loaded)
+        )
+        first = loaded["http://a:8760|bench"]
+        self.assertEqual("u@h", first.holder)
+        self.assertEqual(123.0, first.expires_at)
+        self.assertEqual({"token": "t"}, first.expected_program)
+
+    def test_corrupt_state_is_reported_not_silently_discarded(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = os.path.join(temp_dir, "state.json")
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("{not json")
+            with self.assertRaises(debug_state.StateError) as caught:
+                debug_state.load_state(path)
+
+        self.assertIn(path, str(caught.exception))
+        self.assertIn("JSON", str(caught.exception))
+
+    def test_an_invalid_record_is_reported_not_skipped(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = os.path.join(temp_dir, "state.json")
+            document = {
+                "version": 1,
+                "leases": {
+                    "http://a|good": {
+                        "agent_url": "http://a",
+                        "testbed": "good",
+                        "holder": "u@h",
+                    },
+                    # Skipping this one on load would let the next save rewrite
+                    # the file without it, losing that board's baseline.
+                    "http://a|bad": {"agent_url": "http://a", "testbed": "bad"},
+                },
+            }
+            with open(path, "w", encoding="utf-8") as handle:
+                json.dump(document, handle)
+
+            with self.assertRaises(debug_state.StateError) as caught:
+                debug_state.load_state(path)
+            self.assertIn("http://a|bad", str(caught.exception))
+            self.assertIn("holder", str(caught.exception))
+
+            # A normal save path must report the problem and leave the bad
+            # record in place instead of dropping it.
+            with self.assertRaises(debug_state.StateError):
+                debug_state.update_lease(
+                    debug_state.LeaseRecord("http://a", "new", "u@h"), path
+                )
+            with open(path, "r", encoding="utf-8") as handle:
+                saved = json.load(handle)
+            self.assertIn("http://a|bad", saved["leases"])
+
+    def test_sequential_updates_keep_both_records(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = os.path.join(temp_dir, "state.json")
+            debug_state.update_lease(
+                debug_state.LeaseRecord("http://a", "one", "u@h"), path
+            )
+            debug_state.update_lease(
+                debug_state.LeaseRecord("http://a", "two", "u@h"), path
+            )
+            loaded = debug_state.load_state(path)
+
+        self.assertEqual(
+            {"http://a|one", "http://a|two"}, set(loaded)
+        )
+
+    def test_concurrent_updates_keep_both_records(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = os.path.join(temp_dir, "state.json")
+            barrier = threading.Barrier(2)
+
+            def update(testbed: str) -> None:
+                barrier.wait(timeout=5)
+                debug_state.update_lease(
+                    debug_state.LeaseRecord("http://a", testbed, "u@h"), path
+                )
+
+            threads = [
+                threading.Thread(target=update, args=(name,))
+                for name in ("one", "two")
+            ]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=10)
+            loaded = debug_state.load_state(path)
+
+        self.assertEqual(
+            {"http://a|one", "http://a|two"}, set(loaded)
+        )
+
+    def test_discard_lease_preserves_the_other_record(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = os.path.join(temp_dir, "state.json")
+            debug_state.update_lease(
+                debug_state.LeaseRecord("http://a", "one", "u@h"), path
+            )
+            debug_state.update_lease(
+                debug_state.LeaseRecord("http://a", "two", "u@h"), path
+            )
+
+            self.assertTrue(
+                debug_state.discard_lease("http://a", "one", path)
+            )
+            loaded = debug_state.load_state(path)
+
+        self.assertEqual(["two"], [record.testbed for record in loaded.values()])
+
+    def test_discard_removes_only_the_named_record(self) -> None:
+        leases = {}
+        debug_state.upsert(
+            leases, debug_state.LeaseRecord("http://a", "one", "u@h")
+        )
+        debug_state.upsert(
+            leases, debug_state.LeaseRecord("http://a", "two", "u@h")
+        )
+
+        self.assertTrue(debug_state.discard(leases, "http://a", "one"))
+        self.assertEqual(["two"], [record.testbed for record in leases.values()])
+
+    def test_holder_can_be_overridden(self) -> None:
+        with mock.patch.dict(os.environ, {"SIFLI_DEBUG_HOLDER": "ci@lab"}):
+            self.assertEqual("ci@lab", debug_state.holder_name())
+
+
+class TestbedSelectionTests(unittest.TestCase):
+    def test_testbed_id_must_exist(self) -> None:
+        with self.assertRaises(DebugError) as caught:
+            debug_remote.select_testbed(
+                [testbed_entry()], None, "missing", "tester@host"
+            )
+        self.assertIn("bench_01", str(caught.exception))
+
+    def test_platform_skips_busy_and_foreign_leases(self) -> None:
+        entries = [
+            testbed_entry(id="busy_01", busy=True, holder="run@host"),
+            testbed_entry(
+                id="leased_01",
+                debug_lease={"holder": "other@host", "expires_in": 42.0},
+            ),
+            testbed_entry(id="free_01"),
+        ]
+
+        chosen = debug_remote.select_testbed(
+            entries, "bench_platform", None, "tester@host"
+        )
+
+        self.assertEqual("free_01", chosen["id"])
+
+    def test_our_own_lease_counts_as_free(self) -> None:
+        entries = [
+            testbed_entry(
+                debug_lease={"holder": "tester@host", "expires_in": 42.0}
+            )
+        ]
+        chosen = debug_remote.select_testbed(
+            entries, "bench_platform", None, "tester@host"
+        )
+        self.assertEqual("bench_01", chosen["id"])
+
+    def test_all_busy_names_every_holder(self) -> None:
+        entries = [
+            testbed_entry(id="one", busy=True, holder="run@host"),
+            testbed_entry(
+                id="two", debug_lease={"holder": "other@host", "expires_in": 30.0}
+            ),
+        ]
+        with self.assertRaises(DebugError) as caught:
+            debug_remote.select_testbed(
+                entries, "bench_platform", None, "tester@host"
+            )
+        message = str(caught.exception)
+        self.assertIn("run@host", message)
+        self.assertIn("other@host", message)
+
+    def test_a_selector_is_required(self) -> None:
+        with self.assertRaises(UsageError):
+            debug_remote.select_testbed([testbed_entry()], None, None, "tester@host")
+
+    def test_binding_open_may_use_the_only_listed_testbed(self) -> None:
+        chosen = debug_remote.choose_listed_testbed(
+            [testbed_entry()], None, None, "tester@host"
+        )
+        self.assertEqual("bench_01", chosen["id"])
+
+    def test_binding_open_refuses_to_guess_between_several(self) -> None:
+        with self.assertRaises(UsageError):
+            debug_remote.choose_listed_testbed(
+                [testbed_entry(id="one"), testbed_entry(id="two")],
+                None,
+                None,
+                "tester@host",
+            )
+
+    def test_binding_open_prefers_the_recorded_board(self) -> None:
+        entries = [testbed_entry(id="board_a"), testbed_entry(id="board_b")]
+
+        chosen = debug_remote.choose_listed_testbed(
+            entries,
+            "bench_platform",
+            None,
+            "tester@host",
+            preferred_ids=["board_b"],
+        )
+
+        self.assertEqual("board_b", chosen["id"])
+
+    def test_platform_and_testbed_id_are_mutually_exclusive(self) -> None:
+        with self.assertRaises(UsageError):
+            debug_remote.select_testbed(
+                [testbed_entry()], "bench_platform", "bench_01", "tester@host"
+            )
+
+
+class ProgramIdentityTests(unittest.TestCase):
+    def test_a_token_compares_against_the_same_token_plus_a_hash(self) -> None:
+        # The documented rule: compare by hash only when both sides have one,
+        # otherwise by token. One-sided hashes must not force a false change.
+        self.assertIs(
+            True,
+            debug_remote.program_matches(
+                {"token": "same"}, {"token": "same", "sha256": "a" * 64}
+            ),
+        )
+        self.assertIs(
+            False,
+            debug_remote.program_matches(
+                {"token": "one"}, {"token": "two", "sha256": "a" * 64}
+            ),
+        )
+
+    def test_two_hashes_compare_by_content_not_by_token(self) -> None:
+        self.assertIs(
+            True,
+            debug_remote.program_matches(
+                {"token": "a", "sha256": "c" * 64},
+                {"token": "b", "sha256": "c" * 64},
+            ),
+        )
+        self.assertIs(
+            False,
+            debug_remote.program_matches(
+                {"token": "a", "sha256": "c" * 64},
+                {"token": "a", "sha256": "d" * 64},
+            ),
+        )
+
+    def test_missing_identity_is_unknown_not_equal(self) -> None:
+        self.assertIsNone(debug_remote.program_matches({}, {"token": "t"}))
+        self.assertIsNone(
+            debug_remote.program_matches({"source": "x"}, {"source": "y"})
+        )
+        self.assertIsNone(debug_remote.program_matches("junk", {"token": "t"}))
+
+    def test_a_record_without_identity_warns_instead_of_claiming_a_match(self) -> None:
+        warnings = []
+        expected = {"source": "prepare"}
+        current = {"source": "prepare"}
+
+        kept = debug_remote._compare_program(
+            "bench_01", expected, current, False, warnings
+        )
+
+        # Neither side identifies an image: warn, and keep the baseline rather
+        # than silently treating two anonymous records as the same firmware.
+        self.assertEqual(expected, kept)
+        self.assertIn("identity is missing", warnings[0])
+        self.assertNotIn("not comparable", warnings[0])
+
+    def test_incomparable_identities_take_the_current_record(self) -> None:
+        # Both sides identify an image, but by different kinds; there is
+        # nothing to compare, and the warning must say so instead of claiming
+        # an identity is missing.
+        expected = {"sha256": "a" * 64}
+        current = {"token": "tok-current"}
+        warnings = []
+
+        kept = debug_remote._compare_program(
+            "bench_01", expected, current, False, warnings
+        )
+
+        self.assertEqual(current, kept)
+        self.assertIn("not comparable", warnings[0])
+        self.assertIn("new baseline", warnings[0])
+        self.assertNotIn("identity is missing", warnings[0])
+
+    def test_the_known_side_becomes_the_baseline(self) -> None:
+        current = {"sha256": "b" * 64}
+        warnings = []
+        self.assertEqual(
+            current,
+            debug_remote._compare_program(
+                "bench_01", {"source": "x"}, current, False, warnings
+            ),
+        )
+
+        expected = {"sha256": "a" * 64}
+        warnings = []
+        self.assertEqual(
+            expected,
+            debug_remote._compare_program(
+                "bench_01", expected, {"source": "x"}, False, warnings
+            ),
+        )
+
+
+_UNSET = object()
+
+
+class FakeDebugClient:
+    """In-process stand-in for :class:`AgentDebugClient` in lease tests."""
+
+    base_url = "http://127.0.0.1:8760"
+
+    def __init__(
+        self, testbeds, renew_error=None, lease_program=_UNSET, granted_ttl=None
+    ) -> None:
+        self._testbeds = testbeds
+        self.renew_error = renew_error
+        # ``lease_program`` models the agent's own view under the lock, which
+        # may differ from the ``GET /testbeds`` listing it served earlier.
+        self.lease_program = lease_program
+        # ``granted_ttl`` models the agent's cap: the lease response lifetime
+        # may be shorter (or non-finite) than the requested TTL.
+        self.granted_ttl = granted_ttl
+        self.calls = []
+
+    def testbeds(self):
+        return self._testbeds
+
+    def _program(self, testbed):
+        if self.lease_program is not _UNSET:
+            return self.lease_program
+        for entry in self._testbeds:
+            if str(entry.get("id", "")) == testbed:
+                return entry.get("program")
+        return None
+
+    def _granted(self, ttl):
+        return ttl if self.granted_ttl is None else self.granted_ttl
+
+    def lease(self, testbed, holder, ttl):
+        self.calls.append(("lease", testbed, holder, ttl))
+        return lease_payload(holder, self._granted(ttl), self._program(testbed))
+
+    def renew(self, testbed, holder, ttl):
+        self.calls.append(("renew", testbed, holder, ttl))
+        if self.renew_error is not None:
+            raise self.renew_error
+        return lease_payload(holder, self._granted(ttl), self._program(testbed))
+
+    def release(self, testbed, holder):
+        self.calls.append(("release", testbed, holder))
+        return {"testbed": testbed, "holder": holder, "released": True}
+
+
+class LeaseFlowTests(unittest.TestCase):
+    def test_first_acquire_records_the_program(self) -> None:
+        with remote_state() as path:
+            client = FakeDebugClient([testbed_entry()])
+            target = debug_remote.prepare_target(
+                client, None, "bench_01", "tester@host"
+            )
+            state = debug_state.load_state(path)
+
+        self.assertEqual([("lease", "bench_01", "tester@host", 1800)], client.calls)
+        record = state["http://127.0.0.1:8760|bench_01"]
+        self.assertEqual(PROGRAM, record.expected_program)
+        self.assertEqual("tester@host", target.holder)
+
+    def test_an_existing_lease_is_renewed_not_reacquired(self) -> None:
+        with remote_state() as path:
+            leases = debug_state.upsert(
+                {},
+                debug_state.LeaseRecord(
+                    "http://127.0.0.1:8760", "bench_01", "tester@host", None, PROGRAM
+                ),
+            )
+            debug_state.save_state(leases, path)
+
+            client = FakeDebugClient([testbed_entry()])
+            debug_remote.prepare_target(client, None, "bench_01", "tester@host")
+
+        self.assertEqual("renew", client.calls[0][0])
+
+    def test_an_expired_lease_falls_back_to_acquire(self) -> None:
+        with remote_state() as path:
+            leases = debug_state.upsert(
+                {},
+                debug_state.LeaseRecord(
+                    "http://127.0.0.1:8760", "bench_01", "tester@host", None, PROGRAM
+                ),
+            )
+            debug_state.save_state(leases, path)
+
+            client = FakeDebugClient(
+                [testbed_entry()],
+                renew_error=AgentError(
+                    "testbed \"bench_01\" has no debug lease; acquire one "
+                    "before renewing it",
+                    status=409,
+                ),
+            )
+            debug_remote.prepare_target(client, None, "bench_01", "tester@host")
+
+        self.assertEqual(["renew", "lease"], [call[0] for call in client.calls])
+
+    def test_program_mismatch_refuses_until_accepted(self) -> None:
+        old = {"token": "tok-old", "sha256": "a" * 64, "source": "prepare"}
+        with remote_state() as path:
+            leases = debug_state.upsert(
+                {},
+                debug_state.LeaseRecord(
+                    "http://127.0.0.1:8760", "bench_01", "tester@host", None, old
+                ),
+            )
+            debug_state.save_state(leases, path)
+
+            client = FakeDebugClient([testbed_entry()])
+            with self.assertRaises(DebugError) as caught:
+                debug_remote.prepare_target(client, None, "bench_01", "tester@host")
+            self.assertIn("tok-old", str(caught.exception))
+            self.assertIn("tok-current", str(caught.exception))
+
+            debug_remote.prepare_target(
+                client,
+                None,
+                "bench_01",
+                "tester@host",
+                accept_firmware_change=True,
+            )
+            state = debug_state.load_state(path)
+
+        self.assertEqual(PROGRAM, state["http://127.0.0.1:8760|bench_01"].expected_program)
+
+    def test_reuploaded_identical_image_is_not_a_mismatch(self) -> None:
+        same_image = {"token": "another-token", "sha256": "c" * 64}
+        with remote_state() as path:
+            leases = debug_state.upsert(
+                {},
+                debug_state.LeaseRecord(
+                    "http://127.0.0.1:8760", "bench_01", "tester@host", None, same_image
+                ),
+            )
+            debug_state.save_state(leases, path)
+            client = FakeDebugClient([testbed_entry()])
+            debug_remote.prepare_target(client, None, "bench_01", "tester@host")
+
+        self.assertEqual("renew", client.calls[0][0])
+
+    def test_unknown_current_program_warns_but_continues(self) -> None:
+        warnings = []
+        with remote_state():
+            client = FakeDebugClient([testbed_entry(program=None)])
+            debug_remote.prepare_target(
+                client,
+                None,
+                "bench_01",
+                "tester@host",
+                warn=warnings.append,
+            )
+
+        self.assertEqual([("lease", "bench_01", "tester@host", 1800)], client.calls)
+        self.assertIn("unknown", warnings[0])
+
+    def test_state_held_by_another_holder_with_a_live_lease_is_refused(self) -> None:
+        with remote_state() as path:
+            leases = debug_state.upsert(
+                {},
+                debug_state.LeaseRecord(
+                    "http://127.0.0.1:8760", "bench_01", "someone@else", None, PROGRAM
+                ),
+            )
+            debug_state.save_state(leases, path)
+            with self.assertRaises(DebugError) as caught:
+                debug_remote.prepare_target(
+                    FakeDebugClient(
+                        [
+                            testbed_entry(
+                                debug_lease={
+                                    # The agent still has a live lease, but the
+                                    # local record names somebody else.
+                                    "holder": "tester@host",
+                                    "expires_in": 60.0,
+                                }
+                            )
+                        ]
+                    ),
+                    None,
+                    "bench_01",
+                    "tester@host",
+                )
+        self.assertIn("someone@else", str(caught.exception))
+        self.assertIn("debug release --testbed-id", str(caught.exception))
+
+    def test_a_stale_local_holder_is_ignored_when_the_agent_has_no_lease(self) -> None:
+        warnings = []
+        with remote_state() as path:
+            leases = debug_state.upsert(
+                {},
+                debug_state.LeaseRecord(
+                    "http://127.0.0.1:8760", "bench_01", "someone@else", None, PROGRAM
+                ),
+            )
+            debug_state.save_state(leases, path)
+            client = FakeDebugClient([testbed_entry()])
+            debug_remote.prepare_target(
+                client,
+                None,
+                "bench_01",
+                "tester@host",
+                warn=warnings.append,
+            )
+            state = debug_state.load_state(path)
+
+        self.assertEqual("lease", client.calls[0][0])
+        self.assertIn("someone@else", warnings[0])
+        self.assertEqual(
+            "tester@host",
+            state["http://127.0.0.1:8760|bench_01"].holder,
+        )
+
+    def test_platform_prefers_the_board_already_recorded_for_the_holder(self) -> None:
+        with remote_state():
+            entries = [testbed_entry(id="board_a"), testbed_entry(id="board_b")]
+            # The first command cannot use board_a, so it leases board_b.
+            entries[0]["busy"] = True
+            client = FakeDebugClient(entries)
+            first = debug_remote.prepare_target(
+                client, "bench_platform", None, "tester@host"
+            )
+            self.assertEqual("board_b", first.testbed_id)
+
+            # board_a frees up: the recorded board must still win, or the next
+            # command would start a second firmware baseline elsewhere.
+            entries[0]["busy"] = False
+            second = debug_remote.prepare_target(
+                client, "bench_platform", None, "tester@host"
+            )
+            self.assertEqual("board_b", second.testbed_id)
+            self.assertEqual(
+                ("renew", "board_b", "tester@host", 1800), client.calls[-1]
+            )
+
+            # A recorded board that is taken falls back to another free one.
+            entries[1]["busy"] = True
+            third = debug_remote.prepare_target(
+                client, "bench_platform", None, "tester@host"
+            )
+            self.assertEqual("board_a", third.testbed_id)
+
+    def test_the_lease_response_program_wins_over_the_listing(self) -> None:
+        # The board changed hands between the listing and the lease, so the
+        # listing's program is stale. The lease response is authoritative.
+        listing = {"token": "tok-listing", "sha256": "a" * 64}
+        leased = {"token": "tok-leased", "sha256": "b" * 64}
+        with remote_state() as path:
+            leases = debug_state.upsert(
+                {},
+                debug_state.LeaseRecord(
+                    "http://127.0.0.1:8760", "bench_01", "tester@host", None, leased
+                ),
+            )
+            debug_state.save_state(leases, path)
+
+            client = FakeDebugClient(
+                [testbed_entry(program=listing)], lease_program=leased
+            )
+            debug_remote.prepare_target(client, None, "bench_01", "tester@host")
+
+        # A listing mismatch that the lease response contradicts is not a change.
+        self.assertEqual("renew", client.calls[0][0])
+        self.assertNotIn(("release", "bench_01", "tester@host"), client.calls)
+
+    def test_a_lease_program_that_differs_from_the_listing_is_refused(self) -> None:
+        listing = {"token": "tok-listing", "sha256": "a" * 64}
+        leased = {"token": "tok-leased", "sha256": "b" * 64}
+        with remote_state() as path:
+            leases = debug_state.upsert(
+                {},
+                debug_state.LeaseRecord(
+                    "http://127.0.0.1:8760", "bench_01", "tester@host", None, listing
+                ),
+            )
+            debug_state.save_state(leases, path)
+
+            client = FakeDebugClient(
+                [testbed_entry(program=listing)], lease_program=leased
+            )
+            with self.assertRaises(DebugError) as caught:
+                debug_remote.prepare_target(
+                    client, None, "bench_01", "tester@host"
+                )
+            self.assertIn("tok-leased", str(caught.exception))
+            # The just-acquired lease must not stay held on a refused board.
+            self.assertIn(("release", "bench_01", "tester@host"), client.calls)
+
+            debug_remote.prepare_target(
+                client,
+                None,
+                "bench_01",
+                "tester@host",
+                accept_firmware_change=True,
+            )
+            state = debug_state.load_state(path)
+
+        # Accepting records the lease-response image, not the stale listing.
+        self.assertEqual(
+            leased, state["http://127.0.0.1:8760|bench_01"].expected_program
+        )
+
+    def test_the_same_token_with_a_hash_on_one_side_is_not_a_change(self) -> None:
+        expected = {"token": "tok-current"}
+        with remote_state() as path:
+            leases = debug_state.upsert(
+                {},
+                debug_state.LeaseRecord(
+                    "http://127.0.0.1:8760", "bench_01", "tester@host", None, expected
+                ),
+            )
+            debug_state.save_state(leases, path)
+
+            client = FakeDebugClient([testbed_entry()])
+            debug_remote.prepare_target(client, None, "bench_01", "tester@host")
+
+        self.assertEqual("renew", client.calls[0][0])
+
+    def test_a_save_failure_after_a_new_lease_releases_it(self) -> None:
+        # `debug release` finds a lease through the state file. A new lease
+        # whose record could not be saved would stay on the agent for the whole
+        # TTL with no way to give it back, so it is released right away.
+        with remote_state():
+            client = FakeDebugClient([testbed_entry()])
+            with mock.patch.object(
+                debug_remote.lease_state,
+                "update_lease",
+                side_effect=OSError("No space left on device"),
+            ):
+                with self.assertRaises(DebugError) as caught:
+                    debug_remote.prepare_target(
+                        client, None, "bench_01", "tester@host"
+                    )
+
+        self.assertIn(("release", "bench_01", "tester@host"), client.calls)
+        message = str(caught.exception)
+        self.assertIn("No space left on device", message)
+        self.assertIn("was released", message)
+
+    def test_a_save_failure_while_renewing_keeps_the_lease(self) -> None:
+        # A renewed lease belongs to an earlier session whose record is still
+        # in the file, so `debug release` can return it; releasing it here
+        # would cut that session off.
+        with remote_state() as path:
+            leases = debug_state.upsert(
+                {},
+                debug_state.LeaseRecord(
+                    "http://127.0.0.1:8760", "bench_01", "tester@host", None, PROGRAM
+                ),
+            )
+            debug_state.save_state(leases, path)
+
+            client = FakeDebugClient([testbed_entry()])
+            with mock.patch.object(
+                debug_remote.lease_state,
+                "update_lease",
+                side_effect=OSError("No space left on device"),
+            ):
+                with self.assertRaises(DebugError) as caught:
+                    debug_remote.prepare_target(
+                        client, None, "bench_01", "tester@host"
+                    )
+
+        self.assertEqual(["renew"], [call[0] for call in client.calls])
+        message = str(caught.exception)
+        self.assertIn("renewed", message)
+        self.assertIn("No space left on device", message)
+
+    def test_a_release_that_fails_after_the_save_failure_says_the_board_is_held(
+        self,
+    ) -> None:
+        class UnreachableClient(FakeDebugClient):
+            def release(self, testbed, holder):
+                self.calls.append(("release", testbed, holder))
+                raise AgentError("Cannot reach the Lab Agent")
+
+        with remote_state():
+            client = UnreachableClient([testbed_entry()])
+            with mock.patch.object(
+                debug_remote.lease_state,
+                "update_lease",
+                side_effect=OSError("No space left on device"),
+            ):
+                with self.assertRaises(DebugError) as caught:
+                    debug_remote.prepare_target(
+                        client, None, "bench_01", "tester@host"
+                    )
+
+        message = str(caught.exception)
+        self.assertIn("No space left on device", message)
+        self.assertIn("Cannot reach the Lab Agent", message)
+        self.assertIn("stays held", message)
+
+
+class HeartbeatTests(unittest.TestCase):
+    def target(self, record=None):
+        return debug_remote.RemoteTarget(
+            agent_url="http://127.0.0.1:8760",
+            testbed_id="bench_01",
+            platform="bench_platform",
+            holder="tester@host",
+            record=record
+            or debug_state.LeaseRecord(
+                "http://127.0.0.1:8760", "bench_01", "tester@host"
+            ),
+        )
+
+    def test_interval_is_half_the_ttl_with_a_floor(self) -> None:
+        self.assertEqual(
+            50.0, debug_remote.LeaseHeartbeat(FakeDebugClient([]), self.target(), 100).interval
+        )
+        self.assertEqual(
+            2.0, debug_remote.LeaseHeartbeat(FakeDebugClient([]), self.target(), 1).interval
+        )
+
+    def test_interval_follows_the_granted_lifetime_not_the_request(self) -> None:
+        # 16 h was requested, the agent capped the lease at 8 h: renewing after
+        # half the request (8 h) would land exactly at expiry.
+        target = self.target()
+        target.expires_in = 8 * 3600.0
+        heartbeat = debug_remote.LeaseHeartbeat(
+            FakeDebugClient([]), target, 16 * 3600
+        )
+
+        self.assertEqual(4 * 3600.0, heartbeat.interval)
+
+    def test_a_renew_refreshes_the_interval(self) -> None:
+        client = FakeDebugClient([testbed_entry()])
+        target = self.target()
+        target.expires_in = 100.0
+        heartbeat = debug_remote.LeaseHeartbeat(
+            client, target, 1000, warn=lambda message: None
+        )
+        self.assertEqual(50.0, heartbeat.interval)
+
+        self.assertTrue(heartbeat._tick())
+
+        # FakeDebugClient's renew echoes the requested TTL as the grant.
+        self.assertEqual(1000.0, target.expires_in)
+        self.assertEqual(500.0, heartbeat.interval)
+
+    def test_prepare_target_records_the_granted_lifetime(self) -> None:
+        # 16 h was requested, the agent capped it at 8 h: the target must carry
+        # the grant, not the request, or the heartbeat would renew too late.
+        with remote_state():
+            client = FakeDebugClient([testbed_entry()], granted_ttl=8 * 3600)
+            target = debug_remote.prepare_target(
+                client, None, "bench_01", "tester@host", ttl=16 * 3600
+            )
+
+        self.assertEqual(8 * 3600.0, target.expires_in)
+
+    def test_a_non_finite_granted_lifetime_is_ignored(self) -> None:
+        for granted in (float("inf"), float("nan")):
+            with self.subTest(granted=granted):
+                with remote_state():
+                    client = FakeDebugClient(
+                        [testbed_entry()], granted_ttl=granted
+                    )
+                    target = debug_remote.prepare_target(
+                        client, None, "bench_01", "tester@host", ttl=100
+                    )
+
+                self.assertIsNone(target.expires_in)
+                self.assertIsNone(target.record.expires_at)
+                heartbeat = debug_remote.LeaseHeartbeat(
+                    client, target, 100
+                )
+                self.assertEqual(50.0, heartbeat.interval)
+
+    def test_a_non_finite_renewal_grant_is_dropped(self) -> None:
+        client = FakeDebugClient([testbed_entry()], granted_ttl=float("inf"))
+        target = self.target()
+        target.expires_in = 100.0
+        heartbeat = debug_remote.LeaseHeartbeat(
+            client, target, 1000, warn=lambda message: None
+        )
+        self.assertEqual(50.0, heartbeat.interval)
+
+        self.assertTrue(heartbeat._tick())
+
+        self.assertIsNone(target.expires_in)
+        self.assertEqual(500.0, heartbeat.interval)
+
+    def test_a_tick_renews_and_moves_the_expiry(self) -> None:
+        client = FakeDebugClient([testbed_entry()])
+        target = self.target()
+        heartbeat = debug_remote.LeaseHeartbeat(
+            client, target, 60, warn=lambda message: None
+        )
+
+        self.assertTrue(heartbeat._tick())
+        self.assertEqual("renew", client.calls[0][0])
+        self.assertIsNotNone(target.record.expires_at)
+
+    def test_a_failed_tick_warns_and_stops_the_loop(self) -> None:
+        client = FakeDebugClient(
+            [testbed_entry()], renew_error=AgentError("lease is gone", status=409)
+        )
+        warnings = []
+        waits = [False, False, True]
+        heartbeat = debug_remote.LeaseHeartbeat(
+            client,
+            self.target(),
+            60,
+            warn=warnings.append,
+            interval=0,
+            wait=lambda _timeout: waits.pop(0),
+        )
+
+        heartbeat.start()
+        heartbeat._thread.join(timeout=5)
+
+        self.assertFalse(heartbeat._thread.is_alive())
+        self.assertIsNotNone(heartbeat.error)
+        self.assertEqual(1, len(client.calls))
+        self.assertEqual(1, len(warnings))
+        self.assertIn("renewal failed", warnings[0])
+
+
+class AgentClientRequestTests(unittest.TestCase):
+    def test_ports_are_fetched_from_the_debug_route(self) -> None:
+        with StubAgent() as agent:
+            agent.route("GET", "/debug/ports", {
+                "ports": [{"device": "COM6", "description": "dut", "hwid": "VID"}],
+            })
+            ports = AgentDebugClient(agent.url).debug_ports()
+
+        self.assertEqual("COM6", ports[0]["device"])
+        self.assertEqual(1, len(agent.requests_to("GET", "/debug/ports")))
+
+    def test_lease_renew_and_release_bodies(self) -> None:
+        with StubAgent() as agent:
+            configure_agent(agent)
+            client = AgentDebugClient(agent.url)
+            client.lease("bench_01", "tester@host", 60)
+            client.renew("bench_01", "tester@host", 90)
+            client.release("bench_01", "tester@host")
+
+            lease_body = agent.requests_to("POST", "/debug/lease")[0]["body"]
+            renew_body = agent.requests_to("POST", "/debug/renew")[0]["body"]
+            release_body = agent.requests_to("POST", "/debug/release")[0]["body"]
+
+        self.assertEqual({"testbed": "bench_01", "holder": "tester@host", "ttl_seconds": 60}, lease_body)
+        self.assertEqual(90, renew_body["ttl_seconds"])
+        self.assertEqual({"testbed": "bench_01", "holder": "tester@host"}, release_body)
+
+    def test_console_read_sends_the_cursor_and_returns_the_new_one(self) -> None:
+        with StubAgent() as agent:
+            agent.route("POST", "/debug/console", {"data": "boot\n", "cursor": 9})
+            payload = AgentDebugClient(agent.url).console(
+                "bench_01", "lcpu", "tester@host", "read", cursor=3, timeout=0.5
+            )
+            body = agent.requests_to("POST", "/debug/console")[0]["body"]
+
+        self.assertEqual("boot\n", payload["data"])
+        self.assertEqual(9, payload["cursor"])
+        self.assertEqual(
+            {
+                "testbed": "bench_01",
+                "console": "lcpu",
+                "holder": "tester@host",
+                "action": "read",
+                "cursor": 3,
+                "timeout": 0.5,
+            },
+            body,
+        )
+
+    def test_probe_body_only_carries_the_fields_it_was_given(self) -> None:
+        with StubAgent() as agent:
+            agent.route("POST", "/debug/probe", {"output": "ok"})
+            AgentDebugClient(agent.url).probe(
+                "read", testbed="bench_01", holder="tester@host", read="0x0:4"
+            )
+            body = agent.requests_to("POST", "/debug/probe")[0]["body"]
+
+        self.assertEqual(
+            {"action": "read", "testbed": "bench_01", "holder": "tester@host", "read": "0x0:4"},
+            body,
+        )
+
+    def test_a_404_on_a_debug_route_says_the_agent_is_too_old(self) -> None:
+        with StubAgent() as agent:
+            with self.assertRaises(AgentError) as caught:
+                AgentDebugClient(agent.url).debug_ports()
+
+        self.assertEqual(404, caught.exception.status)
+        self.assertIn("does not support the debug routes", str(caught.exception))
+
+    def test_a_404_naming_a_missing_route_says_the_agent_is_too_old(self) -> None:
+        # The agent's router also has a text form for an unknown action.
+        with StubAgent() as agent:
+            agent.route(
+                "POST",
+                "/debug/probe",
+                {"error": "No such debug route: /debug/probe"},
+                status=404,
+            )
+            with self.assertRaises(AgentError) as caught:
+                AgentDebugClient(agent.url).probe("list")
+
+        self.assertIn("does not support the debug routes", str(caught.exception))
+
+    def test_a_404_from_a_revision_without_the_routes_says_the_agent_is_too_old(
+        self,
+    ) -> None:
+        # A revision that predates /debug/* falls through its dispatcher with
+        # this exact body (`server.py` before the routes existed). It has no
+        # "routes" key, so only the message identifies it.
+        with StubAgent() as agent:
+            agent.route(
+                "GET",
+                "/debug/ports",
+                {"error": "No such route: /debug/ports"},
+                status=404,
+            )
+            with self.assertRaises(AgentError) as caught:
+                AgentDebugClient(agent.url).debug_ports()
+
+        self.assertEqual(404, caught.exception.status)
+        self.assertIn("does not support the debug routes", str(caught.exception))
+
+    def test_a_missing_console_404_keeps_the_agents_message(self) -> None:
+        # A known route answers 404 for something this bench does not have;
+        # that is an answer, not an old agent.
+        message = 'testbed "bench_01" has no console "gpu" (it has: dut, lcpu)'
+        with StubAgent() as agent:
+            agent.route("POST", "/debug/console", {"error": message}, status=404)
+            with self.assertRaises(AgentError) as caught:
+                AgentDebugClient(agent.url).console(
+                    "bench_01", "gpu", "tester@host", "open"
+                )
+
+        self.assertEqual(404, caught.exception.status)
+        self.assertIn(message, str(caught.exception))
+        self.assertNotIn("does not support the debug routes", str(caught.exception))
+
+    def test_a_409_stays_an_agent_error_with_its_message(self) -> None:
+        with StubAgent() as agent:
+            agent.route(
+                "POST",
+                "/debug/lease",
+                {"error": 'testbed "bench_01" already has a debug lease held by "other"'},
+                status=409,
+            )
+            with self.assertRaises(AgentError) as caught:
+                AgentDebugClient(agent.url).lease("bench_01", "tester@host", 60)
+
+        self.assertEqual(409, caught.exception.status)
+        self.assertIn('held by "other"', str(caught.exception))
+
+
+class RemoteUrlPolicyTests(unittest.TestCase):
+    def test_a_non_loopback_agent_needs_the_flag(self) -> None:
+        with self.assertRaises(UsageError) as caught:
+            debug_remote.make_client("http://192.0.2.10:8760")
+        self.assertIn("allow-remote-debug", str(caught.exception))
+
+    def test_the_flag_admits_a_non_loopback_agent(self) -> None:
+        client = debug_remote.make_client(
+            "http://192.0.2.10:8760", allow_remote=True
+        )
+        self.assertEqual("http://192.0.2.10:8760", client.base_url)
+
+    def test_a_bad_scheme_is_a_usage_error(self) -> None:
+        with self.assertRaises(UsageError):
+            debug_remote.make_client("ftp://127.0.0.1:8760")
+
+
+class RemotePortsTests(unittest.TestCase):
+    def test_ports_json_comes_from_the_agent(self) -> None:
+        with StubAgent() as agent:
+            agent.route("GET", "/debug/ports", {
+                "ports": [{"device": "COM6", "description": "dut", "hwid": "VID"}],
+            })
+            with remote_state():
+                result = invoke(["debug", "ports", "--agent-url", agent.url, "--json"])
+
+        self.assertEqual(0, result.exit_code, result.output)
+        payload = json.loads(result.output)
+        self.assertEqual("COM6", payload["ports"][0]["device"])
+        self.assertIsNone(payload["ports"][0]["open"])
+
+    def test_open_check_needs_a_testbed_selector(self) -> None:
+        with StubAgent() as agent:
+            agent.route("GET", "/debug/ports", {"ports": []})
+            with remote_state():
+                result = invoke(
+                    [
+                        "debug",
+                        "ports",
+                        "--agent-url",
+                        agent.url,
+                        "--open-check",
+                    ]
+                )
+
+        self.assertIsInstance(result.exception, UsageError)
+        self.assertEqual([], agent.requests_to("POST", "/debug/open-check"))
+
+    def test_open_check_leases_then_checks_the_consoles(self) -> None:
+        with StubAgent() as agent:
+            configure_agent(agent)
+            with remote_state() as path:
+                result = invoke(
+                    [
+                        "debug",
+                        "ports",
+                        "--agent-url",
+                        agent.url,
+                        "--open-check",
+                        "--testbed-id",
+                        "bench_01",
+                        "--json",
+                    ]
+                )
+                state = debug_state.load_state(path)
+
+        self.assertEqual(0, result.exit_code, result.output)
+        payload = json.loads(result.output)
+        self.assertEqual("bench_01", payload["testbed"])
+        self.assertEqual(["dut", "lcpu"], [item["console"] for item in payload["consoles"]])
+        # The JSON shape is stable: a field is present even when there is no
+        # error, exactly like the local ports report.
+        for console in payload["consoles"]:
+            self.assertIn("error", console)
+            self.assertIsNone(console["error"])
+            self.assertIn("already_open", console)
+            self.assertIs(False, console["already_open"])
+        lease_body = agent.requests_to("POST", "/debug/lease")[0]["body"]
+        self.assertEqual("tester@host", lease_body["holder"])
+        self.assertIn("http://127.0.0.1", next(iter(state)))
+
+    def test_open_check_failure_exits_2_and_keeps_the_json(self) -> None:
+        with StubAgent() as agent:
+            configure_agent(agent)
+            agent.route("POST", "/debug/open-check", {
+                "testbed": "bench_01",
+                "consoles": [
+                    {"console": "dut", "port": "COM6", "ok": True},
+                    {"console": "lcpu", "port": "COM7", "ok": False, "error": "Access is denied"},
+                ],
+            })
+            with remote_state():
+                result = invoke(
+                    [
+                        "debug",
+                        "ports",
+                        "--agent-url",
+                        agent.url,
+                        "--open-check",
+                        "--testbed-id",
+                        "bench_01",
+                        "--json",
+                    ]
+                )
+
+        self.assertIsInstance(result.exception, DebugError)
+        self.assertEqual(2, result.exception.exit_code)
+        payload = json.loads(result.output)
+        self.assertIs(False, payload["consoles"][1]["ok"])
+        self.assertIn("Access is denied", payload["consoles"][1]["error"])
+
+    def test_an_agent_404_is_reported_as_an_old_agent(self) -> None:
+        with StubAgent() as agent:
+            with remote_state():
+                result = invoke(
+                    ["debug", "ports", "--agent-url", agent.url, "--json"]
+                )
+
+        self.assertIsInstance(result.exception, AgentError)
+        self.assertIn("does not support the debug routes", str(result.exception))
+
+
+class RemoteConsoleTests(unittest.TestCase):
+    def test_remote_console_rejects_local_only_options(self) -> None:
+        with StubAgent() as agent:
+            configure_agent(agent)
+            with remote_state():
+                for extra in (
+                    ["--raw"],
+                    ["--dtr"],
+                    ["--baud", "115200"],
+                ):
+                    with self.subTest(extra=extra):
+                        result = invoke(
+                            [
+                                "debug",
+                                "console",
+                                "lcpu",
+                                "--agent-url",
+                                agent.url,
+                                "--testbed-id",
+                                "bench_01",
+                                *extra,
+                            ]
+                        )
+                        self.assertIsInstance(result.exception, UsageError)
+
+    def test_send_needs_allow_destructive(self) -> None:
+        with StubAgent() as agent:
+            configure_agent(agent)
+            with remote_state():
+                result = invoke(
+                    [
+                        "debug",
+                        "console",
+                        "lcpu",
+                        "--agent-url",
+                        agent.url,
+                        "--testbed-id",
+                        "bench_01",
+                        "--send",
+                        "version",
+                    ]
+                )
+
+        self.assertIsInstance(result.exception, UsageError)
+        self.assertIn("--allow-destructive", str(result.exception))
+
+    def test_console_leases_and_delegates_the_capture(self) -> None:
+        with StubAgent() as agent:
+            configure_agent(agent)
+            with remote_state():
+                with mock.patch.object(
+                    debug_backends, "run_remote_console"
+                ) as capture:
+                    result = invoke(
+                        [
+                            "debug",
+                            "console",
+                            "lcpu",
+                            "--agent-url",
+                            agent.url,
+                            "--testbed-id",
+                            "bench_01",
+                            "--seconds",
+                            "60",
+                            "--ttl",
+                            "10",
+                            "--timestamp",
+                            "--send",
+                            "version",
+                            "--delay",
+                            "0.5",
+                            "--allow-destructive",
+                        ]
+                    )
+
+        self.assertEqual(0, result.exit_code, result.output)
+        kwargs = capture.call_args.kwargs
+        self.assertEqual(60, kwargs["seconds"])
+        self.assertIs(True, kwargs["timestamp"])
+        self.assertEqual(["version"], kwargs["sends"])
+        self.assertEqual(0.5, kwargs["delay"])
+        session = capture.call_args.args[0]
+        self.assertEqual("lcpu", session.console)
+        self.assertEqual("bench_01", session.testbed)
+        lease_body = agent.requests_to("POST", "/debug/lease")[0]["body"]
+        # The initial lease must outlast the capture: seconds + margin, even
+        # though --ttl asked for less.
+        self.assertEqual(60 + debug_remote.TTL_MARGIN, lease_body["ttl_seconds"])
+
+    def test_remote_capture_driver_formats_and_sends(self) -> None:
+        clock = ManualClock()
+
+        class Session:
+            def __init__(self):
+                self.opened = False
+                self.closed = False
+                self.sent = []
+                self.script = ["boot\n"]
+
+            def open(self):
+                self.opened = True
+
+            def close(self):
+                self.closed = True
+
+            def send_line(self, text):
+                self.sent.append(text)
+
+            def read(self, timeout):
+                clock.advance(0.3)
+                return self.script.pop(0) if self.script else ""
+
+        session = Session()
+        text = []
+        run_remote_console(
+            session,
+            "lcpu",
+            "bench_01",
+            seconds=1.0,
+            sends=["version"],
+            delay=0.0,
+            write_text=text.append,
+            clock=clock,
+        )
+
+        self.assertTrue(session.opened)
+        self.assertTrue(session.closed)
+        self.assertEqual(["version"], session.sent)
+        self.assertIn("boot\n", "".join(text))
+
+
+class RemoteProbeTests(unittest.TestCase):
+    def test_probe_list_needs_no_lease(self) -> None:
+        with StubAgent() as agent:
+            agent.route("POST", "/debug/probe", {"action": "list", "output": "probe A"})
+            with remote_state():
+                result = invoke(
+                    ["debug", "probe", "--agent-url", agent.url, "--list"]
+                )
+
+        self.assertEqual(0, result.exit_code, result.output)
+        self.assertIn("probe A", result.output)
+        self.assertEqual([], agent.requests_to("POST", "/debug/lease"))
+        self.assertEqual("list", agent.requests_to("POST", "/debug/probe")[0]["body"]["action"])
+
+    def test_read_leases_and_formats_the_memory(self) -> None:
+        data = b"\x01\x00\x00\x00"
+        with StubAgent() as agent:
+            configure_agent(agent)
+            agent.route("POST", "/debug/probe", {
+                "testbed": "bench_01",
+                "action": "read",
+                "address": 0x20000000,
+                "length": len(data),
+                "data_base64": base64.b64encode(data).decode("ascii"),
+            })
+            with remote_state():
+                result = invoke(
+                    [
+                        "debug",
+                        "probe",
+                        "--agent-url",
+                        agent.url,
+                        "--testbed-id",
+                        "bench_01",
+                        "--read",
+                        "0x20000000:4",
+                    ]
+                )
+
+        self.assertEqual(0, result.exit_code, result.output)
+        self.assertIn("20000000 = 00000001", result.output)
+        body = agent.requests_to("POST", "/debug/probe")[0]["body"]
+        self.assertEqual("read", body["action"])
+        self.assertEqual("0x20000000:4", body["read"])
+        self.assertEqual("tester@host", body["holder"])
+
+    def test_halt_and_reset_need_allow_destructive(self) -> None:
+        with StubAgent() as agent:
+            with remote_state():
+                result = invoke(
+                    [
+                        "debug",
+                        "probe",
+                        "--agent-url",
+                        agent.url,
+                        "--testbed-id",
+                        "bench_01",
+                        "--halt",
+                    ]
+                )
+
+        self.assertIsInstance(result.exception, UsageError)
+        self.assertIn("--allow-destructive", str(result.exception))
+        self.assertEqual([], agent.requests)
+
+    def test_remote_script_is_refused_explicitly(self) -> None:
+        with tempfile.NamedTemporaryFile("w", suffix=".jlink", delete=False) as handle:
+            handle.write("r\n")
+            script = handle.name
+        try:
+            with StubAgent() as agent:
+                with remote_state():
+                    result = invoke(
+                        [
+                            "debug",
+                            "probe",
+                            "--agent-url",
+                            agent.url,
+                            "--testbed-id",
+                            "bench_01",
+                            "--script",
+                            script,
+                        ]
+                    )
+                requests = list(agent.requests)
+        finally:
+            os.unlink(script)
+
+        self.assertIsInstance(result.exception, UsageError)
+        self.assertIn("agent machine", str(result.exception))
+        self.assertEqual([], requests)
+
+    def test_jlink_exe_is_local_only(self) -> None:
+        with StubAgent() as agent:
+            with remote_state():
+                result = invoke(
+                    [
+                        "debug",
+                        "probe",
+                        "--agent-url",
+                        agent.url,
+                        "--testbed-id",
+                        "bench_01",
+                        "--connect",
+                        "--jlink-exe",
+                        "C:\\JLink\\JLink.exe",
+                    ]
+                )
+
+        self.assertIsInstance(result.exception, UsageError)
+        self.assertIn("--jlink-exe", str(result.exception))
+
+    def test_serial_is_local_only(self) -> None:
+        # The agent drives only the probe serial its board's jlink block
+        # declares, so a remote selector has nothing to choose between and is
+        # refused before any request reaches the agent.
+        with StubAgent() as agent:
+            with remote_state():
+                result = invoke(
+                    [
+                        "debug",
+                        "probe",
+                        "--agent-url",
+                        agent.url,
+                        "--testbed-id",
+                        "bench_01",
+                        "--connect",
+                        "--serial",
+                        "12345678",
+                    ]
+                )
+                requests = list(agent.requests)
+
+        self.assertIsInstance(result.exception, UsageError)
+        self.assertIn("--serial", str(result.exception))
+        self.assertEqual([], requests)
+
+    def test_halt_with_reset_is_refused_remotely(self) -> None:
+        # The agent's reset ends with `g`, so the core is running again before
+        # a second halt could stop it; a remote reset-and-halt cannot be kept.
+        with StubAgent() as agent:
+            configure_agent(agent)
+            with remote_state():
+                result = invoke(
+                    [
+                        "debug",
+                        "probe",
+                        "--agent-url",
+                        agent.url,
+                        "--testbed-id",
+                        "bench_01",
+                        "--halt",
+                        "--reset",
+                        "--allow-destructive",
+                    ]
+                )
+            requests = list(agent.requests)
+
+        self.assertIsInstance(result.exception, UsageError)
+        self.assertIn("locally", str(result.exception))
+        self.assertEqual([], requests)
+
+    def test_the_probe_sequence_renews_the_lease_between_actions(self) -> None:
+        # The agent re-checks the lease on every probe request; with a short
+        # --ttl a slow action would expire it and the next one would be
+        # refused. The heartbeat must renew while the sequence runs.
+        tick_now = threading.Event()
+        renewed = threading.Event()
+        actions = []
+        real_heartbeat = debug_remote.LeaseHeartbeat
+
+        with StubAgent() as agent:
+            configure_agent(agent)
+
+            def renew(body):
+                renewed.set()
+                return 200, lease_payload(
+                    body.get("holder"), body.get("ttl_seconds", 1800)
+                )
+
+            def probe(body):
+                actions.append(body["action"])
+                if len(actions) == 1:
+                    # Let the heartbeat tick after the first response, so the
+                    # renewal lands between the two actions.
+                    tick_now.set()
+                    return 200, {"action": body["action"], "output": "core"}
+                # Hold the second response until the renewal has reached the
+                # agent, making the ordering deterministic. Without a heartbeat
+                # this times out and no renewal is ever recorded.
+                renewed.wait(5)
+                return 200, {"action": body["action"], "output": "regs"}
+
+            agent.handler("POST", "/debug/renew", renew)
+            agent.handler("POST", "/debug/probe", probe)
+
+            def heartbeat_factory(client, target, ttl, warn=None):
+                budget = {"ticks": 3}
+
+                def wait(_timeout):
+                    # Hold the first tick until the first action has answered,
+                    # so the renewals land inside the sequence; then let a
+                    # bounded number of ticks run and end the thread.
+                    if not tick_now.wait(5):
+                        return True
+                    if budget["ticks"] <= 0:
+                        return True
+                    budget["ticks"] -= 1
+                    return False
+
+                return real_heartbeat(
+                    client, target, ttl, warn=warn, interval=0.0, wait=wait
+                )
+
+            with remote_state():
+                with mock.patch.object(
+                    debug_remote, "LeaseHeartbeat", heartbeat_factory
+                ):
+                    result = invoke(
+                        [
+                            "debug",
+                            "probe",
+                            "--agent-url",
+                            agent.url,
+                            "--testbed-id",
+                            "bench_01",
+                            "--connect",
+                            "--regs",
+                        ]
+                    )
+            renewals = len(agent.requests_to("POST", "/debug/renew"))
+
+        self.assertEqual(0, result.exit_code, result.output)
+        self.assertEqual(["connect", "regs"], actions)
+        self.assertGreaterEqual(renewals, 1)
+
+    def test_the_probe_heartbeat_is_stopped_when_an_action_fails(self) -> None:
+        class RecordingHeartbeat:
+            def __init__(self, client, target, ttl, warn=None):
+                self.stopped = False
+
+            def start(self):
+                return self
+
+            def stop(self):
+                self.stopped = True
+
+        created = []
+
+        def heartbeat_factory(client, target, ttl, warn=None):
+            heartbeat = RecordingHeartbeat(client, target, ttl, warn=warn)
+            created.append(heartbeat)
+            return heartbeat
+
+        with StubAgent() as agent:
+            configure_agent(agent)
+            agent.route(
+                "POST", "/debug/probe", {"error": "probe exploded"}, status=500
+            )
+            with remote_state():
+                with mock.patch.object(
+                    debug_remote, "LeaseHeartbeat", heartbeat_factory
+                ):
+                    result = invoke(
+                        [
+                            "debug",
+                            "probe",
+                            "--agent-url",
+                            agent.url,
+                            "--testbed-id",
+                            "bench_01",
+                            "--connect",
+                        ]
+                    )
+
+        self.assertIsInstance(result.exception, DebugError)
+        self.assertIn("probe exploded", str(result.exception))
+        self.assertEqual(1, len(created))
+        self.assertTrue(created[0].stopped)
+
+
+class RemoteBindingTests(unittest.TestCase):
+    def test_listing_comes_from_testbeds(self) -> None:
+        with StubAgent() as agent:
+            configure_agent(agent)
+            with remote_state():
+                result = invoke(
+                    ["debug", "binding", "--agent-url", agent.url, "--json"]
+                )
+
+        self.assertEqual(0, result.exit_code, result.output)
+        payload = json.loads(result.output)
+        testbed = payload["testbeds"][0]
+        self.assertEqual("bench_01", testbed["id"])
+        self.assertEqual(
+            ["dut", "lcpu"], [console["name"] for console in testbed["consoles"]]
+        )
+        self.assertEqual("tok-current", testbed["program"]["token"])
+        self.assertEqual([], agent.requests_to("POST", "/debug/lease"))
+
+    def test_file_and_agent_url_are_mutually_exclusive(self) -> None:
+        with StubAgent() as agent:
+            with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as handle:
+                handle.write("testbed: []\n")
+                path = handle.name
+            try:
+                result = invoke(
+                    [
+                        "debug",
+                        "binding",
+                        "--file",
+                        path,
+                        "--agent-url",
+                        agent.url,
+                    ]
+                )
+            finally:
+                os.unlink(path)
+
+        self.assertIsInstance(result.exception, UsageError)
+        self.assertEqual([], agent.requests)
+
+    def test_platform_and_testbed_id_are_rejected_together(self) -> None:
+        with StubAgent() as agent:
+            configure_agent(agent)
+            with remote_state():
+                result = invoke(
+                    [
+                        "debug",
+                        "binding",
+                        "--agent-url",
+                        agent.url,
+                        "--platform",
+                        "bench_platform",
+                        "--testbed-id",
+                        "bench_01",
+                    ]
+                )
+
+        self.assertIsInstance(result.exception, UsageError)
+        self.assertEqual([], agent.requests)
+
+    def test_open_leases_the_chosen_testbed(self) -> None:
+        with StubAgent() as agent:
+            configure_agent(agent)
+            with remote_state():
+                result = invoke(
+                    [
+                        "debug",
+                        "binding",
+                        "--agent-url",
+                        agent.url,
+                        "--open",
+                        "--testbed-id",
+                        "bench_01",
+                        "--json",
+                    ]
+                )
+
+        self.assertEqual(0, result.exit_code, result.output)
+        payload = json.loads(result.output)
+        consoles = payload["testbeds"][0]["consoles"]
+        self.assertTrue(consoles[0]["opened"])
+        self.assertEqual(1, len(agent.requests_to("POST", "/debug/open-check")))
+
+
+class StatusAndReleaseTests(unittest.TestCase):
+    def test_status_shows_expected_and_current_firmware(self) -> None:
+        with StubAgent() as agent:
+            configure_agent(
+                agent,
+                testbeds=[
+                    testbed_entry(
+                        debug_lease={"holder": "tester@host", "expires_in": 600}
+                    )
+                ],
+            )
+            with remote_state() as path:
+                # The recorded agent URL is the stub's own port.
+                leases = debug_state.upsert(
+                    {},
+                    debug_state.LeaseRecord(
+                        agent.url,
+                        "bench_01",
+                        "tester@host",
+                        time.time() + 600,
+                        PROGRAM,
+                    ),
+                )
+                debug_state.save_state(leases, path)
+
+                result = invoke(["debug", "status", "--agent-url", agent.url])
+
+        self.assertEqual(0, result.exit_code, result.output)
+        self.assertIn("tester@host", result.output)
+        self.assertIn("tok-current", result.output)
+        self.assertIn("held by", result.output)
+
+    def test_status_survives_a_record_that_needs_allow_remote_debug(self) -> None:
+        # A recorded non-loopback agent without --allow-remote-debug is a
+        # UsageError from make_client, not a DebugError. It must not abort the
+        # listing of the other records.
+        with StubAgent() as agent:
+            configure_agent(agent)
+            with remote_state() as path:
+                leases = {}
+                debug_state.upsert(
+                    leases,
+                    debug_state.LeaseRecord(
+                        "http://192.0.2.10:8760",
+                        "remote_01",
+                        "tester@host",
+                        time.time() + 600,
+                        PROGRAM,
+                    ),
+                )
+                debug_state.upsert(
+                    leases,
+                    debug_state.LeaseRecord(
+                        agent.url,
+                        "bench_01",
+                        "tester@host",
+                        time.time() + 600,
+                        PROGRAM,
+                    ),
+                )
+                debug_state.save_state(leases, path)
+
+                result = invoke(["debug", "status"])
+
+        self.assertEqual(0, result.exit_code, result.output)
+        self.assertIn("remote_01", result.output)
+        self.assertIn("needs --allow-remote-debug", result.output)
+        self.assertIn("bench_01", result.output)
+        self.assertIn("tok-current", result.output)
+
+    def test_release_calls_the_agent_and_clears_the_state(self) -> None:
+        with StubAgent() as agent:
+            configure_agent(agent)
+            with remote_state() as path:
+                leases = debug_state.upsert(
+                    {},
+                    debug_state.LeaseRecord(
+                        agent.url, "bench_01", "tester@host", time.time() + 600, PROGRAM
+                    ),
+                )
+                debug_state.save_state(leases, path)
+
+                result = invoke(
+                    [
+                        "debug",
+                        "release",
+                        "--agent-url",
+                        agent.url,
+                        "--testbed-id",
+                        "bench_01",
+                    ]
+                )
+                state = debug_state.load_state(path)
+
+        self.assertEqual(0, result.exit_code, result.output)
+        self.assertEqual({}, state)
+        body = agent.requests_to("POST", "/debug/release")[0]["body"]
+        self.assertEqual({"testbed": "bench_01", "holder": "tester@host"}, body)
+
+    def test_release_requires_a_selector(self) -> None:
+        with StubAgent() as agent:
+            with remote_state():
+                result = invoke(
+                    ["debug", "release", "--agent-url", agent.url]
+                )
+        self.assertIsInstance(result.exception, UsageError)
+
+    def test_release_404_clears_the_local_record(self) -> None:
+        with StubAgent() as agent:
+            agent.route(
+                "POST", "/debug/release", {"error": "no such testbed"}, status=404
+            )
+            with remote_state() as path:
+                leases = debug_state.upsert(
+                    {},
+                    debug_state.LeaseRecord(
+                        agent.url, "gone_01", "tester@host", time.time() + 60, PROGRAM
+                    ),
+                )
+                debug_state.save_state(leases, path)
+
+                result = invoke(
+                    [
+                        "debug",
+                        "release",
+                        "--agent-url",
+                        agent.url,
+                        "--testbed-id",
+                        "gone_01",
+                    ]
+                )
+                state = debug_state.load_state(path)
+
+        self.assertEqual(0, result.exit_code, result.output)
+        self.assertEqual({}, state)
+        self.assertIn("clearing local state", result.output)
+
+    def test_release_409_keeps_the_local_record(self) -> None:
+        with StubAgent() as agent:
+            agent.route(
+                "POST",
+                "/debug/release",
+                {"error": 'leased by "other@host"'},
+                status=409,
+            )
+            with remote_state() as path:
+                leases = debug_state.upsert(
+                    {},
+                    debug_state.LeaseRecord(
+                        agent.url, "bench_01", "tester@host", time.time() + 60, PROGRAM
+                    ),
+                )
+                debug_state.save_state(leases, path)
+
+                result = invoke(
+                    [
+                        "debug",
+                        "release",
+                        "--agent-url",
+                        agent.url,
+                        "--testbed-id",
+                        "bench_01",
+                    ]
+                )
+                state = debug_state.load_state(path)
+
+        self.assertIsInstance(result.exception, AgentError)
+        self.assertEqual(409, result.exception.status)
+        self.assertEqual(["bench_01"], [record.testbed for record in state.values()])
+
+    def test_release_unreachable_agent_keeps_the_local_record(self) -> None:
+        probe = socket.socket()
+        try:
+            probe.bind(("127.0.0.1", 0))
+            closed_port = probe.getsockname()[1]
+        finally:
+            probe.close()
+        url = f"http://127.0.0.1:{closed_port}"
+
+        with remote_state() as path:
+            leases = debug_state.upsert(
+                {},
+                debug_state.LeaseRecord(
+                    url, "bench_01", "tester@host", time.time() + 60, PROGRAM
+                ),
+            )
+            debug_state.save_state(leases, path)
+
+            result = invoke(
+                ["debug", "release", "--agent-url", url, "--testbed-id", "bench_01"]
+            )
+            state = debug_state.load_state(path)
+
+        self.assertIsInstance(result.exception, DebugError)
+        self.assertEqual(2, result.exception.exit_code)
+        self.assertIn("retry", str(result.exception))
+        self.assertEqual(["bench_01"], [record.testbed for record in state.values()])
 
 
 if __name__ == "__main__":

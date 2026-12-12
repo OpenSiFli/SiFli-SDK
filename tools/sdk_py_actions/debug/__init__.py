@@ -9,6 +9,11 @@ package owns no I/O of its own: serial ports and the J-Link probe come from
 :mod:`sdk_test.binding`, so ``debug`` and the automated-test framework cannot
 drift into two behaviours.
 
-Phase 1 is the local direct-connect mode: no Lab Agent, no ``/debug/*`` routes,
-no leases. A command talks to the machine it is run on.
+Two execution modes share that layer:
+
+* local direct connect -- :class:`~sdk_py_actions.debug.backends.LocalDebugBackend`
+  talks to this machine;
+* a Lab Agent -- :class:`~sdk_py_actions.debug.backends.AgentDebugBackend`
+  drives a leased board through ``/debug/*``. The lease and its firmware
+  baseline live in ``~/.sifli/debug-leases.json`` (:mod:`.state`).
 """
