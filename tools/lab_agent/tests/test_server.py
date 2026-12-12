@@ -266,6 +266,17 @@ class TestConsoleOverHttp(ServerTestCase):
         self.assertEqual(status, 400)
         self.assertIn("timeout", payload["error"])
 
+    def test_a_non_finite_timeout_is_refused(self):
+        # `float("nan")` parses without error but compares false against every
+        # bound, so a negative check alone lets it through to the console.
+        self.request("POST", "/testbed/tb_01/console/open")
+        for value in ("nan", "inf", "-inf"):
+            status, payload = self.request(
+                "GET", f"/testbed/tb_01/console/read?cursor=0&timeout={value}"
+            )
+            self.assertEqual(status, 400, value)
+            self.assertIn("finite", payload["error"])
+
     def test_write_without_data_is_a_400(self):
         self.request("POST", "/testbed/tb_01/console/open")
         status, payload = self.request("POST", "/testbed/tb_01/console/write", {})

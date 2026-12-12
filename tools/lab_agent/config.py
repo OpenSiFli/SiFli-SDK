@@ -79,6 +79,64 @@ def find_jlink(explicit: Optional[str] = None) -> str:
     )
 
 
+def _reject_non_string_keys(data: Dict[Any, Any], block: str) -> None:
+    """Refuse a block whose keys are not all strings, naming the type found.
+
+    ``sorted()`` over a mapping that mixes key types raises ``TypeError``
+    before the unknown-key report can name anything, so the caller would get a
+    traceback instead of a config error. An integer key is also unreadable in
+    that report; the type is the part that tells a person what to fix.
+    """
+    for key in data:
+        if not isinstance(key, str):
+            raise ConfigError(
+                f"{block} has a key of type {type(key).__name__} ({key!r}); "
+                "block keys must be strings"
+            )
+
+
+@dataclass
+class DebugSettings:
+    """What the agent's ``/debug/*`` routes are allowed to do.
+
+    Both switches default to refusing. Those routes drive the bench outside a
+    test run -- no testcase, no allocation -- and the control plane has no
+    authentication, so a client that can reach the port could otherwise halt a
+    board or write to its console. A lab that wants either says so here.
+    """
+
+    #: Allow actions that change the target: probe halt/reset/script, and
+    #: writing to a console. Read-only actions do not need this.
+    allow_destructive: bool = False
+    #: Allow ``/debug/*`` from a client that is not on this machine.
+    allow_remote: bool = False
+
+    @classmethod
+    def from_mapping(cls, data: Any) -> "DebugSettings":
+        if data is None:
+            return cls()
+        if not isinstance(data, dict):
+            raise ConfigError('The "runner.debug" block must be a mapping')
+
+        _reject_non_string_keys(data, 'The "runner.debug" block')
+        known = set(cls.__dataclass_fields__)
+        unknown = set(data) - known
+        if unknown:
+            raise ConfigError(
+                f'Unknown key(s) in the "runner.debug" block: '
+                f'{", ".join(sorted(unknown))} (known: {", ".join(sorted(known))})'
+            )
+
+        settings = cls()
+        for key, value in data.items():
+            # `yes`/`on` are YAML booleans, so a string here is a typo -- and a
+            # truthy string must not silently enable a hardware write.
+            if not isinstance(value, bool):
+                raise ConfigError(f"runner.debug.{key} must be true or false")
+            setattr(settings, key, value)
+        return settings
+
+
 @dataclass
 class RunnerSettings:
     """Machine-wide settings, from the runner config's ``runner:`` block."""
@@ -93,6 +151,8 @@ class RunnerSettings:
     #: Per-command timeout for the debug probe, in seconds.
     jlink_timeout: float = 60.0
     jlink_exe: Optional[str] = None
+    #: Permissions for the ``/debug/*`` routes; see :class:`DebugSettings`.
+    debug: DebugSettings = field(default_factory=DebugSettings)
 
     @classmethod
     def from_mapping(cls, data: Any) -> "RunnerSettings":
@@ -101,6 +161,7 @@ class RunnerSettings:
         if not isinstance(data, dict):
             raise ConfigError('The "runner" block must be a mapping')
 
+        _reject_non_string_keys(data, 'The "runner" block')
         known = {field_name for field_name in cls.__dataclass_fields__}
         unknown = set(data) - known
         if unknown:
@@ -111,7 +172,10 @@ class RunnerSettings:
 
         settings = cls()
         for key, value in data.items():
-            setattr(settings, key, value)
+            if key == "debug":
+                settings.debug = DebugSettings.from_mapping(value)
+            else:
+                setattr(settings, key, value)
 
         if not isinstance(settings.port, int):
             raise ConfigError('runner.port must be an integer')

@@ -78,6 +78,20 @@ class FakeJLink:
         self.resets: List[Optional[str]] = []
         self.flashed: List[str] = []
         self.memory_reads: List[tuple] = []
+        #: ``(what, lines)`` for each run_script() call, in order.
+        self.scripts: List[tuple] = []
+        self.script_files: List[str] = []
+
+    def preamble(self) -> List[str]:
+        return ["si SWD", "speed 4000", "connect"]
+
+    def run_script(
+        self, lines: List[str], what: str = "script", cwd: Optional[str] = None
+    ) -> str:
+        if self.fail:
+            raise RuntimeError("simulated probe failure")
+        self.scripts.append((what, list(lines)))
+        return "script ok"
 
     def reset(self, extra_script: Optional[str] = None) -> str:
         if self.fail:
@@ -100,6 +114,9 @@ class FakeJLink:
         return bytes((address + offset) & 0xFF for offset in range(length))
 
     def run_script_file(self, path: str) -> str:
+        if self.fail:
+            raise RuntimeError("simulated probe failure")
+        self.script_files.append(path)
         return "script ok"
 
 

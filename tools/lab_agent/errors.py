@@ -30,6 +30,23 @@ class TransportError(LabAgentError):
     """A serial port, debug probe or relay failed."""
 
 
+class DebugNotFound(LabAgentError):
+    """A ``/debug/*`` route named something this bench does not have.
+
+    Carries its own status because the debug routes distinguish "no such
+    testbed/console" (404) from a busy board (409), while the shared testbed
+    error family answers 409 for both.
+    """
+
+    status = 404
+
+
+class DebugForbidden(LabAgentError):
+    """A ``/debug/*`` route was refused by the agent's own debug policy."""
+
+    status = 403
+
+
 class RelayNotAvailable(LabAgentError):
     """Out-of-band power/mux control was requested but is not wired up.
 

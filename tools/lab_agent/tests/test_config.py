@@ -61,6 +61,16 @@ class TestRunnerSettings(LabTestCase):
         with self.assertRaises(ConfigError):
             RunnerSettings.from_mapping({"jlink_timeout": -1})
 
+    def test_a_non_string_key_is_a_config_error_not_a_type_error(self):
+        # `sorted()` over mixed key types raises TypeError before the
+        # unknown-key report can name anything, so the caller would see a
+        # traceback instead of a configuration error.
+        with self.assertRaises(ConfigError) as caught:
+            RunnerSettings.from_mapping({1: True, "port": 8760})
+        message = str(caught.exception)
+        self.assertIn("int", message)
+        self.assertIn("strings", message)
+
 
 class TestParseRunnerConfig(LabTestCase):
     def test_a_full_config_parses(self):

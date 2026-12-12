@@ -43,15 +43,37 @@ GET  /testbeds
 POST /allocate                     {platform, fixtures, testbed_id, holder}
 POST /release                      {testbed_id, holder}
 POST /testbed/{id}/firmware        body = a firmware package (tar)
-POST /testbed/{id}/prepare         {firmware, reset}
-POST /testbed/{id}/reset
-POST /testbed/{id}/flash           {firmware}
+POST /testbed/{id}/prepare         {firmware, reset, holder?}
+POST /testbed/{id}/reset           {holder?}
+POST /testbed/{id}/flash           {firmware, holder?}
 GET  /testbed/{id}/memory?address=0x...&length=N
 POST /testbed/{id}/console/open           [?stream=dut|bt_peer:ble]
 POST /testbed/{id}/console/close          [?stream=dut|bt_peer:ble]
 GET  /testbed/{id}/console/read?cursor=N&timeout=SECONDS[&stream=...]
 POST /testbed/{id}/console/write   {data}   [?stream=dut|bt_peer:ble]
+GET  /debug/ports                  agent 机器的串口列表
+POST /debug/lease                  {testbed, holder, ttl_seconds}
+POST /debug/renew                  {testbed, holder, ttl_seconds}
+POST /debug/release                {testbed, holder}
+POST /debug/open-check             {testbed, holder}
+POST /debug/console                {testbed, console, holder, action, cursor, timeout, data}
+POST /debug/probe                  {action: list|connect|halt|regs|read|reset|script, ...}
 ```
+
+`/debug/*` 是 `sdk.py debug --agent-url` 的远程执行路径。它不分配 testbed，改用一条
+**debug lease**（默认 30 min，上限 8 h，过期自动清理）：租约有效时 `/allocate` 与
+`/prepare` 对其他人返回 409，反过来有测试分配时也拿不到租约。`/debug/console` 的
+`console` 取 `dut` 或 binding 里命名的 console（如 `lcpu`）；`halt`/`reset`/`script`
+和 console 写入是破坏性动作，需要 `runner.debug.allow_destructive: true`；
+非本机客户端默认拒绝，需要 `runner.debug.allow_remote: true`。
+
+租约的续期是显式的：agent 只在收到 `/debug/renew` 时延长，不会因为每条调试命令自动
+续期；`sdk.py debug`（phase 2）负责在命令前后 renew、长命令用心跳。`/prepare`、
+`/flash`、`/reset` 同样受租约约束——租约有效时只接受 `holder` 与租约一致的请求。
+`/prepare` 与 `/flash` 成功后把包 token 记入 `program`（`/testbeds` 可见），
+`source` 区分入口（`prepare` 或 `flash`）；其中 `sha256` 是固件包 tar 的 sha256，
+也就是 token 本身，不是镜像哈希。agent 重启后 `program` 为 `null`；直接
+`sdk.py flash` 或人工烧录不会更新它，这是已知盲区。
 
 `stream` names which console on the testbed: `dut` (the default, so existing
 callers are unchanged) or a fixture the allocation declared. A fixture with a
@@ -96,7 +118,7 @@ surfaces it as `dut.read_memory()`.
 ## 自测
 
 ```bash
-python -m unittest discover -s tools/lab_agent/tests -p "test_*.py"   # 105 个，不需要硬件
+python -m unittest discover -s tools/lab_agent/tests -p "test_*.py"   # 430 个，不需要硬件
 ```
 
 控制台与探针在**传输层**被伪造（`TestBedRuntime` 上的两个注入点），

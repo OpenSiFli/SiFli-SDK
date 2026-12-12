@@ -25,6 +25,14 @@ runner:
   max_buffer: 4194304      # console transcript retained per testbed, in chars
   jlink_timeout: 60.0      # per J-Link invocation
   # jlink_exe: C:\Program Files\SEGGER\JLink\JLink.exe   # if not on PATH
+  #
+  # sdk.py debug --agent-url ... drives this bench outside a test run, through
+  # /debug/*. Both switches default to refusing; the API has no authentication.
+  debug:
+    allow_remote: false       # true = /debug/* also answers clients not on
+                              #        this machine (still unauthenticated)
+    allow_destructive: false  # true = allow probe halt/reset/script and console
+                              #        writes; read-only actions never need it
 
 testbed:
   # ---------------------------------------------------------------- 52x board

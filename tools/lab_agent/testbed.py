@@ -20,14 +20,18 @@ not lose data that is still inside the retention window.
 
 from __future__ import annotations
 
+import base64
 import itertools
+import math
 import os
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from dataclasses import field
 from typing import Any
 from typing import Dict
+from typing import Iterator
 from typing import List
 from typing import Optional
 from typing import Tuple
@@ -46,6 +50,8 @@ from sdk_test.model import TestInstance
 from .config import RunnerSettings
 from .config import find_jlink
 from .errors import AllocationError
+from .errors import DebugForbidden
+from .errors import DebugNotFound
 from .errors import LabAgentError
 from .errors import TestbedError
 from .errors import TransportError
@@ -65,6 +71,66 @@ from sdk_test.platforms import jlink_device
 from sdk_test.version import PROTOCOL
 from sdk_test.version import package_root
 from sdk_test.version import revision
+
+#: How long a debug lease lives when the client does not say, in seconds.
+DEFAULT_DEBUG_LEASE_TTL = 30 * 60.0
+
+#: Ceiling on a debug lease. The TTL exists so a client that forgot to release
+#: cannot hold a board forever; a longer lease would defeat it.
+MAX_DEBUG_LEASE_TTL = 8 * 3600.0
+
+
+@dataclass
+class _DebugLease:
+    """One debug client's temporary claim on a testbed.
+
+    Deliberately not an allocation: a test run builds, flashes and asserts
+    inside its claim, while a debug session sits between requests and may pause
+    for minutes. It is a separate state so each can refuse to be taken while
+    the other is live, and so the lease can expire on its own.
+    """
+
+    holder: str
+    #: Absolute deadline on ``time.monotonic``. A wall-clock deadline would
+    #: move when the machine's clock is corrected -- a lease must not.
+    expires_at: float
+
+
+def _debug_lease_ttl(value: Any) -> float:
+    """Normalize a requested lease TTL: the default when absent, capped at the max.
+
+    ``NaN`` is rejected along with ``inf`` and absurdly large integers: a NaN
+    deadline compares false against every clock reading, so the lease would
+    never expire, and ``float(huge_int)`` raises ``OverflowError`` -- which
+    would surface as a 500 instead of a bad request.
+    """
+    if value is None:
+        return DEFAULT_DEBUG_LEASE_TTL
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise LabAgentError('"ttl_seconds" must be a finite positive number')
+    try:
+        ttl = float(value)
+    except (OverflowError, ValueError) as exc:
+        raise LabAgentError(
+            '"ttl_seconds" must be a finite positive number'
+        ) from exc
+    if not math.isfinite(ttl) or ttl <= 0:
+        raise LabAgentError('"ttl_seconds" must be a finite positive number')
+    return min(ttl, MAX_DEBUG_LEASE_TTL)
+
+
+def debug_console_stream(testbed: TestBed, name: str) -> Optional[str]:
+    """The internal stream name for a debug console selector, or ``None``.
+
+    The debug API names consoles the way a person does -- ``dut`` for the main
+    one, the binding's name (``lcpu``) for the rest -- while the rest of the
+    agent addresses them as ``dut`` / ``dut:<name>``.
+    """
+    if name == "dut":
+        return "dut" if testbed.console is not None else None
+    if name in testbed.consoles:
+        return f"dut:{name}"
+    return None
 
 
 def _fixture_console_config(connection: Connection) -> ConsoleConfig:
@@ -325,6 +391,14 @@ class TestBedRuntime:
         #: for it instead of starting a second teardown on the same hardware.
         self._release_lock = threading.Lock()
         self._holder: Optional[str] = None
+        #: A debug client's expiring claim. Kept apart from ``_holder`` so a
+        #: debug session and a test allocation can never be live together:
+        #: each refuses to be taken while the other holds the board.
+        self._debug_lease: Optional[_DebugLease] = None
+        #: What the last successful preparation flashed. In memory only: after
+        #: the agent restarts, what is on the board is unknown, and saying so
+        #: is the only honest answer.
+        self._program: Optional[Dict[str, Any]] = None
         self._console: Optional[ConsoleStream] = None
         self._jlink: Optional[JLinkTransport] = None
         self._active_fixtures: List[Any] = []
@@ -347,11 +421,34 @@ class TestBedRuntime:
         #: -- a new claim in that window would have its state deleted by the old
         #: teardown, so allocation is refused until it settles.
         self._releasing = False
+        #: Set while a debug session's consoles are being closed, and cleared
+        #: only when that cleanup finishes. A release or an expiry drops the
+        #: lease first, so the board looks free; this flag is what keeps an
+        #: allocation from taking it while its ports are still being let go.
+        #: It stays set if a close fails, so the board is not handed out dirty
+        #: (the same policy as ``_releasing``). Every lease observer retries the
+        #: cleanup while it is set.
+        self._debug_cleaning = False
+        #: Serializes every operation that drives this board's hardware --
+        #: flash, prepare, reset, probe actions, console I/O in a debug
+        #: session, and the cleanup of a released or expired lease. The HTTP
+        #: server answers on a thread per request, and each of these starts a
+        #: J-Link process, opens a serial port or writes to the target; running
+        #: two at once fights over the probe/port and, worse, lets a request
+        #: whose lease has since expired still drive a board that now belongs
+        #: to someone else. It is re-entrant because a release's cleanup calls
+        #: the console/fixture helpers, which also take it.
+        #:
+        #: Lock order: ``_op_lock`` first, then ``_lock``, ``_probe_lock`` or a
+        #: console/fixture lock; nothing acquires ``_op_lock`` while holding one
+        #: of those. ``_probe_lock`` may be held while ``jlink()`` takes
+        #: ``_lock`` to cache the transport; no path takes them the other way.
+        self._op_lock = threading.RLock()
         #: Serializes every operation that drives the debug probe. The HTTP
         #: server answers on a thread per request, and a read, a reset and a
         #: flash all start their own J-Link process: two at once fight over
         #: the probe and one of them fails for a reason that has nothing to do
-        #: with the test.
+        #: with the test. Held inside ``_op_lock``.
         self._probe_lock = threading.Lock()
         #: Serializes opening and closing instrument consoles against each other
         #: and against teardown. The HTTP server answers on a thread per request,
@@ -399,8 +496,13 @@ class TestBedRuntime:
         with self._lock:
             # A testbed being torn down is not available either: its per-claim
             # state is still being cleared, so selection must skip it rather
-            # than pick it and fail the allocation.
-            return self._holder is not None or self._releasing
+            # than pick it and fail the allocation. The same goes while a debug
+            # session's consoles are being closed.
+            return (
+                self._holder is not None
+                or self._releasing
+                or self._debug_cleaning
+            )
 
     @property
     def holder(self) -> Optional[str]:
@@ -412,16 +514,520 @@ class TestBedRuntime:
         holder = self.holder
         if holder is not None:
             return f"held by {holder}"
-        return "being released" if self._releasing else "free"
+        if self._releasing:
+            return "being released"
+        if self._debug_cleaning:
+            return "being released after a debug session"
+        return "free"
+
+    # -- debug lease ---------------------------------------------------------
+    #
+    # Debugging has no testcase and no build, so it cannot use an allocation;
+    # it needs a claim that sits idle between requests and expires on its own.
+    # The lease lives next to the holder so every "is this board free" decision
+    # -- allocation, lease, prepare -- sees both in one place.
+
+    def _live_lease_locked(self, now: Optional[float] = None) -> Optional[_DebugLease]:
+        """The unexpired lease, dropping an expired one. Caller holds ``_lock``.
+
+        Dropping an expired lease only sets ``_debug_cleaning``; nothing is
+        closed here. ``console.stop()`` can block for seconds (it joins the
+        reader thread), which must not happen while the state lock is held.
+        The caller that sees the flag set runs :meth:`_finish_debug_cleanup`
+        once ``_lock`` is released.
+        """
+        if now is None:
+            now = time.monotonic()
+        lease = self._debug_lease
+        if lease is not None and lease.expires_at <= now:
+            self._debug_lease = None
+            self._debug_cleaning = True
+            return None
+        return lease
+
+    def _finish_debug_cleanup(self, block: bool = True) -> None:
+        """Close what a released or expired debug lease left open.
+
+        Runs outside ``_lock`` but under ``_op_lock``: the closes can block, and
+        no other hardware operation may start on a board whose ports are still
+        being let go. The flag is cleared only once every stream is closed. A
+        stream whose close failed is put back where it was, so the flag stays
+        set and a later observation retries it -- handing the board out with a
+        port still held is exactly the failure this cleanup exists to stop.
+
+        ``block=False`` is for callers that must not wait on the board (the
+        lease listing, which runs while the manager's bench-wide lock is
+        held): if another operation owns ``_op_lock``, the cleanup is left to
+        it or to the next observer, and the flag keeps the board busy meanwhile.
+        """
+        if not block:
+            if not self._op_lock.acquire(blocking=False):
+                return
+            try:
+                self._cleanup_locked()
+            finally:
+                self._op_lock.release()
+            return
+        with self._op_lock:
+            self._cleanup_locked()
+
+    def _cleanup_locked(self) -> None:
+        """The cleanup body. Caller holds ``_op_lock``."""
+        with self._lock:
+            if not self._debug_cleaning:
+                return
+        failures: List[BaseException] = []
+        # Only the console streams: a debug session never claimed firmware or
+        # fixtures, and deleting firmware a later ``prepare`` expects would
+        # make this cleanup destructive.
+        console, self._console = self._console, None
+        if console is not None:
+            try:
+                console.stop()
+            except BaseException as exc:  # noqa: BLE001 - retried below
+                self._console = console
+                failures.append(exc)
+        failures.extend(
+            self._close_stream_map(self._dut_consoles, self._dut_console_lock)
+        )
+        failures.extend(
+            self._close_stream_map(self._fixture_consoles, self._fixture_lock)
+        )
+        if failures:
+            raise failures[0]
+        with self._lock:
+            # The cached probe may have been built for the debug session -- and
+            # a transport built from the board's config alone omits the device
+            # name the package carries. The next preparation must build its own,
+            # exactly as a release of a test allocation drops it.
+            self._jlink = None
+            self._debug_cleaning = False
+
+    @staticmethod
+    def _close_stream_map(
+        streams: Dict[str, ConsoleStream], lock: threading.Lock
+    ) -> List[BaseException]:
+        """Stop every stream in a registry, keeping the ones that failed.
+
+        A failed stream stays registered so the next cleanup retries it instead
+        of the port being forgotten about; its exception is returned for the
+        caller to report.
+        """
+        failures: List[BaseException] = []
+        with lock:
+            for name, stream in list(streams.items()):
+                try:
+                    stream.stop()
+                except BaseException as exc:  # noqa: BLE001 - retried later
+                    failures.append(exc)
+                    continue
+                streams.pop(name, None)
+        return failures
+
+    def debug_lease_info(self) -> Optional[Dict[str, Any]]:
+        """``{holder, expires_in}`` for the listing, or ``None`` when free.
+
+        Observing the lease is also what settles an expired one: the lease is
+        dropped under ``_lock``, then the consoles the debug session had open
+        are closed outside it. This runs from ``GET /testbeds`` while the
+        manager's bench-wide lock is held, so the cleanup must never wait on
+        another operation: when it cannot run now, the board simply stays
+        marked cleaning (and therefore busy) and the next operation retries it.
+        A cleanup that can take the lock still closes the streams synchronously;
+        that pause is the sum of one ``stop()`` per open stream (the main
+        console, each named DUT console, each fixture console; each reader join
+        is capped at 3 s) and is the price of not leaving a port open. A cleanup
+        that fails is also not allowed to take the listing down.
+        """
+        while True:
+            with self._lock:
+                lease = self._live_lease_locked()
+                cleaning = self._debug_cleaning
+                if not cleaning:
+                    if lease is None:
+                        return None
+                    return {
+                        "holder": lease.holder,
+                        "expires_in": round(
+                            max(0.0, lease.expires_at - time.monotonic()), 1
+                        ),
+                    }
+            try:
+                self._finish_debug_cleanup(block=False)
+            except Exception:  # noqa: BLE001 - reported by the next operation
+                return None
+            with self._lock:
+                if self._debug_cleaning:
+                    # Still closing (or an operation holds the board); report
+                    # the board as free-of-lease but busy.
+                    return None
+
+    def _lease_payload_locked(self, lease: _DebugLease) -> Dict[str, Any]:
+        """The lease as a client sees it. Caller holds ``_lock``."""
+        remaining = max(0.0, lease.expires_at - time.monotonic())
+        return {
+            "testbed": self.testbed.id,
+            "holder": lease.holder,
+            # The agent compares monotonic deadlines; the client needs an
+            # instant it can compare against its own clock. Same moment, in
+            # wall-clock seconds.
+            "expires_at": round(time.time() + remaining, 1),
+            "expires_in": round(remaining, 1),
+            "program": dict(self._program) if self._program is not None else None,
+        }
+
+    @property
+    def operation_in_progress(self) -> bool:
+        """Whether another thread currently holds ``_op_lock``.
+
+        A non-blocking probe for selection: a real acquire would make the
+        caller wait, and the manager runs these checks under its bench-wide
+        lock. The lock is re-entrant, so the owning thread sees ``False``,
+        which is correct -- it is not waiting on itself.
+        """
+        if self._op_lock.acquire(blocking=False):
+            self._op_lock.release()
+            return False
+        return True
+
+    @contextmanager
+    def _operation(self, block: bool) -> Iterator[None]:
+        """Hold ``_op_lock``, or refuse at once when it is busy and not blocking.
+
+        The non-blocking form exists for the manager paths: they run under the
+        bench-wide allocation lock, and a single board's flash or console read
+        must not hold up every other board on the machine.
+        """
+        if block:
+            with self._op_lock:
+                yield
+            return
+        if not self._op_lock.acquire(blocking=False):
+            raise AllocationError(
+                f'testbed "{self.testbed.id}" is busy with an operation; retry'
+            )
+        try:
+            yield
+        finally:
+            self._op_lock.release()
+
+    def acquire_debug_lease(
+        self, holder: str, ttl: Any = None, block: bool = True
+    ) -> Dict[str, Any]:
+        """Take the debug lease, or extend it for the holder that already has it.
+
+        Re-acquiring with the same holder extends the lease: a client that lost
+        track of its own deadline comes back without having to wait for an
+        expiry it cannot see.
+
+        Runs under ``_op_lock``: taking a lease must not interleave with an
+        operation still finishing on the old claim, or with the cleanup of an
+        expired one. A board visibly held, releasing or cleaning is refused
+        before the lock is taken, so the caller does not wait out an operation
+        on data it would be refused for anyway.
+
+        ``block=False`` refuses at once when an operation owns the board; the
+        manager passes it so one board's flash cannot stall lease requests for
+        the whole bench.
+        """
+        holder = str(holder)
+        ttl = _debug_lease_ttl(ttl)
+        # Fast refusal, read-only: a stale answer can only refuse (a lease that
+        # just went away), never grant, and the locked check below decides.
+        with self._lock:
+            if self._holder is not None or self._releasing or self._debug_cleaning:
+                self._refuse_if_unavailable_for_lease()
+            lease = self._debug_lease
+            if (
+                lease is not None
+                and lease.expires_at > time.monotonic()
+                and lease.holder != holder
+            ):
+                raise AllocationError(
+                    f'testbed "{self.testbed.id}" already has a debug lease '
+                    f'held by "{lease.holder}"; it has to be released first'
+                )
+        with self._operation(block):
+            while True:
+                with self._lock:
+                    now = time.monotonic()
+                    lease = self._live_lease_locked(now)
+                    cleaning = self._debug_cleaning
+                    if not cleaning:
+                        self._refuse_if_unavailable_for_lease()
+                        if lease is not None and lease.holder != holder:
+                            raise AllocationError(
+                                f'testbed "{self.testbed.id}" already has a '
+                                f'debug lease held by "{lease.holder}" '
+                                f"({max(0.0, lease.expires_at - now):.0f}s left)"
+                            )
+                        self._debug_lease = _DebugLease(
+                            holder=holder, expires_at=now + ttl
+                        )
+                        return self._lease_payload_locked(self._debug_lease)
+                # An expired lease's consoles are still being closed; a fresh
+                # lease must not sit on top of that. A non-blocking caller
+                # leaves the cleanup to the next operation instead of waiting.
+                if not block:
+                    raise AllocationError(
+                        f'testbed "{self.testbed.id}" is still being released '
+                        "after a debug session; please retry"
+                    )
+                self._finish_debug_cleanup()
+
+    def _refuse_if_unavailable_for_lease(self) -> None:
+        """Refuse a lease the board cannot take. Caller holds ``_lock``.
+
+        Only the holder/releasing decisions are here; a live lease held by
+        someone else is reported by the caller, which knows the requested
+        holder. Called once before ``_op_lock`` is taken -- so a busy board is
+        refused without waiting out its operation -- and again under ``_lock``
+        after, where the answer is the binding one.
+        """
+        if self._holder is not None or self._releasing or self._debug_cleaning:
+            if self._holder is not None:
+                state = f'held by "{self._holder}"'
+            elif self._releasing:
+                state = "still being released"
+            else:
+                state = "still being released after a debug session"
+            raise AllocationError(
+                f'testbed "{self.testbed.id}" is {state}; a debug lease '
+                "needs it free"
+            )
+
+    def renew_debug_lease(self, holder: str, ttl: Any = None) -> Dict[str, Any]:
+        """Push the lease's deadline out, for the holder that owns it.
+
+        Only the deadline changes, so this stays state-only and does not wait
+        behind an operation on the board; the cleanup of an expired lease is
+        left to the next observer that needs the board.
+        """
+        holder = str(holder)
+        ttl = _debug_lease_ttl(ttl)
+        with self._lock:
+            now = time.monotonic()
+            lease = self._live_lease_locked(now)
+            if lease is None:
+                raise AllocationError(
+                    f'testbed "{self.testbed.id}" has no debug lease; acquire '
+                    "one before renewing it"
+                )
+            if lease.holder != holder:
+                raise AllocationError(
+                    f'testbed "{self.testbed.id}" is leased for debug by '
+                    f'"{lease.holder}", not by "{holder}"'
+                )
+            lease.expires_at = now + ttl
+            return self._lease_payload_locked(lease)
+
+    def release_debug_lease(self, holder: str) -> bool:
+        """Drop the lease and close what the debug session left open.
+
+        Idempotent; a mismatched holder is refused. The cleanup runs under
+        ``_op_lock`` so it cannot interleave with a hardware operation that is
+        still finishing, and ``_debug_cleaning`` keeps the board unassignable
+        until every stream is closed. A retry after a failed cleanup retries
+        the cleanup too -- the lease is already gone, so ``released`` is
+        ``False``, but the board is not free until its ports are closed.
+        """
+        holder = str(holder)
+        with self._op_lock:
+            with self._lock:
+                lease = self._live_lease_locked()
+                if lease is None:
+                    # Nothing to drop; a cleanup left over from a failed
+                    # release still has to finish before the board is free.
+                    retry = self._debug_cleaning
+                    released = False
+                else:
+                    if lease.holder != holder:
+                        raise AllocationError(
+                            f'testbed "{self.testbed.id}" is leased for debug '
+                            f'by "{lease.holder}", not by "{holder}"'
+                        )
+                    self._debug_lease = None
+                    # Set in the same critical section that dropped the lease:
+                    # the board must not be seen as free before its ports are
+                    # closed.
+                    self._debug_cleaning = True
+                    retry = True
+                    released = True
+            if retry:
+                self._finish_debug_cleanup()
+            return released
+
+    @contextmanager
+    def debug_operation(self, holder: str) -> Iterator[None]:
+        """Hold ``_op_lock`` for one debug operation under a live lease.
+
+        The route layer checks the lease at its entrance for a fast refusal;
+        this is the binding check, made after the request has the operation
+        lock. A lease released, expired or taken by someone else while the
+        request waited is seen here, and nothing is driven.
+        """
+        with self._op_lock:
+            self.require_debug_lease(holder)
+            yield
+
+    @contextmanager
+    def hardware_operation(self, requester: Optional[str] = None) -> Iterator[None]:
+        """Hold ``_op_lock`` for one test-run operation the debug lease gates.
+
+        The counterpart of :meth:`debug_operation` for the allocation-driven
+        routes (the legacy console verbs and memory reads): a live debug lease
+        refuses anyone but its holder, and a request whose allocation was
+        released while it queued must not reach the next owner's board. The
+        inner helpers take ``_op_lock`` themselves, which is why the lock is
+        re-entrant.
+        """
+        with self._op_lock:
+            self.require_lease_available(requester)
+            self._require_allocation_identity(requester)
+            yield
+
+    def require_debug_lease(self, holder: str) -> None:
+        """Refuse a debug operation unless ``holder`` owns a live lease.
+
+        This is the binding check, not a fast one: an operation calls it again
+        under ``_op_lock`` right before it touches the hardware, so a lease
+        that expired or was released while the request waited is seen. An
+        expired lease first has its consoles closed; a failed close propagates,
+        because the board is not safe to drive and saying "no lease" would
+        hide that.
+        """
+        while True:
+            with self._lock:
+                lease = self._live_lease_locked()
+                cleaning = self._debug_cleaning
+                if not cleaning:
+                    if lease is None:
+                        raise AllocationError(
+                            f'testbed "{self.testbed.id}" has no debug lease; '
+                            "lease it before driving it (POST /debug/lease)"
+                        )
+                    if lease.holder != str(holder):
+                        raise AllocationError(
+                            f'testbed "{self.testbed.id}" is leased for debug '
+                            f'by "{lease.holder}", not by "{holder}"'
+                        )
+                    return
+            self._finish_debug_cleanup()
+
+    def require_lease_available(self, requester: Optional[str] = None) -> None:
+        """Refuse unless no debug lease is live, or ``requester`` owns it.
+
+        Used by the flashing path: a test run must not reimage a board someone
+        is debugging, while the debug client itself may reflash the board it
+        holds. Also the binding check under ``_op_lock``, so a lease taken while
+        a request waited for the board is seen.
+        """
+        while True:
+            with self._lock:
+                lease = self._live_lease_locked()
+                cleaning = self._debug_cleaning
+                if not cleaning:
+                    if lease is None or (
+                        requester is not None and lease.holder == requester
+                    ):
+                        return
+                    raise AllocationError(
+                        f'testbed "{self.testbed.id}" is leased for debug by '
+                        f'"{lease.holder}" '
+                        f"({max(0.0, lease.expires_at - time.monotonic()):.0f}s "
+                        "left); it is held for debug until the lease is released"
+                    )
+            self._finish_debug_cleanup()
+
+    def _require_allocation_identity(self, requester: Optional[str]) -> None:
+        """Refuse a request whose claim on the board is no longer the current one.
+
+        Caller holds ``_op_lock`` and has already passed
+        :meth:`require_lease_available`. That check sees only the debug lease,
+        so a request that queued for an allocation which was then released and
+        the board re-allocated would still reach the new owner's hardware. The
+        same rule guards ``hardware_operation`` and ``read_memory``; keeping it
+        here means the message and the condition cannot drift.
+
+        A request is the current owner in two ways: it holds the allocation
+        (a test run) or a live debug lease (a debug session reflashing the
+        board it leased -- ``_holder`` is ``None`` then). ``requester is None``
+        is the unallocated diagnostic path: it may drive a board nobody holds,
+        but if the board was handed to an owner while the request queued, the
+        same refusal applies -- an unallocated request names no claim, so it
+        cannot be allowed to reach someone else's claim. The lease's deadline
+        is not re-checked here: the caller holds ``_op_lock``, no other path can
+        change the holder or the lease while it does, and
+        ``require_lease_available`` just accepted the same lease as live --
+        re-reading the clock could only refuse a request that check already
+        allowed.
+        """
+        with self._lock:
+            holder = self._holder
+            allocated = requester is not None and holder == requester
+            lease = self._debug_lease
+        if requester is None:
+            if holder is not None:
+                raise AllocationError(
+                    f'testbed "{self.testbed.id}" is now allocated to '
+                    f'"{holder}"; an unallocated request that queued for it '
+                    "must not drive the new owner's board"
+                )
+            return
+        if allocated or (lease is not None and lease.holder == requester):
+            return
+        raise AllocationError(
+            f'testbed "{self.testbed.id}" is no longer allocated to '
+            f'"{requester}"; refusing a request that queued for the '
+            "previous owner"
+        )
+
+    # -- firmware identity ---------------------------------------------------
+
+    def forget_program(self) -> None:
+        """Mark what is on the board unknown; called before reimaging it."""
+        with self._lock:
+            self._program = None
+
+    def record_program(
+        self, token: str, sha256: Optional[str] = None, source: str = "prepare"
+    ) -> None:
+        """Remember which package was last programmed onto this board."""
+        with self._lock:
+            program: Dict[str, Any] = {
+                "token": str(token),
+                "time": time.time(),
+                "source": source,
+            }
+            if sha256:
+                program["sha256"] = sha256
+            self._program = program
+
+    def program_info(self) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            return dict(self._program) if self._program is not None else None
 
     def allocate(
-        self, holder: Optional[str] = None, fixtures: Optional[List[str]] = None
+        self,
+        holder: Optional[str] = None,
+        fixtures: Optional[List[str]] = None,
+        block: bool = True,
     ) -> None:
         """Claim the testbed. Raises if someone else already holds it.
 
         ``fixtures`` is what the allocation asked for. It is remembered rather
         than checked here -- selection already matched it -- because it is the
         gate that keeps a test from driving an instrument it never declared.
+
+        Runs under ``_op_lock`` so a claim cannot start while an operation on
+        the previous claim is still finishing, nor while a debug cleanup is
+        closing ports. The first check is a fast refusal: a board that is
+        visibly being released or cleaned answers immediately instead of
+        waiting behind a teardown that may take seconds.
+
+        ``block=False`` refuses at once when an operation owns the board; the
+        manager passes it so one board's flash cannot stall allocations for the
+        whole bench.
         """
         with self._lock:
             if self._holder is not None:
@@ -434,8 +1040,55 @@ class TestBedRuntime:
                     f'testbed "{self.testbed.id}" is still being released; '
                     "please retry"
                 )
-            self._holder = holder or "anonymous"
-            self._requested_fixtures = list(fixtures or [])
+            if self._debug_cleaning:
+                raise AllocationError(
+                    f'testbed "{self.testbed.id}" is still being released '
+                    "after a debug session; please retry"
+                )
+            live = self._live_lease_locked()
+            if live is not None:
+                raise AllocationError(
+                    f'testbed "{self.testbed.id}" is leased for debug by '
+                    f'"{live.holder}" '
+                    f"({max(0.0, live.expires_at - time.monotonic()):.0f}s "
+                    "left); the debug client has to release it first"
+                )
+        with self._operation(block):
+            while True:
+                with self._lock:
+                    if self._holder is not None:
+                        raise AllocationError(
+                            f'testbed "{self.testbed.id}" is already held by '
+                            f'"{self._holder}"'
+                        )
+                    if self._releasing:
+                        raise AllocationError(
+                            f'testbed "{self.testbed.id}" is still being '
+                            "released; please retry"
+                        )
+                    now = time.monotonic()
+                    lease = self._live_lease_locked(now)
+                    cleaning = self._debug_cleaning
+                    if not cleaning:
+                        if lease is not None:
+                            raise AllocationError(
+                                f'testbed "{self.testbed.id}" is leased for '
+                                f'debug by "{lease.holder}" '
+                                f"({max(0.0, lease.expires_at - now):.0f}s "
+                                "left); the debug client has to release it first"
+                            )
+                        self._holder = holder or "anonymous"
+                        self._requested_fixtures = list(fixtures or [])
+                        return
+                # An expired lease is being cleaned up; the board is not free
+                # until its ports are closed. A non-blocking caller leaves the
+                # cleanup to the next operation instead of waiting.
+                if not block:
+                    raise AllocationError(
+                        f'testbed "{self.testbed.id}" is still being released '
+                        "after a debug session; please retry"
+                    )
+                self._finish_debug_cleanup()
 
     def release(self, holder: Optional[str] = None) -> None:
         """Drop the claim and return the hardware to a known-idle state.
@@ -471,14 +1124,17 @@ class TestBedRuntime:
 
             # Teardown happens outside the state lock: it can block on hardware.
             # The releasing flag is what keeps a new claim from starting in the
-            # window where the old claim's state is still being cleared. If the
-            # teardown fails, the flag stays on: the board is not back in a
-            # known state, so it must not be handed to the next run. That is
+            # window where the old claim's state is still being cleared. It
+            # runs under ``_op_lock`` so it cannot interleave with an operation
+            # that started on this claim -- the board has one driver at a time.
+            # If the teardown fails, the flag stays on: the board is not back in
+            # a known state, so it must not be handed to the next run. That is
             # the whole of the failure policy -- an exception must simply skip
             # clearing the flag below.
-            self._teardown()
-            with self._lock:
-                self._releasing = False
+            with self._op_lock:
+                self._teardown()
+                with self._lock:
+                    self._releasing = False
 
     def _teardown(self) -> None:
         self.console_close()
@@ -520,6 +1176,66 @@ class TestBedRuntime:
             )
         return options
 
+    def _make_jlink_transport(
+        self,
+        device: Optional[str] = None,
+        speed: Optional[int] = None,
+        serial: Optional[str] = None,
+    ) -> JLinkTransport:
+        """Build a probe transport from this testbed's ``jlink`` settings.
+
+        The overrides exist for ``/debug/probe``: a caller may be checking
+        whether a probe answers for a device name the config does not name.
+        """
+        options = self._jlink_options()
+        resolved = resolve_jlink_device(
+            configured=device or options.get("device"),
+            from_package=self.firmware.in_use().get("jlink_device"),
+            platform=self.testbed.platform,
+            sdk_root=self.sdk_root,
+        )
+        if not resolved:
+            raise TestbedError(
+                f'testbed "{self.testbed.id}": no J-Link device name. Set '
+                f'`jlink.device` in the runner config, or make sure board '
+                f'"{self.testbed.platform}" has a JLINK_DEVICE in its rtconfig.py.'
+            )
+
+        return JLinkTransport(
+            device=str(resolved),
+            jlink_exe=find_jlink(options.get("exe") or self.settings.jlink_exe),
+            interface=str(options.get("interface", "SWD")),
+            speed=int(speed if speed is not None else options.get("speed", 4000)),
+            serial=serial or options.get("serial"),
+            timeout=float(options.get("timeout", self.settings.jlink_timeout)),
+        )
+
+    def _require_own_probe_serial(self, serial: str) -> None:
+        """Refuse a probe serial that is not this testbed's own.
+
+        Caller holds ``_op_lock``. A debug request's lease covers one board,
+        and its ``_op_lock`` excludes every other operation on that board --
+        not on the probe a different serial names. Letting the caller choose a
+        serial would therefore reach another board's probe (``-SelectEmuBySN``)
+        while that board is under test, so an override may only restate this
+        board's own serial. A board whose ``jlink`` block declares none has no
+        serial to restate: an override is refused rather than allowed to pick
+        a probe.
+        """
+        own = self._jlink_options().get("serial")
+        own = str(own) if own else None
+        if own is None:
+            raise DebugForbidden(
+                f'testbed "{self.testbed.id}" declares no jlink serial; a '
+                "serial override would choose a probe this board does not own"
+            )
+        if str(serial) != own:
+            raise DebugForbidden(
+                f'testbed "{self.testbed.id}" own probe serial is "{own}", not '
+                f'"{serial}"; a serial override may not select another '
+                "testbed's probe"
+            )
+
     def jlink(self) -> JLinkTransport:
         """Build (once) the probe transport for this testbed."""
         with self._lock:
@@ -532,28 +1248,7 @@ class TestBedRuntime:
                 self._jlink = transport
             return transport
 
-        options = self._jlink_options()
-        device = resolve_jlink_device(
-            configured=options.get("device"),
-            from_package=self.firmware.in_use().get("jlink_device"),
-            platform=self.testbed.platform,
-            sdk_root=self.sdk_root,
-        )
-        if not device:
-            raise TestbedError(
-                f'testbed "{self.testbed.id}": no J-Link device name. Set '
-                f'`jlink.device` in the runner config, or make sure board '
-                f'"{self.testbed.platform}" has a JLINK_DEVICE in its rtconfig.py.'
-            )
-
-        transport = JLinkTransport(
-            device=str(device),
-            jlink_exe=find_jlink(options.get("exe") or self.settings.jlink_exe),
-            interface=str(options.get("interface", "SWD")),
-            speed=int(options.get("speed", 4000)),
-            serial=options.get("serial"),
-            timeout=float(options.get("timeout", self.settings.jlink_timeout)),
-        )
+        transport = self._make_jlink_transport()
         with self._lock:
             self._jlink = transport
         return transport
@@ -592,7 +1287,7 @@ class TestBedRuntime:
             )
         return method
 
-    def reset(self) -> str:
+    def reset(self, requester: Optional[str] = None) -> str:
         """Reset the board out-of-band and leave it running.
 
         Only ``jlink`` does anything here. The other two return without touching
@@ -604,12 +1299,21 @@ class TestBedRuntime:
         Both are deliberate no-ops rather than silent failures: the mode is
         already known to the caller from the allocation, which is what lets it
         prompt for the button in the one case and stay quiet in the other.
+
+        ``requester`` re-checks the debug lease and the allocation identity
+        under ``_op_lock`` immediately before the probe is driven. The caller's
+        earlier check can be stale: this request may have waited for the board
+        while a lease was taken, or for its allocation to be released and the
+        board handed to the next owner.
         """
-        if self.reset_mode() in ("auto", "manual"):
-            return ""
-        options = self._jlink_options()
-        with self._probe_lock:
-            return self.jlink().reset(extra_script=options.get("wdt_script"))
+        with self._op_lock:
+            self.require_lease_available(requester)
+            self._require_allocation_identity(requester)
+            if self.reset_mode() in ("auto", "manual"):
+                return ""
+            options = self._jlink_options()
+            with self._probe_lock:
+                return self.jlink().reset(extra_script=options.get("wdt_script"))
 
     def _flash_options(self) -> Dict[str, Any]:
         options = self.testbed.runner_option("flash") or {}
@@ -649,15 +1353,32 @@ class TestBedRuntime:
                 open_ports.append((f'the DUT console "{name}"', str(config.port)))
         return open_ports
 
-    def flash(self, build_dir: str) -> str:
+    def flash(self, build_dir: str, requester: Optional[str] = None) -> str:
         """Program the images built in ``build_dir``.
 
         The transport is chosen per testbed, because the same lab can hold a
         board with a probe and one wired only for UART download.
+
+        ``requester`` re-checks the debug lease and the allocation identity
+        under ``_op_lock`` immediately before the board is written, so a lease
+        taken while this request waited refuses the flash rather than being
+        overwritten, and a request whose allocation was released while it
+        queued does not reach the next owner's board.
         """
         if not build_dir:
             raise TestbedError("flash needs a build directory")
 
+        with self._op_lock:
+            self.require_lease_available(requester)
+            self._require_allocation_identity(requester)
+            # The board's content is changing: a failed flash leaves it unknown
+            # rather than still describing the previous package. Done after the
+            # binding check so a refused flash does not erase what is known.
+            self.forget_program()
+            return self._flash_locked(build_dir)
+
+    def _flash_locked(self, build_dir: str) -> str:
+        """The flash itself; caller holds ``_op_lock``."""
         method = self.flash_method()
 
         if method == "jlink":
@@ -691,7 +1412,9 @@ class TestBedRuntime:
 
         raise AssertionError(f"unreachable flash method {method!r}")
 
-    def read_memory(self, address: int, length: int) -> bytes:
+    def read_memory(
+        self, address: int, length: int, requester: Optional[str] = None
+    ) -> bytes:
         """Read target memory through this testbed's probe.
 
         A board that declares neither a probe flash/reset nor a ``jlink`` block
@@ -699,6 +1422,12 @@ class TestBedRuntime:
         the lab did not declare. An empty ``jlink: {}`` is a declaration -- the
         probe is there and the defaults apply -- so presence is checked by key,
         not by the truthiness of the options.
+
+        ``requester`` re-checks the debug lease and the allocation identity
+        under ``_op_lock`` before the probe is driven: a memory read touches the
+        board just as a flash does, so a debug session holding the lease must
+        not be read from under it, and a request that queued for a released
+        allocation must not reach the next owner's board.
         """
         declared = self.testbed.runner_option("jlink") is not None
         if not self.needs_jlink() and not declared:
@@ -707,8 +1436,11 @@ class TestBedRuntime:
                 'probe; declare a "jlink" block or a probe flash/reset for '
                 "this testbed"
             )
-        with self._probe_lock:
-            return self.jlink().read_memory(address, length)
+        with self._op_lock:
+            self.require_lease_available(requester)
+            self._require_allocation_identity(requester)
+            with self._probe_lock:
+                return self.jlink().read_memory(address, length)
 
     def setup_fixtures(self) -> None:
         """Prepare every fixture this testbed declares."""
@@ -725,17 +1457,202 @@ class TestBedRuntime:
                 ) from exc
             self._active_fixtures.append((connection, driver))
 
-    def prepare(self, build_dir: Optional[str] = None, reset: bool = True) -> None:
+    def prepare(
+        self,
+        build_dir: Optional[str] = None,
+        reset: bool = True,
+        requester: Optional[str] = None,
+    ) -> None:
         """Run the whole non-optional preamble: fixtures, flash, reset.
 
         A test case never calls this; the runner does it between allocation and
         the test itself, which is what makes it impossible to skip.
+
+        ``requester`` is who asked. A live debug lease refuses anyone but its
+        holder, so a debug session cannot have its board reimaged from under
+        it; the holder itself may reflash.
+
+        The whole preamble runs under ``_op_lock`` and re-checks the lease and
+        the allocation identity there: the HTTP layer checks first for a fast
+        rejection, but a request can wait for the board while a lease is taken
+        or the allocation is released, and only the check made with the
+        operation lock held is binding. ``flash``/``reset`` re-check the same
+        identity under the same lock (re-entrant, same requester), so a request
+        refused here never reaches the probe.
         """
-        self.setup_fixtures()
-        if build_dir:
-            self.flash(build_dir)
-        if reset:
-            self.reset()
+        with self._op_lock:
+            self.require_lease_available(requester)
+            self._require_allocation_identity(requester)
+            if build_dir:
+                # The board's content is about to change, so whatever was
+                # recorded before no longer describes it. If the flash or reset
+                # fails below, this stays cleared -- "unknown" is the truth then.
+                self.forget_program()
+            self.setup_fixtures()
+            if build_dir:
+                self.flash(build_dir, requester=requester)
+            if reset:
+                self.reset(requester=requester)
+
+    # -- debug session -------------------------------------------------------
+    #
+    # Driven by ``/debug/*`` rather than by a test run. They share the console
+    # and probe machinery with tests -- one implementation, so a bench problem
+    # found in a test reproduces here -- but they are gated on the debug lease
+    # instead of an allocation.
+
+    def debug_open_check(self, holder: str) -> List[Dict[str, Any]]:
+        """Open and close every declared console of this board once.
+
+        A stream that is already open is reported and left open: the check is
+        for the wiring, and closing a stream someone is reading would turn a
+        diagnostic into an outage.
+
+        The whole check runs under ``_op_lock`` and re-validates the lease
+        there, because opening a port can take a while and a lease released in
+        the meantime must not leave a port open on a board nobody owns.
+        """
+        with self._op_lock:
+            self.require_debug_lease(holder)
+
+            targets: List[Tuple[str, str]] = []
+            if self.testbed.console is not None:
+                targets.append(("dut", str(self.testbed.console.port)))
+            for name, config in sorted(self.testbed.consoles.items()):
+                targets.append((name, str(config.port)))
+
+            results: List[Dict[str, Any]] = []
+            for name, port in targets:
+                stream = "dut" if name == "dut" else f"dut:{name}"
+                entry: Dict[str, Any] = {"console": name, "port": port, "ok": True}
+                already_open = (
+                    self._console is not None
+                    if stream == "dut"
+                    else name in self._dut_consoles
+                )
+                if already_open:
+                    entry["already_open"] = True
+                    results.append(entry)
+                    continue
+                try:
+                    self.console_open(stream)
+                except Exception as exc:  # noqa: BLE001 - reported per port
+                    entry["ok"] = False
+                    entry["error"] = str(exc)
+                    results.append(entry)
+                    continue
+                try:
+                    self.console_close(stream)
+                except Exception as exc:  # noqa: BLE001 - reported per port
+                    entry["ok"] = False
+                    entry["error"] = str(exc)
+                results.append(entry)
+            return results
+
+    def debug_probe(
+        self,
+        action: str,
+        *,
+        holder: str,
+        device: Optional[str] = None,
+        speed: Optional[int] = None,
+        serial: Optional[str] = None,
+        address: Optional[int] = None,
+        length: Optional[int] = None,
+        script: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Run one probe action for a debug client.
+
+        The ``debug.allow_destructive`` policy is checked in the HTTP layer:
+        it belongs to the agent process, while this method only knows what its
+        own board can do. ``holder`` is required here so the lease cannot be
+        bypassed by an in-process caller.
+
+        The whole action runs under ``_op_lock``, and the lease is re-validated
+        there immediately before the probe is driven: the HTTP layer's check
+        can be stale by the time this request gets the board, and a lease
+        released or taken by someone else in the meantime must refuse it.
+
+        A ``serial`` override may only restate the serial of *this* testbed's
+        own probe. ``device`` and ``speed`` widen the session settings, but a
+        different serial would move the session onto another board's probe --
+        reachable from this request's lease, which is why it is refused rather
+        than honoured.
+        """
+        # The early check keeps the historical answer for an unknown caller and
+        # rejects a stale request without waiting on the operation lock; the
+        # copy inside the lock is the binding one.
+        self.require_debug_lease(holder)
+        if action not in ("connect", "halt", "regs", "read", "reset", "script"):
+            raise LabAgentError(f'Unknown probe action "{action}"')
+        # Parameters are checked before a probe session is built, so a bad
+        # request does not depend on this machine having a J-Link.
+        if action == "read" and (address is None or length is None):
+            raise LabAgentError('probe "read" needs an address and a length')
+        if action == "script" and not script:
+            raise LabAgentError('probe "script" needs a script path')
+
+        with self._op_lock:
+            self.require_debug_lease(holder)
+            if serial is not None:
+                self._require_own_probe_serial(serial)
+            with self._probe_lock:
+                if device is None and speed is None and serial is None:
+                    # The board's own session, shared with flashing and the test
+                    # seam. An override means "check this probe/setting", which
+                    # is a separate, deliberately uncached session.
+                    transport = self.jlink()
+                else:
+                    transport = self._make_jlink_transport(device, speed, serial)
+
+                if action == "connect":
+                    # Read-only commands: connect and regs issue only inspection
+                    # scripts. Whether the J-Link session halts the core is
+                    # probe/firmware dependent and has not been verified here; an
+                    # explicit halt remains its own action.
+                    return {
+                        "output": transport.run_script(
+                            transport.preamble() + ["exit"], "connect"
+                        )
+                    }
+                if action == "halt":
+                    return {
+                        "output": transport.run_script(
+                            transport.preamble() + ["h", "exit"], "halt"
+                        )
+                    }
+                if action == "regs":
+                    return {
+                        "output": transport.run_script(
+                            transport.preamble() + ["regs", "exit"], "regs"
+                        )
+                    }
+                if action == "reset":
+                    # The probe route is the explicit "drive the probe" path, so
+                    # it resets even on a board configured for auto/manual reset;
+                    # the watchdog pre-script still applies.
+                    return {
+                        "output": transport.reset(
+                            extra_script=self._jlink_options().get("wdt_script")
+                        )
+                    }
+                if action == "read":
+                    data = transport.read_memory(int(address), int(length))
+                    return {
+                        "address": int(address),
+                        "length": int(length),
+                        "data_base64": base64.b64encode(data).decode("ascii"),
+                    }
+                if action == "script":
+                    # A script file runs verbatim and may erase or load an
+                    # image, so what was last programmed no longer describes the
+                    # board. Cleared before the run, so a script that fails
+                    # halfway still leaves the identity unknown -- the same rule
+                    # the flash path follows.
+                    self.forget_program()
+                    return {"output": transport.run_script_file(script)}
+
+        raise AssertionError(f"unreachable probe action {action!r}")
 
     # -- console -------------------------------------------------------------
     #
@@ -745,13 +1662,16 @@ class TestBedRuntime:
     # an in-process caller agree on what a stream name means.
 
     def console_open(self, stream: str = "dut") -> None:
-        if stream == "dut":
-            self._open_main_console()
-            return
-        if stream.startswith("dut:"):
-            self._open_dut_console(stream.split(":", 1)[1])
-            return
-        self.fixture_console_open(stream)
+        # Opening a port is a hardware operation: it must not interleave with a
+        # flash, a probe session or a lease cleanup on the same board.
+        with self._op_lock:
+            if stream == "dut":
+                self._open_main_console()
+                return
+            if stream.startswith("dut:"):
+                self._open_dut_console(stream.split(":", 1)[1])
+                return
+            self.fixture_console_open(stream)
 
     def _open_main_console(self) -> None:
         if self._console is not None:
@@ -789,29 +1709,31 @@ class TestBedRuntime:
             self._dut_consoles[name] = stream
 
     def console_close(self, stream: str = "dut") -> None:
-        if stream == "dut":
-            console, self._console = self._console, None
-            if console is not None:
-                console.stop()
-            return
-        if stream.startswith("dut:"):
-            name = stream.split(":", 1)[1]
-            _named_console_config(self.testbed, name)
-            # ``stop()`` closes the port only after its reader has exited, so
-            # the lock is held across it: a reopen must not find the port busy.
-            with self._dut_console_lock:
-                console = self._dut_consoles.pop(name, None)
+        with self._op_lock:
+            if stream == "dut":
+                console, self._console = self._console, None
                 if console is not None:
                     console.stop()
-            return
-        self.fixture_console_close(stream)
+                return
+            if stream.startswith("dut:"):
+                name = stream.split(":", 1)[1]
+                _named_console_config(self.testbed, name)
+                # ``stop()`` closes the port only after its reader has exited, so
+                # the lock is held across it: a reopen must not find the port busy.
+                with self._dut_console_lock:
+                    console = self._dut_consoles.pop(name, None)
+                    if console is not None:
+                        console.stop()
+                return
+            self.fixture_console_close(stream)
 
     def dut_consoles_close(self) -> None:
-        with self._dut_console_lock:
-            streams = list(self._dut_consoles.values())
-            self._dut_consoles.clear()
-            for console in streams:
-                console.stop()
+        with self._op_lock:
+            with self._dut_console_lock:
+                streams = list(self._dut_consoles.values())
+                self._dut_consoles.clear()
+                for console in streams:
+                    console.stop()
 
     def _require_console(self, stream: str = "dut") -> ConsoleStream:
         if stream == "dut":
@@ -835,21 +1757,28 @@ class TestBedRuntime:
     def console_read(
         self, cursor: int, timeout: float, stream: str = "dut"
     ) -> Tuple[str, int]:
-        return self._require_console(stream).read_from(cursor, timeout)
+        # A read blocks for its timeout, so a write started meanwhile would be
+        # interleaved with it on the port; one operation at a time.
+        with self._op_lock:
+            return self._require_console(stream).read_from(cursor, timeout)
 
     def console_write(self, data: str, stream: str = "dut") -> None:
-        self._require_console(stream).write(data)
+        with self._op_lock:
+            self._require_console(stream).write(data)
 
     def console_send_line(self, line: str, stream: str = "dut") -> None:
-        self._require_console(stream).write(line + "\r\n")
+        with self._op_lock:
+            self._require_console(stream).write(line + "\r\n")
 
     @property
     def console_cursor(self) -> int:
-        return self._require_console().cursor
+        with self._op_lock:
+            return self._require_console().cursor
 
     @property
     def console_transcript(self) -> str:
-        return self._require_console().transcript
+        with self._op_lock:
+            return self._require_console().transcript
 
     # -- instrument consoles -------------------------------------------------
     #
@@ -860,6 +1789,10 @@ class TestBedRuntime:
     # test out of the binding: the port number never leaves this file.
 
     def fixture_console_open(self, spec: str) -> None:
+        with self._op_lock:
+            self._fixture_console_open_locked(spec)
+
+    def _fixture_console_open_locked(self, spec: str) -> None:
         connection = self._instrument_connection(spec)
         # Keyed by the *connection's* spec, not by what the caller wrote: the
         # bare name and a pinned instance are two spellings of one port, and two
@@ -909,6 +1842,10 @@ class TestBedRuntime:
             self._fixture_consoles[key] = stream
 
     def fixture_console_close(self, spec: str) -> None:
+        with self._op_lock:
+            self._fixture_console_close_locked(spec)
+
+    def _fixture_console_close_locked(self, spec: str) -> None:
         key = self._instrument_connection(spec).fixture.spec
         # ``stop()`` closes the port only after its reader thread has exited, so
         # the lock is held across it: a reopen that slipped in after the pop but
@@ -919,19 +1856,22 @@ class TestBedRuntime:
                 stream.stop()
 
     def fixture_consoles_close(self) -> None:
-        with self._fixture_lock:
-            streams = list(self._fixture_consoles.values())
-            self._fixture_consoles.clear()
-            for stream in streams:
-                stream.stop()
+        with self._op_lock:
+            with self._fixture_lock:
+                streams = list(self._fixture_consoles.values())
+                self._fixture_consoles.clear()
+                for stream in streams:
+                    stream.stop()
 
     def fixture_console_read(
         self, spec: str, cursor: int, timeout: float
     ) -> Tuple[str, int]:
-        return self._require_fixture_console(spec).read_from(cursor, timeout)
+        with self._op_lock:
+            return self._require_fixture_console(spec).read_from(cursor, timeout)
 
     def fixture_console_write(self, spec: str, data: str) -> None:
-        self._require_fixture_console(spec).write(data)
+        with self._op_lock:
+            self._require_fixture_console(spec).write(data)
 
     def _require_fixture_console(self, spec: str) -> ConsoleStream:
         key = self._instrument_connection(spec).fixture.spec
@@ -1132,6 +2072,12 @@ class TestBedRuntime:
             # through the probe, and one where a person presses the button.
             "relay_available": False,
             "reset": reset,
+            # Additive fields for ``sdk.py debug``: who holds the board for
+            # debugging, and what was last programmed onto it. ``program`` is
+            # in-memory, so it is ``None`` after an agent restart -- the board's
+            # content is then genuinely unknown.
+            "debug_lease": self.debug_lease_info(),
+            "program": self.program_info(),
         }
 
 
@@ -1261,6 +2207,53 @@ class LabManager:
     def list(self) -> List[Dict[str, Any]]:
         return [runtime.describe() for runtime in self._runtimes.values()]
 
+    # -- debug sessions ------------------------------------------------------
+
+    def debug_target(self, testbed_id: str) -> "TestBedRuntime":
+        """The runtime a debug route names, or a 404 if this bench has no such id."""
+        try:
+            return self.get(testbed_id)
+        except TestbedError as exc:
+            raise DebugNotFound(str(exc)) from exc
+
+    def acquire_debug_lease(
+        self, testbed_id: str, holder: str, ttl: Any = None
+    ) -> Dict[str, Any]:
+        """Take a debug lease under the allocation lock.
+
+        Serialized with :meth:`allocate` so the two decisions -- "free for a
+        test" and "free for debug" -- cannot both say yes after each has read
+        the board as free. A per-testbed lock alone would leave exactly that
+        window between the two checks.
+
+        The runtime is asked not to wait for an operation on the board: this
+        lock spans every testbed, and one board's flash or console read would
+        otherwise stall lease requests for the whole bench. A board mid-
+        operation is refused with "busy with an operation; retry".
+        """
+        runtime = self.debug_target(testbed_id)
+        with self._lock:
+            return runtime.acquire_debug_lease(holder, ttl, block=False)
+
+    def renew_debug_lease(
+        self, testbed_id: str, holder: str, ttl: Any = None
+    ) -> Dict[str, Any]:
+        runtime = self.debug_target(testbed_id)
+        with self._lock:
+            return runtime.renew_debug_lease(holder, ttl)
+
+    def release_debug_lease(self, testbed_id: str, holder: str) -> bool:
+        """Drop a lease without the allocation lock.
+
+        Deliberately not under ``self._lock``: the runtime closes the console
+        ports the debug session left open, which can block on a reader thread,
+        and the allocation lock spans every board on the bench. Only the two
+        *freeing* decisions -- release and allocate -- ever conflict, and the
+        runtime's own ``_op_lock`` already serializes them per board.
+        """
+        runtime = self.debug_target(testbed_id)
+        return runtime.release_debug_lease(holder)
+
     def _reserved(self) -> set:
         """Testbed ids a live group claim still owns. Call with ``_lock`` held.
 
@@ -1334,7 +2327,7 @@ class LabManager:
                     f'testbed "{runtime.testbed.id}" is still being released as '
                     "part of its group; finish that release first"
                 )
-            runtime.allocate(request.holder, role.fixtures)
+            runtime.allocate(request.holder, role.fixtures, block=False)
             return self._record_or_release(
                 runtime.testbed.id,
                 {role.role: runtime},
@@ -1346,7 +2339,10 @@ class LabManager:
         free = [
             testbed
             for testbed in candidates
-            if not self._runtimes[testbed.id].busy and testbed.id not in reserved
+            if not self._runtimes[testbed.id].busy
+            and not self._runtimes[testbed.id].operation_in_progress
+            and testbed.id not in reserved
+            and self._runtimes[testbed.id].debug_lease_info() is None
         ]
         if not free:
             if not candidates:
@@ -1361,7 +2357,7 @@ class LabManager:
             )
 
         chosen = self._runtimes[free[0].id]
-        chosen.allocate(request.holder, role.fixtures)
+        chosen.allocate(request.holder, role.fixtures, block=False)
         return self._record_or_release(
             chosen.testbed.id, {role.role: chosen}, pair=None, holder=request.holder
         )
@@ -1394,7 +2390,10 @@ class LabManager:
             held = [
                 (role, runtime)
                 for role, runtime in assignment.items()
-                if runtime.busy or runtime.testbed.id in reserved
+                if runtime.busy
+                or runtime.operation_in_progress
+                or runtime.testbed.id in reserved
+                or runtime.debug_lease_info() is not None
             ]
             if held:
                 busy.append(self._busy_reason(pair, held, reserved))
@@ -1402,7 +2401,9 @@ class LabManager:
 
             try:
                 for role in request.roles:
-                    assignment[role.role].allocate(request.holder, role.fixtures)
+                    assignment[role.role].allocate(
+                        request.holder, role.fixtures, block=False
+                    )
             except Exception:
                 # All-or-nothing: a member claimed before the failure is given
                 # back before the error leaves this method.
@@ -1500,6 +2501,14 @@ class LabManager:
             return runtime.describe_state()
         if testbed_id in reserved:
             return "still being released as part of its group"
+        if runtime.operation_in_progress:
+            return "busy with an operation; retry"
+        lease = runtime.debug_lease_info()
+        if lease is not None:
+            return (
+                f'leased for debug by "{lease["holder"]}" '
+                f'({lease["expires_in"]:.0f}s left)'
+            )
         return runtime.describe_state()
 
     def _busy_reason(

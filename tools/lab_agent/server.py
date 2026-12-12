@@ -40,14 +40,32 @@ Routes::
     GET  /testbed/{id}/usb/files?device_key=...&path=...&encoding=text|base64
     GET  /testbed/{id}/usb/audio?device_key=...
     GET  /testbed/{id}/usb/hid?device_key=...
+
+Debug routes (``sdk.py debug --agent-url``)::
+
+    GET  /debug/ports                  no testbed, no lease
+    POST /debug/lease                  {testbed, holder, ttl_seconds}
+    POST /debug/renew                  {testbed, holder, ttl_seconds}
+    POST /debug/release                {testbed, holder}
+    POST /debug/open-check             {testbed, holder}
+    POST /debug/console                {testbed, console, holder, action, cursor, timeout, data}
+    POST /debug/probe                  {action: list|connect|halt|regs|read|reset|script, ...}
+
+They are additive to protocol 4: an older agent answers 404, and an older SDK
+never calls them. All of them are refused to a non-loopback client unless
+``runner.debug.allow_remote`` is set, and the actions that change the target
+are refused unless ``runner.debug.allow_destructive`` is set as well.
 """
 
 from __future__ import annotations
 
 import base64
 import hashlib
+import ipaddress
 import json
 import logging
+import math
+import os
 import re
 import threading
 from http.server import BaseHTTPRequestHandler
@@ -63,13 +81,20 @@ from sdk_test.errors import BindingError
 from sdk_test.errors import FirmwareError
 from sdk_test.firmware import MAX_TOTAL_BYTES
 
+from .config import RunnerSettings
+from .config import find_jlink
 from .errors import AllocationError
 from .errors import ConfigError
+from .errors import DebugForbidden
+from .errors import DebugNotFound
 from .errors import LabAgentError
 from .errors import TestbedError
 from .errors import TransportError
 from .testbed import LabManager
 from .testbed import allocate_request_from_mapping
+from .testbed import debug_console_stream
+from .transport.jlink import list_emulators
+from .transport.serial import list_ports
 from .usb_host.errors import UsbHostBadRequest
 from .usb_host.errors import UsbHostError
 from .usb_host.errors import UsbHostUnsupported
@@ -132,6 +157,37 @@ def _redact_tokens(text: str) -> str:
         return f"{match.group(1)}<token:{digest}>"
 
     return _SERIAL_TOKEN_PATH.sub(label, text)
+
+
+def debug_remote_allowed(client_host: str, settings: RunnerSettings) -> bool:
+    """Whether a client at ``client_host`` may use ``/debug/*`` at all.
+
+    The control plane has no authentication, so a client that is not on this
+    machine is refused unless the lab says otherwise. The switch is per-route
+    family rather than per-action: the read-only ``/debug/ports`` and
+    ``probe list`` stay local too, because they still disclose what the bench
+    is wired to, and an operator who wants that from elsewhere can say so.
+    """
+    if settings.debug.allow_remote:
+        return True
+    try:
+        address = ipaddress.ip_address(client_host)
+    except ValueError:
+        # Not an IP literal (unexpected for http.server); refuse rather than
+        # guess that it is local.
+        return False
+    # A dual-stack listener reports an IPv4 client as ``::ffff:a.b.c.d``; that
+    # address is not itself loopback, but the IPv4 address inside it is.
+    mapped = getattr(address, "ipv4_mapped", None)
+    return address.is_loopback or (mapped is not None and mapped.is_loopback)
+
+
+def _parse_int_text(raw: str) -> int:
+    """Parse a decimal or ``0x``-hex integer, the way the routes accept both."""
+    text = raw.strip()
+    if text.lower().lstrip("+-").startswith("0x"):
+        return int(text, 16)
+    return int(text, 10)
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -331,10 +387,319 @@ class _Handler(BaseHTTPRequestHandler):
                 "testbeds": testbeds,
             }
 
+        if head == "debug":
+            return self._dispatch_debug(method, segments[1:])
+
         if head == "testbed" and len(segments) >= 3:
             return self._dispatch_testbed(method, segments[1], segments[2:], query)
 
         return 404, {"error": f"No such route: /{'/'.join(segments)}"}
+
+    # -- debug ---------------------------------------------------------------
+    #
+    # ``sdk.py debug --agent-url`` drives the bench without a testcase, so
+    # there is no allocation to gate on. A TTL'd lease stands in for it: it
+    # keeps a test run and a debug session off one board at the same time, and
+    # expires by itself so a forgotten client cannot hold a board forever.
+
+    def _dispatch_debug(self, method: str, action: list) -> Tuple[int, Any]:
+        if not debug_remote_allowed(
+            self.client_address[0], self.manager.config.settings
+        ):
+            raise DebugForbidden(
+                "Debug routes are refused to a client that is not on the "
+                "agent's machine; set runner.debug.allow_remote to permit it"
+            )
+
+        if not action:
+            return 404, {"error": "Not found", "routes": __doc__}
+        name = action[0]
+
+        if name == "ports":
+            if method != "GET":
+                return 405, {"error": "GET only"}
+            return 200, {
+                "ports": [
+                    {
+                        "device": port.device,
+                        "description": port.description,
+                        "hwid": port.hwid,
+                    }
+                    for port in list_ports()
+                ]
+            }
+
+        if name in ("lease", "renew", "release"):
+            if method != "POST":
+                return 405, {"error": "POST only"}
+            return self._dispatch_debug_lease(name, self._read_body())
+
+        if name == "open-check":
+            if method != "POST":
+                return 405, {"error": "POST only"}
+            body = self._read_body()
+            runtime = self._debug_runtime(body)
+            holder = self._required_body_string(body, "holder")
+            consoles = runtime.debug_open_check(holder)
+            return 200, {"testbed": runtime.testbed.id, "consoles": consoles}
+
+        if name == "console":
+            if method != "POST":
+                return 405, {"error": "POST only"}
+            return self._dispatch_debug_console(self._read_body())
+
+        if name == "probe":
+            if method != "POST":
+                return 405, {"error": "POST only"}
+            return self._dispatch_debug_probe(self._read_body())
+
+        return 404, {"error": f"No such debug route: /debug/{name}"}
+
+    def _dispatch_debug_lease(
+        self, action: str, body: Dict[str, Any]
+    ) -> Tuple[int, Any]:
+        testbed_id = self._required_body_string(body, "testbed")
+        holder = self._required_body_string(body, "holder")
+
+        if action == "release":
+            released = self.manager.release_debug_lease(testbed_id, holder)
+            self.logger.info(
+                "Debug lease on %s released by %s (was %s)",
+                testbed_id,
+                holder,
+                "live" if released else "not held",
+            )
+            return 200, {
+                "testbed": testbed_id,
+                "holder": holder,
+                "released": released,
+            }
+
+        ttl = body.get("ttl_seconds")
+        if action == "lease":
+            lease = self.manager.acquire_debug_lease(testbed_id, holder, ttl)
+        else:
+            lease = self.manager.renew_debug_lease(testbed_id, holder, ttl)
+        self.logger.info(
+            "Debug lease on %s %s by %s (%.0fs left)",
+            testbed_id,
+            "taken" if action == "lease" else "renewed",
+            holder,
+            lease["expires_in"],
+        )
+        return 200, lease
+
+    def _dispatch_debug_console(self, body: Dict[str, Any]) -> Tuple[int, Any]:
+        runtime = self._debug_runtime(body)
+        holder = self._required_body_string(body, "holder")
+        # An early check for a fast refusal. The runtime re-validates the lease
+        # once it holds the operation lock, which is what makes the check
+        # binding: the lease can be released or expire while this request waits.
+        runtime.require_debug_lease(holder)
+
+        name = body.get("console", "dut")
+        if not isinstance(name, str) or not name.strip():
+            raise LabAgentError('"console" must be a non-empty string')
+        name = name.strip()
+        stream = debug_console_stream(runtime.testbed, name)
+        if stream is None:
+            known = (
+                (["dut"] if runtime.testbed.console is not None else [])
+                + sorted(runtime.testbed.consoles)
+            )
+            raise DebugNotFound(
+                f'testbed "{runtime.testbed.id}" has no console "{name}" '
+                f"(it has: {', '.join(known) or 'none'})"
+            )
+
+        action = self._required_body_string(body, "action")
+
+        if action == "open":
+            with runtime.debug_operation(holder):
+                runtime.console_open(stream)
+            return 200, {
+                "testbed": runtime.testbed.id,
+                "console": name,
+                "open": True,
+            }
+
+        if action == "close":
+            with runtime.debug_operation(holder):
+                runtime.console_close(stream)
+            return 200, {
+                "testbed": runtime.testbed.id,
+                "console": name,
+                "open": False,
+            }
+
+        if action == "read":
+            cursor = body.get("cursor", 0)
+            if isinstance(cursor, bool) or not isinstance(cursor, int) or cursor < 0:
+                raise LabAgentError('"cursor" must be a non-negative integer')
+            timeout = body.get("timeout", DEFAULT_READ_TIMEOUT)
+            if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
+                raise LabAgentError('"timeout" must be a number')
+            # NaN parses as a number but compares false against every bound, so
+            # a `timeout < 0` check alone lets it reach the console and block
+            # for an unbounded time. An integer too large for a float is the
+            # same bad request as infinity, and converting it would otherwise
+            # raise `OverflowError` and answer 500.
+            try:
+                finite = math.isfinite(timeout)
+            except OverflowError:
+                finite = False
+            if not finite:
+                raise LabAgentError('"timeout" must be a finite number')
+            if timeout < 0:
+                raise LabAgentError('"timeout" must not be negative')
+            with runtime.debug_operation(holder):
+                data, new_cursor = runtime.console_read(
+                    cursor, min(float(timeout), MAX_READ_TIMEOUT), stream
+                )
+            return 200, {"data": data, "cursor": new_cursor}
+
+        if action == "write":
+            # Writing changes what the target does. Allowed only when the lab
+            # has said so, the same switch that admits probe halt/reset/script.
+            if not self.manager.config.settings.debug.allow_destructive:
+                raise DebugForbidden(
+                    "Writing to a console is a destructive action; set "
+                    "runner.debug.allow_destructive to permit it"
+                )
+            data = body.get("data")
+            if not isinstance(data, str):
+                raise LabAgentError('"data" is required and must be a string')
+            with runtime.debug_operation(holder):
+                runtime.console_write(data, stream)
+            return 200, {"written": len(data)}
+
+        raise LabAgentError(
+            f'Unknown console action "{action}" (use open, read, write, close)'
+        )
+
+    def _dispatch_debug_probe(self, body: Dict[str, Any]) -> Tuple[int, Any]:
+        action = self._required_body_string(body, "action")
+        settings = self.manager.config.settings
+
+        if action == "list":
+            # Enumerating probes is read-only and needs no testbed: a caller
+            # asks this before it knows which board it is about to drive.
+            jlink_exe = find_jlink(settings.jlink_exe)
+            output = list_emulators(jlink_exe, timeout=settings.jlink_timeout)
+            return 200, {
+                "action": "list",
+                "jlink_exe": jlink_exe,
+                "output": output,
+            }
+
+        if action not in ("connect", "halt", "regs", "read", "reset", "script"):
+            raise LabAgentError(
+                f'Unknown probe action "{action}" '
+                "(use list, connect, halt, regs, read, reset, script)"
+            )
+
+        runtime = self._debug_runtime(body)
+        holder = self._required_body_string(body, "holder")
+
+        if action in ("halt", "reset", "script"):
+            if not settings.debug.allow_destructive:
+                raise DebugForbidden(
+                    f'Probe action "{action}" changes the target; set '
+                    "runner.debug.allow_destructive to permit it"
+                )
+
+        device = body.get("device")
+        if device is not None and (
+            not isinstance(device, str) or not device.strip()
+        ):
+            raise LabAgentError('"device" must be a non-empty string')
+        speed = body.get("speed")
+        if speed is not None and (
+            isinstance(speed, bool) or not isinstance(speed, int) or speed <= 0
+        ):
+            raise LabAgentError('"speed" must be a positive integer')
+        serial = body.get("serial")
+        if serial is not None and not isinstance(serial, str):
+            raise LabAgentError('"serial" must be a string')
+
+        address = length = script = None
+        if action == "read":
+            address, length = self._parse_debug_read(body.get("read"))
+        if action == "script":
+            script = self._required_body_string(body, "script")
+            if not os.path.isfile(script):
+                raise LabAgentError(
+                    f'script "{script}" does not exist on the agent machine'
+                )
+
+        result = runtime.debug_probe(
+            action,
+            holder=holder,
+            device=device.strip() if isinstance(device, str) else None,
+            speed=speed,
+            serial=serial,
+            address=address,
+            length=length,
+            script=script,
+        )
+        payload: Dict[str, Any] = {
+            "testbed": runtime.testbed.id,
+            "action": action,
+        }
+        payload.update(result)
+        return 200, payload
+
+    @staticmethod
+    def _parse_debug_read(value: Any) -> Tuple[int, int]:
+        """Parse a probe read selector written ``ADDRESS:LENGTH``."""
+        if not isinstance(value, str) or not value.strip():
+            raise LabAgentError('probe "read" needs "read" written "ADDRESS:LENGTH"')
+        parts = value.strip().split(":")
+        if len(parts) != 2:
+            raise LabAgentError(
+                '"read" must be written "ADDRESS:LENGTH" (e.g. 0x20000000:16)'
+            )
+        try:
+            address = _parse_int_text(parts[0])
+            length = _parse_int_text(parts[1])
+        except (TypeError, ValueError) as exc:
+            raise LabAgentError(
+                '"read" must be written "ADDRESS:LENGTH" (e.g. 0x20000000:16)'
+            ) from exc
+        if address < 0:
+            raise LabAgentError('"read" address must not be negative')
+        if length <= 0 or length > MAX_MEMORY_READ:
+            raise LabAgentError(
+                f'"read" length must be between 1 and {MAX_MEMORY_READ}'
+            )
+        return address, length
+
+    def _debug_runtime(self, body: Dict[str, Any]):
+        """The runtime a debug body names, with 404 semantics for unknown ids."""
+        testbed_id = self._required_body_string(body, "testbed")
+        return self.manager.debug_target(testbed_id)
+
+    @staticmethod
+    def _requester_for(runtime, body: Dict[str, Any]) -> Optional[str]:
+        """Who asked for a call that changes or interrupts the board.
+
+        A debug client sends its own holder, so it may reflash or reset the
+        board it has leased; a test run sends none and falls back to its
+        allocation's holder.
+        """
+        requester = body.get("holder")
+        if requester is not None and not isinstance(requester, str):
+            raise LabAgentError('"holder" must be a string')
+        return requester if requester is not None else runtime.holder
+
+    @staticmethod
+    def _required_body_string(body: Dict[str, Any], key: str) -> str:
+        value = body.get(key)
+        if not isinstance(value, str) or not value.strip():
+            raise LabAgentError(
+                f'"{key}" is required and must be a non-empty string'
+            )
+        return value.strip()
 
     def _dispatch_testbed(
         self, method: str, testbed_id: str, action: list, query: Dict[str, list]
@@ -362,17 +727,39 @@ class _Handler(BaseHTTPRequestHandler):
             if method != "POST":
                 return 405, {"error": "POST only"}
             body = self._read_body()
+            token = str(body.get("firmware") or "")
+            requester = self._requester_for(runtime, body)
+            # Refuse before touching the firmware store: a live debug lease is
+            # a different situation from an unknown token. The runtime checks
+            # again under its operation lock, which is the binding one.
+            runtime.require_lease_available(requester)
+            build_dir = runtime.firmware.path(token)
             runtime.prepare(
-                build_dir=runtime.firmware.path(str(body.get("firmware") or "")),
+                build_dir=build_dir,
                 reset=bool(body.get("reset", True)),
+                requester=requester,
             )
-            return 200, {"prepared": True, "testbed_id": testbed_id}
+            # The token is the sha256 of the package bytes
+            # (sdk_test.firmware.digest), so the identity is recorded under
+            # both names: a client may pin firmware by either.
+            runtime.record_program(token, sha256=token)
+            return 200, {
+                "prepared": True,
+                "testbed_id": testbed_id,
+                "program": runtime.program_info(),
+            }
 
         if name == "reset":
             if method != "POST":
                 return 405, {"error": "POST only"}
+            body = self._read_body()
+            # A reset interrupts whatever is running, a debug session included,
+            # so the lease guards it exactly like a flash. The runtime checks
+            # again under its operation lock.
+            requester = self._requester_for(runtime, body)
+            runtime.require_lease_available(requester)
             mode = runtime.reset_mode()
-            runtime.reset()
+            runtime.reset(requester=requester)
             # `reset` says whether *this call* reset the board. Only `jlink`
             # does: under `manual` nothing was done and the operator is still
             # expected to press the button, and under `auto` the boot is the
@@ -392,8 +779,23 @@ class _Handler(BaseHTTPRequestHandler):
             token = str(body.get("firmware") or "")
             if not token:
                 return 400, {"error": '"firmware" is required'}
-            runtime.flash(runtime.firmware.path(token))
-            return 200, {"flashed": True, "testbed_id": testbed_id}
+            requester = self._requester_for(runtime, body)
+            runtime.require_lease_available(requester)
+            build_dir = runtime.firmware.path(token)
+            # The runtime drops the recorded program (a failed flash leaves it
+            # unknown) and re-checks the lease under its operation lock, which
+            # is the binding check: a lease taken while this request waited
+            # refuses the flash.
+            runtime.flash(build_dir, requester=requester)
+            # `source` says which entry point did the flash: a reader comparing
+            # the recorded program after a test run and a debug session can tell
+            # them apart.
+            runtime.record_program(token, sha256=token, source="flash")
+            return 200, {
+                "flashed": True,
+                "testbed_id": testbed_id,
+                "program": runtime.program_info(),
+            }
 
         if name == "memory":
             if method != "GET":
@@ -406,7 +808,10 @@ class _Handler(BaseHTTPRequestHandler):
                 return 400, {
                     "error": f'"length" must be between 1 and {MAX_MEMORY_READ}'
                 }
-            data = runtime.read_memory(address, length)
+            # A memory read drives the probe like a flash does, so a live debug
+            # lease refuses it unless the caller is the lease holder. A GET has
+            # no body, so the requester is the allocation's holder.
+            data = runtime.read_memory(address, length, runtime.holder)
             return 200, {
                 "testbed_id": testbed_id,
                 "address": address,
@@ -670,22 +1075,30 @@ class _Handler(BaseHTTPRequestHandler):
         # fixture, which the allocation has to have declared.
         instrument = stream != "dut" and not named_dut
 
+        # Every action below drives the board, so it runs under the same
+        # operation lock as a flash and re-checks the debug lease there: a
+        # leased board belongs to the debug client, and a request whose
+        # allocation was released while it waited must not reach the port.
+        requester = runtime.holder
+
         if action == "open":
             if method != "POST":
                 return 405, {"error": "POST only"}
-            if instrument:
-                runtime.fixture_console_open(stream)
-            else:
-                runtime.console_open(stream)
+            with runtime.hardware_operation(requester):
+                if instrument:
+                    runtime.fixture_console_open(stream)
+                else:
+                    runtime.console_open(stream)
             return 200, {"console_open": True, "testbed_id": testbed_id, "stream": stream}
 
         if action == "close":
             if method != "POST":
                 return 405, {"error": "POST only"}
-            if instrument:
-                runtime.fixture_console_close(stream)
-            else:
-                runtime.console_close(stream)
+            with runtime.hardware_operation(requester):
+                if instrument:
+                    runtime.fixture_console_close(stream)
+                else:
+                    runtime.console_close(stream)
             return 200, {"console_open": False, "testbed_id": testbed_id, "stream": stream}
 
         if action == "read":
@@ -696,10 +1109,13 @@ class _Handler(BaseHTTPRequestHandler):
             if timeout < 0:
                 return 400, {"error": '"timeout" must not be negative'}
             timeout = min(timeout, MAX_READ_TIMEOUT)
-            if instrument:
-                data, new_cursor = runtime.fixture_console_read(stream, cursor, timeout)
-            else:
-                data, new_cursor = runtime.console_read(cursor, timeout, stream)
+            with runtime.hardware_operation(requester):
+                if instrument:
+                    data, new_cursor = runtime.fixture_console_read(
+                        stream, cursor, timeout
+                    )
+                else:
+                    data, new_cursor = runtime.console_read(cursor, timeout, stream)
             return 200, {"data": data, "cursor": new_cursor}
 
         if action == "write":
@@ -708,10 +1124,11 @@ class _Handler(BaseHTTPRequestHandler):
             data = self._read_body().get("data")
             if data is None:
                 return 400, {"error": '"data" is required'}
-            if instrument:
-                runtime.fixture_console_write(stream, str(data))
-            else:
-                runtime.console_write(str(data), stream)
+            with runtime.hardware_operation(requester):
+                if instrument:
+                    runtime.fixture_console_write(stream, str(data))
+                else:
+                    runtime.console_write(str(data), stream)
             return 200, {"written": len(str(data))}
 
         return 404, {"error": f"No such console action: {action}"}
@@ -738,9 +1155,7 @@ class _Handler(BaseHTTPRequestHandler):
             raise LabAgentError(f'Query parameter "{key}" is required')
         raw = values[0].strip()
         try:
-            if raw.lower().lstrip("+-").startswith("0x"):
-                return int(raw, 16)
-            return int(raw, 10)
+            return _parse_int_text(raw)
         except (TypeError, ValueError) as exc:
             raise LabAgentError(
                 f'Query parameter "{key}" must be an integer (decimal or 0x-hex)'
@@ -751,9 +1166,16 @@ class _Handler(BaseHTTPRequestHandler):
         if not values:
             return default
         try:
-            return float(values[0])
-        except (TypeError, ValueError) as exc:
+            value = float(values[0])
+        except (TypeError, ValueError, OverflowError) as exc:
             raise LabAgentError(f'Query parameter "{key}" must be a number') from exc
+        # `float("nan")` parses without error but compares false against every
+        # bound, so a negative check would pass it through to a console read.
+        if not math.isfinite(value):
+            raise LabAgentError(
+                f'Query parameter "{key}" must be a finite number'
+            )
+        return value
 
 
 class _Server(ThreadingHTTPServer):
