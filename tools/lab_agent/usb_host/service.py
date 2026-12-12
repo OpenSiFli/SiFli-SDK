@@ -17,6 +17,7 @@ import time
 from datetime import datetime
 from datetime import timezone
 from typing import Any
+from typing import Callable
 from typing import Dict
 from typing import Iterable
 from typing import List
@@ -32,6 +33,7 @@ from .base import match_device
 from .base import match_keys
 from .base import parse_usb_options
 from .base import since_keys
+from ..ppk2 import registry as ppk2_registry
 from .errors import UsbHostBadRequest
 from .errors import UsbHostDeviceNotFound
 from .errors import UsbHostHidUnavailable
@@ -67,16 +69,23 @@ class UsbHostService:
         forbidden_ports: Iterable[str] = (),
         serial_factory=None,
         cache_ttl: float = DEFAULT_CACHE_TTL,
+        reserved_ports: Optional[Callable[[], Iterable[str]]] = None,
     ) -> None:
         self.backend = backend
         self.options = options or UsbHostOptions()
         self._forbidden = {
-            str(port).upper() for port in forbidden_ports if port
+            ppk2_registry.normalize_port(port)
+            for port in forbidden_ports
+            if port
         } | {
-            str(port).upper()
+            ppk2_registry.normalize_port(port)
             for port in self.options.exclude_ports
             if port
         }
+        #: Process-wide reservations, queried at open time so another
+        #: testbed's PPK2 ports are seen even when they were resolved after
+        #: this service was built. Injected by unit tests that need isolation.
+        self._reserved_ports = reserved_ports or ppk2_registry.reserved
         if serial_factory is None:
             self.sessions = SerialSessionRegistry()
         else:
@@ -84,6 +93,16 @@ class UsbHostService:
         self._cache_ttl = cache_ttl
         self._cached_devices: Optional[List[UsbDevice]] = None
         self._cached_at = 0.0
+
+    def _is_reserved_by_ppk2(self, port: str) -> bool:
+        lookup = self._reserved_ports
+        if lookup is None:
+            return False
+        wanted = ppk2_registry.normalize_port(port)
+        for entry in lookup() or ():
+            if entry and ppk2_registry.normalize_port(entry) == wanted:
+                return True
+        return False
 
     # -- capabilities --------------------------------------------------------
 
@@ -197,26 +216,40 @@ class UsbHostService:
                 )
             com_port = ports[0]
         wanted = str(com_port)
+        key = ppk2_registry.normalize_port(wanted)
         # The reservation is checked before the port's parentage: a console or
         # explicitly excluded port must be refused as such, even if the device
         # happens to expose it, and the negative test promises that answer.
-        if wanted.upper() in self._forbidden:
-            raise UsbHostPortForbidden(
-                f"{wanted} is reserved: the DUT console, an instrument console "
-                'or an "exclude_ports" entry'
+        #
+        # The checks and the open are one decision under the arbitration lock:
+        # a PPK2 claim takes the same lock from its busy check through opening
+        # its device, so a port that becomes reserved between the check and the
+        # open cannot slip through.
+        with ppk2_registry.arbitration():
+            if key in self._forbidden:
+                raise UsbHostPortForbidden(
+                    f"{wanted} is reserved: the DUT console, an instrument console "
+                    'or an "exclude_ports" entry'
+                )
+            if self._is_reserved_by_ppk2(wanted):
+                raise UsbHostPortForbidden(
+                    f"{wanted} is reserved: it is a PPK2 fixture port on this "
+                    "machine"
+                )
+            if key not in {
+                ppk2_registry.normalize_port(port) for port in ports
+            }:
+                raise UsbHostPortNotUsb(
+                    f'{wanted} is not a COM port of device "{device.key}" '
+                    f"(it offers: {', '.join(ports) or 'none'})"
+                )
+            speed = int(baud if baud is not None else self.options.serial_baud)
+            if speed <= 0:
+                raise UsbHostBadRequest("baud must be a positive integer")
+            token, stream = self.sessions.open(
+                wanted, speed, dtr=bool(dtr), rts=bool(rts)
             )
-        if wanted.upper() not in {port.upper() for port in ports}:
-            raise UsbHostPortNotUsb(
-                f'{wanted} is not a COM port of device "{device.key}" '
-                f"(it offers: {', '.join(ports) or 'none'})"
-            )
-
-        speed = int(baud if baud is not None else self.options.serial_baud)
-        if speed <= 0:
-            raise UsbHostBadRequest("baud must be a positive integer")
-        token, stream = self.sessions.open(
-            wanted, speed, dtr=bool(dtr), rts=bool(rts)
-        )
+            ppk2_registry.mark_open(key)
         return {
             "token": token,
             "port": stream.port,
@@ -254,11 +287,13 @@ class UsbHostService:
         return {"dtr": stream.dtr, "rts": stream.rts}
 
     def close_serial(self, token: str) -> Dict[str, Any]:
-        self.sessions.close(token)
+        port = self.sessions.close(token)
+        ppk2_registry.mark_closed(ppk2_registry.normalize_port(port))
         return {"closed": True}
 
     def close_all(self) -> None:
-        self.sessions.close_all()
+        for port in self.sessions.close_all():
+            ppk2_registry.mark_closed(ppk2_registry.normalize_port(port))
 
     # -- volumes and files ---------------------------------------------------
 
@@ -360,6 +395,9 @@ def forbidden_ports(testbed) -> List[str]:
 
     The sftool download port is the console port (see
     :meth:`TestBedRuntime.flash`), so it is covered here without a second rule.
+    A PPK2's ports are not in this set: they belong to the process-wide
+    reservation registry, which knows the ports of a device whose binding says
+    ``auto`` and can replace them when it re-enumerates.
     """
     ports: List[str] = []
     if testbed.console is not None:

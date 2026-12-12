@@ -178,6 +178,11 @@ class LabTestCase(unittest.TestCase):
         self._tmpdir = tempfile.TemporaryDirectory(prefix="lab_agent_")
         self.addCleanup(self._tmpdir.cleanup)
         self.root = self._tmpdir.name
+        # The PPK2 port registry is process-wide; a runtime a test leaves
+        # behind must not reserve ports for the next test.
+        from lab_agent.ppk2 import registry as ppk2_registry
+
+        ppk2_registry.reset()
 
     def write(self, relative_path: str, content: str) -> str:
         path = os.path.join(self.root, relative_path.replace("/", os.sep))

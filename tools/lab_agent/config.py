@@ -36,6 +36,8 @@ from sdk_test.platforms import REPOSITORY_ROOT
 from sdk_test.platforms import declared_features
 
 from .errors import ConfigError
+from .ppk2.base import PPK2_FIXTURE
+from .ppk2.base import parse_ppk2_options
 from .usb_host.base import USB_HOST_FIXTURE
 from .usb_host.base import parse_usb_options
 
@@ -278,33 +280,45 @@ class RunnerConfig:
         return warnings
 
 
-def validate_usb_host_connections(testbeds: List[TestBed], source: str) -> None:
-    """Validate every ``usb:`` block, and refuse one on the wrong fixture.
+#: Host-side capabilities, and the binding block each one owns. Adding one is a
+#: row here: the loader then validates its block and refuses it on the wrong
+#: connection without a second copy of that rule.
+HOST_CONNECTION_OPTIONS = (
+    (USB_HOST_FIXTURE, "usb", parse_usb_options),
+    (PPK2_FIXTURE, "ppk2", parse_ppk2_options),
+)
 
-    The option names are the agent's contract with the binding file, so a typo
+
+def validate_host_connections(testbeds: List[TestBed], source: str) -> None:
+    """Validate every host capability's block, and refuse one on the wrong
+    connection.
+
+    The option names are each agent's contract with the binding file, so a typo
     is caught here -- when the config is loaded -- rather than on the first
-    ``/usb/*`` request. ``usb_host`` takes no capability suffix and no fixture
-    parameters; a ``usb:`` block on another connection means the file and the
-    reader disagree about which fixture is the USB capability.
+    route request. A capability takes no fixture parameters; its block on
+    another connection means the file and the reader disagree about which
+    fixture provides it.
     """
     for testbed in testbeds:
-        if "usb" in testbed.raw:
-            raise ConfigError(
-                f'{source}: testbed "{testbed.id}": a "usb" block belongs on a '
-                f'"{USB_HOST_FIXTURE}" connection, not on the testbed'
-            )
+        for fixture, key, _parse in HOST_CONNECTION_OPTIONS:
+            if key in testbed.raw:
+                raise ConfigError(
+                    f'{source}: testbed "{testbed.id}": a "{key}" block belongs '
+                    f'on a "{fixture}" connection, not on the testbed'
+                )
         for connection in testbed.connections:
             where = (
                 f'{source}: testbed "{testbed.id}" fixture '
                 f'"{connection.fixture.spec}"'
             )
-            if connection.fixture.name == USB_HOST_FIXTURE:
-                parse_usb_options(connection.options.get("usb"), where=where)
-            elif "usb" in connection.options:
-                raise ConfigError(
-                    f'{where}: a "usb" block belongs on a "{USB_HOST_FIXTURE}" '
-                    "connection"
-                )
+            for fixture, key, parse in HOST_CONNECTION_OPTIONS:
+                if connection.fixture.name == fixture:
+                    parse(connection.options.get(key), where=where)
+                elif key in connection.options:
+                    raise ConfigError(
+                        f'{where}: a "{key}" block belongs on a "{fixture}" '
+                        "connection"
+                    )
 
 
 def rule_out_contradictions(
@@ -458,9 +472,10 @@ def parse_runner_config(
     pairs = parse_pairs(data, testbeds, source=source)
     _resolve_testbed_serial_ports(testbeds, source)
 
-    # USB host options are validated before the wiring check, so a typo in a
-    # ``usb:`` block is reported as itself rather than as a fixture mismatch.
-    validate_usb_host_connections(testbeds, source)
+    # Host capability options are validated before the wiring check, so a typo
+    # in a ``usb:`` or ``ppk2:`` block is reported as itself rather than as a
+    # fixture mismatch.
+    validate_host_connections(testbeds, source)
 
     # A connection that sets an option the fixture contract sources from params
     # has a credential committed in the binding. The testbed is taken out of

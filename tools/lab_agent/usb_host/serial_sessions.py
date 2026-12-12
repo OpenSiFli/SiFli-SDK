@@ -276,7 +276,13 @@ class SerialSessionRegistry:
             )
         return stream
 
-    def close(self, token: str) -> None:
+    def close(self, token: str) -> str:
+        """Close one session and return the port it released.
+
+        The caller needs the port to take it out of the process-wide table of
+        open ports, and it is only known here once the session has been
+        stopped -- so the pop and the stop stay in this one critical section.
+        """
         # ``stop()`` closes the port only after its reader thread has exited, so
         # the lock is held across it: a reopen that slipped in after the pop but
         # before the port was released would fail on Windows (port still busy).
@@ -288,8 +294,10 @@ class SerialSessionRegistry:
                 )
             self._by_port.pop(stream.port.upper(), None)
             stream.stop()
+            return stream.port
 
-    def close_all(self) -> None:
+    def close_all(self) -> List[str]:
+        """Close every session and return the ports they released."""
         # Same reason as ``close``: while the ports are being released no new
         # session may register, or teardown would leave one behind.
         with self._lock:
@@ -298,6 +306,7 @@ class SerialSessionRegistry:
             self._by_port.clear()
             for stream in sessions:
                 stream.stop()
+            return [stream.port for stream in sessions]
 
     def tokens(self) -> List[str]:
         with self._lock:

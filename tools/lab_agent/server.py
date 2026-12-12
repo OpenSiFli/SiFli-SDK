@@ -40,6 +40,14 @@ Routes::
     GET  /testbed/{id}/usb/files?device_key=...&path=...&encoding=text|base64
     GET  /testbed/{id}/usb/audio?device_key=...
     GET  /testbed/{id}/usb/hid?device_key=...
+    GET  /testbed/{id}/ppk2/capabilities
+    GET  /testbed/{id}/ppk2/status
+    POST /testbed/{id}/ppk2/on|off|cycle|voltage
+    POST /testbed/{id}/ppk2/measure/start   {name, seconds, retain_samples}
+    GET  /testbed/{id}/ppk2/measure/{token}/wait?timeout=S
+    POST /testbed/{id}/ppk2/measure/{token}/stop
+    GET  /testbed/{id}/ppk2/measure/{token}/artifact?name=raw&offset=N&length=M
+    POST /testbed/{id}/ppk2/measure/{token}/close
 
 Debug routes (``sdk.py debug --agent-url``)::
 
@@ -90,14 +98,13 @@ from .errors import DebugNotFound
 from .errors import LabAgentError
 from .errors import TestbedError
 from .errors import TransportError
+from .ppk2.errors import Ppk2BadRequest
 from .testbed import LabManager
 from .testbed import allocate_request_from_mapping
 from .testbed import debug_console_stream
 from .transport.jlink import list_emulators
 from .transport.serial import list_ports
 from .usb_host.errors import UsbHostBadRequest
-from .usb_host.errors import UsbHostError
-from .usb_host.errors import UsbHostUnsupported
 from .usb_host.serial_sessions import MAX_WRITE_BYTES
 
 #: Default value for an omitted ``timeout`` on a console read, in seconds.
@@ -145,10 +152,13 @@ def _status_for(error: Exception) -> int:
     return 500
 
 
-#: A serial token is a capability for a COM port, and an HTTP path is logged.
-#: Redacting it keeps the log useful for routing without leaving a usable
-#: secret in a log file the lab may ship with a run report.
-_SERIAL_TOKEN_PATH = re.compile(r"(/usb/serial/)([^/?#\s]+)")
+#: A capability token is a capability for a COM port or a capture, and an HTTP
+#: path is logged. Redacting it keeps the log useful for routing without
+#: leaving a usable secret in a log file the lab may ship with a run report.
+#: ``measure/start`` is a literal route, not a token, so it stays readable.
+_SERIAL_TOKEN_PATH = re.compile(
+    r"(/usb/serial/|/ppk2/measure/)(?!start(?:/|$))([^/?#\s]+)"
+)
 
 
 def _redact_tokens(text: str) -> str:
@@ -287,11 +297,15 @@ class _Handler(BaseHTTPRequestHandler):
         except Exception as exc:  # noqa: BLE001 - every failure becomes a response
             status = _status_for(exc)
             payload = {"error": str(exc)}
-            if isinstance(exc, UsbHostError):
-                payload["code"] = exc.code
-                payload["details"] = exc.details
+            # A capability error carries its own code and details. Keying on the
+            # attribute rather than a class keeps the handler from importing
+            # every capability, and the next host-side capability gets it free.
+            code = getattr(exc, "code", None)
+            if isinstance(code, str):
+                payload["code"] = code
+                payload["details"] = getattr(exc, "details", {})
             log_path = _redact_tokens(self.path)
-            if status >= 500 and not isinstance(exc, UsbHostUnsupported):
+            if status >= 500 and status != 501:
                 self.logger.exception("Request failed: %s %s", method, log_path)
             else:
                 self.logger.info(
@@ -825,16 +839,19 @@ class _Handler(BaseHTTPRequestHandler):
         if name == "usb" and action[1:]:
             return self._dispatch_usb(method, runtime, action[1:], query)
 
+        if name == "ppk2" and action[1:]:
+            return self._dispatch_ppk2(method, runtime, action[1:], query)
+
         if name == "console" and action[1:]:
             return self._dispatch_console(method, runtime, testbed_id, action[1], query)
 
         return 404, {"error": f"No such testbed action: {name}"}
 
     @staticmethod
-    def _usb_error(
+    def _capability_error(
         status: int, message: str, code: str, details: Any = None
     ) -> Tuple[int, Any]:
-        """The USB error body, including the fields the client switches on."""
+        """A capability error body, including the fields a client switches on."""
         return status, {
             "error": message,
             "code": code,
@@ -855,7 +872,7 @@ class _Handler(BaseHTTPRequestHandler):
 
         if sub == "capabilities":
             if method != "GET":
-                return self._usb_error(405, "GET only", "method_not_allowed")
+                return self._capability_error(405, "GET only", "method_not_allowed")
             return 200, runtime.usb_host_capabilities()
 
         if sub == "serial":
@@ -878,18 +895,18 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._dispatch_usb_serial(
                     method, runtime.usb_host_service(), action[1:], query
                 )
-            return self._usb_error(404, "No such usb serial action", "not_found")
+            return self._capability_error(404, "No such usb serial action", "not_found")
 
         service = runtime.usb_host_for_request()
 
         if sub == "devices":
             if method != "GET":
-                return self._usb_error(405, "GET only", "method_not_allowed")
+                return self._capability_error(405, "GET only", "method_not_allowed")
             return 200, service.devices_payload()
 
         if sub == "wait":
             if method != "POST":
-                return self._usb_error(405, "POST only", "method_not_allowed")
+                return self._capability_error(405, "POST only", "method_not_allowed")
             body = self._read_body()
             device, elapsed = service.wait(
                 body.get("match"),
@@ -901,12 +918,12 @@ class _Handler(BaseHTTPRequestHandler):
 
         if sub == "volumes":
             if method != "GET":
-                return self._usb_error(405, "GET only", "method_not_allowed")
+                return self._capability_error(405, "GET only", "method_not_allowed")
             return 200, service.volumes_payload()
 
         if sub == "files":
             if method != "GET":
-                return self._usb_error(405, "GET only", "method_not_allowed")
+                return self._capability_error(405, "GET only", "method_not_allowed")
             device_key = self._required_usb_query(query, "device_key")
             path = self._required_usb_query(query, "path")
             encoding = (query.get("encoding") or ["text"])[0]
@@ -914,19 +931,19 @@ class _Handler(BaseHTTPRequestHandler):
 
         if sub == "audio":
             if method != "GET":
-                return self._usb_error(405, "GET only", "method_not_allowed")
+                return self._capability_error(405, "GET only", "method_not_allowed")
             return 200, service.audio_payload(
                 self._required_usb_query(query, "device_key")
             )
 
         if sub == "hid":
             if method != "GET":
-                return self._usb_error(405, "GET only", "method_not_allowed")
+                return self._capability_error(405, "GET only", "method_not_allowed")
             return 200, service.hid_payload(
                 self._required_usb_query(query, "device_key")
             )
 
-        return self._usb_error(404, f"No such usb action: {sub}", "not_found")
+        return self._capability_error(404, f"No such usb action: {sub}", "not_found")
 
     def _dispatch_usb_serial(
         self, method: str, target, action: list, query: Dict[str, list]
@@ -935,11 +952,11 @@ class _Handler(BaseHTTPRequestHandler):
         # one locked operation) and the service for every token-addressed verb.
         if action == ["open"]:
             if method != "POST":
-                return self._usb_error(405, "POST only", "method_not_allowed")
+                return self._capability_error(405, "POST only", "method_not_allowed")
             body = self._read_body()
             device_key = body.get("device_key")
             if not device_key:
-                return self._usb_error(
+                return self._capability_error(
                     400, '"device_key" is required', "bad_request"
                 )
             baud = body.get("baud")
@@ -951,7 +968,7 @@ class _Handler(BaseHTTPRequestHandler):
             dtr = body.get("dtr", False)
             rts = body.get("rts", False)
             if not isinstance(dtr, bool) or not isinstance(rts, bool):
-                return self._usb_error(
+                return self._capability_error(
                     400,
                     '"dtr" and "rts" must be true or false',
                     "bad_request",
@@ -965,18 +982,18 @@ class _Handler(BaseHTTPRequestHandler):
             )
 
         if len(action) != 2:
-            return self._usb_error(404, "No such usb serial action", "not_found")
+            return self._capability_error(404, "No such usb serial action", "not_found")
         token, operation = action
 
         if operation == "read":
             if method != "GET":
-                return self._usb_error(405, "GET only", "method_not_allowed")
+                return self._capability_error(405, "GET only", "method_not_allowed")
             cursor = self._usb_query_int(query, "cursor", 0)
             timeout = self._usb_query_float(
                 query, "timeout", DEFAULT_READ_TIMEOUT
             )
             if timeout < 0:
-                return self._usb_error(
+                return self._capability_error(
                     400, '"timeout" must not be negative', "bad_request"
                 )
             return 200, target.read_serial(
@@ -985,11 +1002,11 @@ class _Handler(BaseHTTPRequestHandler):
 
         if operation == "write":
             if method != "POST":
-                return self._usb_error(405, "POST only", "method_not_allowed")
+                return self._capability_error(405, "POST only", "method_not_allowed")
             body = self._read_body()
             raw = body.get("data_base64")
             if raw is None:
-                return self._usb_error(
+                return self._capability_error(
                     400, '"data_base64" is required', "bad_request"
                 )
             try:
@@ -997,7 +1014,7 @@ class _Handler(BaseHTTPRequestHandler):
             except (ValueError, TypeError) as exc:
                 raise UsbHostBadRequest('"data_base64" is not valid base64') from exc
             if len(data) > MAX_WRITE_BYTES:
-                return self._usb_error(
+                return self._capability_error(
                     400,
                     f"at most {MAX_WRITE_BYTES} bytes may be written at once",
                     "bad_request",
@@ -1006,10 +1023,10 @@ class _Handler(BaseHTTPRequestHandler):
 
         if operation == "lines":
             if method != "POST":
-                return self._usb_error(405, "POST only", "method_not_allowed")
+                return self._capability_error(405, "POST only", "method_not_allowed")
             body = self._read_body()
             if "dtr" not in body and "rts" not in body:
-                return self._usb_error(
+                return self._capability_error(
                     400, '"dtr" or "rts" is required', "bad_request"
                 )
             dtr = body.get("dtr")
@@ -1017,7 +1034,7 @@ class _Handler(BaseHTTPRequestHandler):
             if (dtr is not None and not isinstance(dtr, bool)) or (
                 rts is not None and not isinstance(rts, bool)
             ):
-                return self._usb_error(
+                return self._capability_error(
                     400,
                     '"dtr" and "rts" must be true or false',
                     "bad_request",
@@ -1026,11 +1043,135 @@ class _Handler(BaseHTTPRequestHandler):
 
         if operation == "close":
             if method != "POST":
-                return self._usb_error(405, "POST only", "method_not_allowed")
+                return self._capability_error(405, "POST only", "method_not_allowed")
             return 200, target.close_serial(token)
 
-        return self._usb_error(
+        return self._capability_error(
             404, f"No such usb serial action: {operation}", "not_found"
+        )
+
+    def _dispatch_ppk2(
+        self, method: str, runtime, action: list, query: Dict[str, list]
+    ) -> Tuple[int, Any]:
+        """PPK2 supply and current measurement for one testbed.
+
+        ``capabilities`` and the token-addressed capture routes are ungated; the
+        former is how a client learns the bench has no supply, and the latter
+        must answer ``token_not_found`` (404) for a released run rather than
+        ``not_allocated`` (409). Everything else goes through the runtime's
+        gate under its teardown lock.
+        """
+        sub = action[0]
+
+        if sub == "capabilities":
+            if method != "GET":
+                return self._capability_error(405, "GET only", "method_not_allowed")
+            return 200, runtime.ppk2_capabilities()
+
+        if sub == "measure":
+            return self._dispatch_ppk2_capture(method, runtime, action[1:], query)
+
+        if sub == "status":
+            if method != "GET":
+                return self._capability_error(405, "GET only", "method_not_allowed")
+            return 200, runtime.ppk2_call(lambda service: service.status())
+
+        if sub == "on":
+            if method != "POST":
+                return self._capability_error(405, "POST only", "method_not_allowed")
+            return 200, runtime.ppk2_call(lambda service: service.power_on())
+
+        if sub == "off":
+            if method != "POST":
+                return self._capability_error(405, "POST only", "method_not_allowed")
+            return 200, runtime.ppk2_call(lambda service: service.power_off())
+
+        if sub == "cycle":
+            if method != "POST":
+                return self._capability_error(405, "POST only", "method_not_allowed")
+            body = self._read_body()
+            off_s = body.get("off_s", 1.0)
+            return 200, runtime.ppk2_call(
+                lambda service: service.cycle(off_s)
+            )
+
+        if sub == "voltage":
+            if method != "POST":
+                return self._capability_error(405, "POST only", "method_not_allowed")
+            body = self._read_body()
+            if "voltage_mv" not in body:
+                raise Ppk2BadRequest('"voltage_mv" is required')
+            voltage = body.get("voltage_mv")
+            return 200, runtime.ppk2_call(
+                lambda service: service.set_voltage(voltage)
+            )
+
+        return self._capability_error(
+            404, f"No such ppk2 action: {sub}", "not_found"
+        )
+
+    def _dispatch_ppk2_capture(
+        self, method: str, runtime, action: list, query: Dict[str, list]
+    ) -> Tuple[int, Any]:
+        if action == ["start"]:
+            if method != "POST":
+                return self._capability_error(405, "POST only", "method_not_allowed")
+            body = self._read_body()
+            retain = body.get("retain_samples", True)
+            if not isinstance(retain, bool):
+                raise Ppk2BadRequest('"retain_samples" must be true or false')
+            name = body.get("name", "measure")
+            seconds = body.get("seconds")
+            return 200, runtime.ppk2_call(
+                lambda service: service.start_capture(name, seconds, retain)
+            )
+
+        if len(action) != 2:
+            return self._capability_error(
+                404, "No such ppk2 measure action", "not_found"
+            )
+        token, operation = action
+        # Token routes deliberately skip the allocation gate: a token from a
+        # released run must answer token_not_found, and release empties the
+        # registry under the same lock the service uses.
+        service = runtime.ppk2_service()
+
+        if operation == "wait":
+            if method != "GET":
+                return self._capability_error(405, "GET only", "method_not_allowed")
+            timeout = self._ppk2_query_float(query, "timeout", 30.0)
+            if timeout < 0:
+                raise Ppk2BadRequest('"timeout" must not be negative')
+            return 200, service.wait_capture(token, timeout)
+
+        if operation == "stop":
+            if method != "POST":
+                return self._capability_error(405, "POST only", "method_not_allowed")
+            return 200, service.stop_capture(token)
+
+        if operation == "artifact":
+            if method != "GET":
+                return self._capability_error(405, "GET only", "method_not_allowed")
+            name = (query.get("name") or ["raw"])[0]
+            offset = self._ppk2_query_int(query, "offset", 0)
+            length = None
+            if "length" in query:
+                length = self._ppk2_query_int(query, "length", 0)
+                if length <= 0:
+                    raise Ppk2BadRequest('"length" must be positive')
+            result = service.read_artifact(token, name, offset, length)
+            # base64 rather than a JSON array: the artifact is binary samples,
+            # and a suite wants bytes rather than a list to reassemble.
+            result["data"] = base64.b64encode(result["data"]).decode("ascii")
+            return 200, result
+
+        if operation == "close":
+            if method != "POST":
+                return self._capability_error(405, "POST only", "method_not_allowed")
+            return 200, service.close_capture(token)
+
+        return self._capability_error(
+            404, f"No such ppk2 measure action: {operation}", "not_found"
         )
 
     def _required_query(self, query: Dict[str, list], key: str) -> str:
@@ -1058,6 +1199,22 @@ class _Handler(BaseHTTPRequestHandler):
             return self._query_float(query, key, default)
         except LabAgentError as exc:
             raise UsbHostBadRequest(str(exc)) from exc
+
+    def _ppk2_query_int(
+        self, query: Dict[str, list], key: str, default: int
+    ) -> int:
+        try:
+            return self._query_int(query, key, default)
+        except LabAgentError as exc:
+            raise Ppk2BadRequest(str(exc)) from exc
+
+    def _ppk2_query_float(
+        self, query: Dict[str, list], key: str, default: float
+    ) -> float:
+        try:
+            return self._query_float(query, key, default)
+        except LabAgentError as exc:
+            raise Ppk2BadRequest(str(exc)) from exc
 
     def _dispatch_console(
         self, method: str, runtime, testbed_id: str, action: str, query: Dict[str, list]

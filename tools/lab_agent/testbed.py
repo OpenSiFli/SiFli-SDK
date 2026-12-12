@@ -57,6 +57,12 @@ from .errors import TestbedError
 from .errors import TransportError
 from .fixture_drivers import driver_for
 from .firmware import FirmwareStore
+from .ppk2 import Ppk2Service
+from .ppk2 import create_service as create_ppk2_service
+from .ppk2.base import PPK2_FIXTURE
+from .ppk2.base import ppk2_connection
+from .ppk2.errors import Ppk2FixtureNotRequested
+from .ppk2.errors import Ppk2NotAllocated
 from .transport.jlink import JLinkTransport
 from .transport.serial import SerialTransport
 from .transport.sftool import SftoolTransport
@@ -196,20 +202,35 @@ def _default_named_console(testbed: TestBed, name: str) -> SerialTransport:
     return SerialTransport(port=config.port, baud=config.baud)
 
 
-def _requests_usb_host(entries: List[str]) -> bool:
-    """Whether an allocation's fixture list asked for ``usb_host``.
+def _requests_fixture(entries: List[str], name: str) -> bool:
+    """Whether an allocation's fixture list asked for ``name``.
 
     A malformed entry is skipped rather than fatal: it is already refused when
-    the fixture it names is opened, and letting it hide a legitimate
-    ``usb_host`` later in the list would be worse than the silence.
+    the fixture it names is opened, and letting it hide a legitimate request
+    later in the list would be worse than the silence.
     """
     for entry in entries:
         try:
-            if parse_fixture_ref(entry).name == USB_HOST_FIXTURE:
+            if parse_fixture_ref(entry).name == name:
                 return True
         except BindingError:
             continue
     return False
+
+
+@dataclass(frozen=True)
+class _HostGate:
+    """One host capability's allocation gate.
+
+    The three checks -- the testbed is held, the binding wires the capability,
+    and this allocation requested it -- are the same for every host capability;
+    only the exception classes differ, so each capability names its own pair.
+    """
+
+    fixture: str
+    wired: bool
+    not_allocated: type
+    not_requested: type
 
 
 def resolve_jlink_device(
@@ -381,6 +402,7 @@ class TestBedRuntime:
         fixture_console_factory: Optional[Callable[[TestBed, Any], Any]] = None,
         usb_host_factory: Optional[Callable[[TestBed], UsbHostService]] = None,
         named_console_factory: Optional[Callable[[TestBed, str], Any]] = None,
+        ppk2_factory: Optional[Callable[[TestBed], Ppk2Service]] = None,
     ) -> None:
         self.testbed = testbed
         self.settings = settings or RunnerSettings()
@@ -473,6 +495,12 @@ class TestBedRuntime:
         self._usb_lock = threading.Lock()
         self._usb_host_service: Optional[UsbHostService] = None
         self._usb_host_factory = usb_host_factory or create_service
+        #: Serializes creation of the PPK2 service, its claim/release and every
+        #: command that reaches the device. The service keeps the serial port
+        #: open across allocations, so this lock also spans teardown.
+        self._ppk2_lock = threading.Lock()
+        self._ppk2_service: Optional[Ppk2Service] = None
+        self._ppk2_factory = ppk2_factory or create_ppk2_service
         #: Firmware uploaded for this board. Keyed by the package's own digest,
         #: and told which platform it serves so it can refuse an image built for
         #: a different board -- a wrong-platform image flashes perfectly well.
@@ -1028,6 +1056,11 @@ class TestBedRuntime:
         ``block=False`` refuses at once when an operation owns the board; the
         manager passes it so one board's flash cannot stall allocations for the
         whole bench.
+
+        A PPK2-powered bench is brought up here, not on first use: the board has
+        no other supply, so a console or unity run needs it too. A failure rolls
+        the claim back, because a run that cannot power the board cannot do
+        anything else either.
         """
         with self._lock:
             if self._holder is not None:
@@ -1079,7 +1112,7 @@ class TestBedRuntime:
                             )
                         self._holder = holder or "anonymous"
                         self._requested_fixtures = list(fixtures or [])
-                        return
+                        break
                 # An expired lease is being cleaned up; the board is not free
                 # until its ports are closed. A non-blocking caller leaves the
                 # cleanup to the next operation instead of waiting.
@@ -1089,6 +1122,13 @@ class TestBedRuntime:
                         "after a debug session; please retry"
                     )
                 self._finish_debug_cleanup()
+            try:
+                self.ppk2_claim()
+            except Exception:
+                with self._lock:
+                    self._holder = None
+                    self._requested_fixtures = []
+                raise
 
     def release(self, holder: Optional[str] = None) -> None:
         """Drop the claim and return the hardware to a known-idle state.
@@ -1152,6 +1192,10 @@ class TestBedRuntime:
                 # the others from being released.
                 pass
         self._active_fixtures = []
+        # The DUT loses power here. The PPK2's serial port stays open: closing
+        # it makes the device reappear on USB a few seconds later, so the next
+        # allocation would wait for it every run.
+        self.ppk2_release()
         # Firmware goes with the claim that brought it: the next run uploads its
         # own, and keeping a finished run's images unpacked is how a lab PC
         # fills up. It also means "uploaded" can never be confused with
@@ -1942,36 +1986,52 @@ class TestBedRuntime:
         """Build the service on first use. Caller holds ``_usb_lock``."""
         if self._usb_host_service is None:
             self._usb_host_service = self._usb_host_factory(self.testbed)
+            # The PPK2's own CDC ports are not the DUT's. They are added here
+            # rather than in forbidden_ports() because ``auto`` only resolves
+            # to a port once the supply service has opened the device.
+            add = getattr(self._usb_host_service, "add_forbidden_ports", None)
+            if add is not None:
+                add(self.ppk2_reserved_ports())
         return self._usb_host_service
 
-    def _usb_gate_locked(self) -> None:
-        """Refuse unless this allocation declared ``usb_host``. Caller holds
-        ``_usb_lock``.
+    def _host_gate_locked(self, gate: _HostGate) -> None:
+        """Refuse unless this allocation declared the capability. Caller holds
+        the capability's lock.
 
         Both halves matter. The allocation must be active, and the binding must
         actually wire the capability: an explicit ``testbed_id`` allocation can
         name a fixture the binding does not offer, and falling back to default
-        options would let it read the whole host bus.
+        options would let it drive hardware nobody declared.
         """
         with self._lock:
             holder = self._holder
             requested = list(self._requested_fixtures)
         if holder is None:
-            raise UsbHostNotAllocated(
-                f'testbed "{self.testbed.id}" is not allocated; its USB view '
-                "belongs to the run holding the testbed"
+            raise gate.not_allocated(
+                f'testbed "{self.testbed.id}" is not allocated; its '
+                f'"{gate.fixture}" view belongs to the run holding the testbed'
             )
-        if usb_host_connection(self.testbed) is None:
-            raise UsbHostFixtureNotRequested(
+        if not gate.wired:
+            raise gate.not_requested(
                 f'testbed "{self.testbed.id}" does not wire fixture '
-                f'"{USB_HOST_FIXTURE}" in its binding'
+                f'"{gate.fixture}" in its binding'
             )
-        if not _requests_usb_host(requested):
+        if not _requests_fixture(requested, gate.fixture):
             declared = ", ".join(requested) or "none"
-            raise UsbHostFixtureNotRequested(
+            raise gate.not_requested(
                 f'testbed "{self.testbed.id}" allocation did not request fixture '
-                f'"{USB_HOST_FIXTURE}" (requested: {declared})'
+                f'"{gate.fixture}" (requested: {declared})'
             )
+
+    def _usb_gate_locked(self) -> None:
+        self._host_gate_locked(
+            _HostGate(
+                fixture=USB_HOST_FIXTURE,
+                wired=usb_host_connection(self.testbed) is not None,
+                not_allocated=UsbHostNotAllocated,
+                not_requested=UsbHostFixtureNotRequested,
+            )
+        )
 
     def usb_host_service(self) -> UsbHostService:
         """The testbed's USB service, built on first use.
@@ -2028,6 +2088,101 @@ class TestBedRuntime:
             service = self._usb_host_service
             if service is not None:
                 service.close_all()
+
+    # -- PPK2 supply and current measurement ---------------------------------
+    #
+    # The capability is a testbed-level connection, not an instrument: it has
+    # no console, no line protocol and nothing to build. It is gated on the
+    # allocation like usb_host, but unlike usb_host its claim also powers the
+    # board on -- the PPK2 is usually the DUT's only supply.
+
+    def _ppk2_service_locked(self) -> Ppk2Service:
+        """Build the service on first use. Caller holds ``_ppk2_lock``."""
+        if self._ppk2_service is None:
+            self._ppk2_service = self._ppk2_factory(self.testbed)
+        return self._ppk2_service
+
+    def ppk2_service(self) -> Ppk2Service:
+        """The testbed's PPK2 service, built on first use.
+
+        Not gated: ``capabilities`` has to answer for a testbed nobody holds,
+        because that is how a client learns the bench has no supply.
+        """
+        with self._ppk2_lock:
+            return self._ppk2_service_locked()
+
+    def ppk2_capabilities(self) -> Dict[str, Any]:
+        return self.ppk2_service().capabilities()
+
+    def ppk2_for_request(self) -> Ppk2Service:
+        """The service for a route that needs an allocated, declared testbed."""
+        with self._ppk2_lock:
+            self._ppk2_gate_locked()
+            return self._ppk2_service_locked()
+
+    def ppk2_call(self, action):
+        """Run one gated command under the teardown lock.
+
+        The gate alone would leave a window where a release powers the board
+        off between the check and the command. Holding ``_ppk2_lock`` across
+        both makes a command either happen entirely before teardown or see the
+        released testbed and fail.
+        """
+        with self._ppk2_lock:
+            self._ppk2_gate_locked()
+            return action(self._ppk2_service_locked())
+
+    def _ppk2_gate_locked(self) -> None:
+        self._host_gate_locked(
+            _HostGate(
+                fixture=PPK2_FIXTURE,
+                wired=ppk2_connection(self.testbed) is not None,
+                not_allocated=Ppk2NotAllocated,
+                not_requested=Ppk2FixtureNotRequested,
+            )
+        )
+
+    def ppk2_claim(self) -> None:
+        """Power the DUT on for a new allocation, if the binding wires one."""
+        if ppk2_connection(self.testbed) is None:
+            return
+        with self._ppk2_lock:
+            self._ppk2_service_locked().claim()
+        # ``auto`` only resolves to a port once the device is open. If the
+        # usb_host service was already built -- its capabilities route is
+        # ungated -- add the resolved port there now. The two locks are taken
+        # one at a time, in the existing usb -> ppk2 order, so this cannot
+        # invert.
+        ports = self.ppk2_reserved_ports()
+        if ports:
+            with self._usb_lock:
+                service = self._usb_host_service
+                add = getattr(service, "add_forbidden_ports", None)
+                if add is not None:
+                    add(ports)
+
+    def ppk2_release(self) -> None:
+        """Power the DUT off, keeping the port open for the next allocation."""
+        with self._ppk2_lock:
+            service = self._ppk2_service
+            if service is not None:
+                service.release_claim()
+
+    def ppk2_shutdown(self) -> None:
+        """Power off and close the port, on agent shutdown."""
+        with self._ppk2_lock:
+            service = self._ppk2_service
+            if service is not None:
+                service.shutdown()
+
+    def ppk2_reserved_ports(self) -> Tuple[str, ...]:
+        """Ports usb_host must never open: the PPK2's own CDC interfaces."""
+        with self._ppk2_lock:
+            service = self._ppk2_service
+            if service is None:
+                return ()
+            port = service.status().get("port")
+            return (str(port),) if port else ()
 
     # -- reporting -----------------------------------------------------------
 
@@ -2155,6 +2310,7 @@ class LabManager:
         fixture_console_factory: Optional[Callable[[TestBed, Any], Any]] = None,
         usb_host_factory: Optional[Callable[[TestBed], UsbHostService]] = None,
         named_console_factory: Optional[Callable[[TestBed, str], Any]] = None,
+        ppk2_factory: Optional[Callable[[TestBed], Ppk2Service]] = None,
     ) -> None:
         self.config = config
         self.sdk_root = sdk_root
@@ -2175,6 +2331,7 @@ class LabManager:
                 fixture_console_factory,
                 usb_host_factory,
                 named_console_factory,
+                ppk2_factory,
             )
             for testbed in config.testbeds
         }
@@ -2654,6 +2811,12 @@ class LabManager:
         for runtime in self._runtimes.values():
             try:
                 runtime.release()
+            except Exception:
+                pass
+            try:
+                # release() powers the DUT off but keeps the PPK2 port; the
+                # process is exiting, so this is the one place that closes it.
+                runtime.ppk2_shutdown()
             except Exception:
                 pass
         with self._lock:
