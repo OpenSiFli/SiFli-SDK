@@ -2,6 +2,8 @@
 
 This section covers debugging-related tool usage, crash localization, and common issues.
 
+Bench-side serial and probe diagnostics live in [sdk.py debug](sdk_cli/debug.md).
+
 ```{toctree}
 :maxdepth: 2
 
