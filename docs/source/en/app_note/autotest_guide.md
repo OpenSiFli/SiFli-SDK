@@ -1049,6 +1049,65 @@ that declared one is refused at the plan/run pre-check rather than failing insid
 belongs to one board and neither role has one it can address yet; discovery refuses that
 combination.
 
+### PPK2 supply and current measurement (`ppk2`) {#ppk2}
+
+Some benches replace the DUT's battery with a Nordic Power Profiler Kit II. `ppk2` is the
+testbed-level capability for that bench: the agent powers the board from the PPK2 and can
+measure what it draws. Supplying the board is **infrastructure** -- the agent sets the
+binding's voltage and powers on at allocation, so console, unity and flash runs need no
+declaration. Measuring or changing the supply is **opt-in** and needs `fixture: ppk2`.
+
+**Bench wiring.** PPK2 VOUT/GND go to the battery terminals. Do not tie the DUT's USB VBUS
+to the same rail: the reading would include the USB supply and the two sources would fight.
+
+**The binding.** Declare it as a connection on the DUT's testbed, with the `ppk2:` options
+under that connection:
+
+```yaml
+connections:
+  - fixture: ppk2               # bare, no :capability
+    ppk2:
+      port: COM7                # or auto when exactly one PPK2 is attached
+      voltage_mv: 3300          # required: the board's battery voltage, 800-5000
+      max_capture_s: 30
+      retention_days: 7
+```
+
+A `ppk2:` block at testbed level, a missing `voltage_mv`, an out-of-range voltage or an
+unknown key is refused when the binding loads.
+
+**The suite.** Declare the fixture, then arm a capture around the action to measure. The
+numbers are read after the block:
+
+```python
+def test_advertising_current(dut, ppk2):
+    with ppk2.measure("advertising", timeout=10.0) as m:
+        dut.send_line("ble adv on")
+        time.sleep(2)
+    assert m.mean_ua < 500
+    assert m.p99_ua < 2000, m
+```
+
+`ppk2.measure_for(10)` measures a fixed window; `ppk2.voltage(3800)` changes the rail for
+the block and restores it; `ppk2.cycle()` power-cycles the DUT. `m.load_samples()` pulls the
+raw float32 microamp series and `m.save_csv(path)` writes the 1 ms means.
+
+**Lifecycle.** Allocation re-asserts `voltage_mv` and powers the DUT on; release powers it
+off. The agent keeps the PPK2's serial port open between runs (closing it makes the device
+re-enumerate), so stop the agent before opening the PPK2 in Nordic's Power Profiler.
+Changing the voltage or power state while a capture is armed is refused (`409 busy`).
+
+**Failure semantics.** The fixture raises, never skips. A capture whose count is below 95%
+of the wall-clock expectation, or above 105% plus a 60 ms tail, fails as `Ppk2CaptureError`
+instead of returning a wrong reading; an out-of-range voltage is `Ppk2Capability`. Sampling
+is fixed at 100 kHz, so 30 s is about 12 MB of raw float32. The agent side needs numpy (it
+is in the SDK's Python lock); after updating a checkout, re-run `export.ps1` / `export.sh`
+before restarting the agent.
+
+**Full contract.** The routes, error codes, client API and backend boundary are in the
+PPK2 design record kept with the implementation, `docs/design/wip/ppk2-fixture.md` (a
+working document, not part of the published docs).
+
 ### Negative verification: do it before submitting
 
 An over-permissive test case also passes on a working device, so "it is green on

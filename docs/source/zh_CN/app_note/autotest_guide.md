@@ -985,6 +985,57 @@ discovery 会直接拒绝它们声明 `consoles:`，而不是静默忽略。完�
 **只支持单 DUT。** 成对用例（`dut:` role）不能声明 `consoles:`——命名 console 属于某一块板，
 而两个 role 目前还没有各自可寻址的 console；discovery 会拒绝这个组合。
 
+### PPK2 供电与电流测量（`ppk2`） {#ppk2}
+
+有些实验台用 Nordic Power Profiler Kit II 代替 DUT 的电池。`ppk2` 就是这类实验台的 testbed 级能力：
+agent 用 PPK2 给板子供电，并能测量它的电流。供电是**基础设施**——agent 在 allocation 时按 binding
+的电压上电，所以 console、unity、烧录等 run 都不需要声明；测量或改电压是**可选动作**，要写
+`fixture: ppk2`。
+
+**接线要求。** PPK2 的 VOUT/GND 接电池端子；DUT 的 USB VBUS 不得与同一根电源轨并联，否则读数
+包含 USB 供电，两个电源还会互顶。
+
+**binding。** 作为 DUT testbed 的一条连接声明，`ppk2:` 选项挂在该连接下：
+
+```yaml
+connections:
+  - fixture: ppk2               # 裸写，不带 :能力
+    ppk2:
+      port: COM7                # 只接一台 PPK2 时可用 auto
+      voltage_mv: 3300          # 必填：这块板的电池电压，800-5000
+      max_capture_s: 30
+      retention_days: 7
+```
+
+`ppk2:` 块写在 testbed 上、缺 `voltage_mv`、电压越界、或出现未知键，都会在加载 binding 时被拒绝。
+
+**套件。** 先声明 fixture，再把要测的动作包在一次采集里；数字在块结束后读：
+
+```python
+def test_advertising_current(dut, ppk2):
+    with ppk2.measure("advertising", timeout=10.0) as m:
+        dut.send_line("ble adv on")
+        time.sleep(2)
+    assert m.mean_ua < 500
+    assert m.p99_ua < 2000, m
+```
+
+`ppk2.measure_for(10)` 测固定时长；`ppk2.voltage(3800)` 在块内改电压、退出时恢复；
+`ppk2.cycle()` 给 DUT 断电再上电。`m.load_samples()` 取回原始 float32 微安序列，
+`m.save_csv(path)` 写出 1 ms 均值。
+
+**生命周期。** allocation 时重新设定 `voltage_mv` 并上电；release 时断电。agent 在两次 run 之间
+保留 PPK2 的串口（关掉会让设备重新枚举），所以要在 Nordic Power Profiler 里手动测之前先停 agent。
+采集武装期间改电压或开关电会被拒绝（`409 busy`）。
+
+**失败语义。** fixture 会 raise，不会 skip。样本数低于墙钟期望的 95%，或高于 105% 再加 60 ms 尾量，
+都会以 `Ppk2CaptureError` 失败，而不是返回错误读数；电压越界是 `Ppk2Capability`。采样率固定
+100 kHz，30 s 原始 float32 约 12 MB。agent 侧需要 numpy（已在 SDK 的 Python lock 里）；更新
+checkout 后先重新执行 `export.ps1` / `export.sh`，再重启 agent。
+
+**完整契约。** 路由、错误码、客户端 API 与后端边界见随实现保留的 PPK2 设计记录
+`docs/design/wip/ppk2-fixture.md`（工作文档，不随文档站发布）。
+
 ### 负向验证：提交前必做
 
 一个过于宽松的用例，在正常设备上同样会 PASS，所以“上板跑绿”不能证明断言是对的。
