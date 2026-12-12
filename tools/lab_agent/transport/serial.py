@@ -21,6 +21,8 @@ The default baud rate is 1 Mbaud, matching `customer/peripherals/console`.
 from __future__ import annotations
 
 import time
+from dataclasses import dataclass
+from typing import List
 from typing import Optional
 
 from ..errors import TransportError
@@ -32,6 +34,40 @@ DEFAULT_BAUD = 1000000
 DEFAULT_READ_TIMEOUT = 0.05
 
 
+@dataclass(frozen=True)
+class SerialPortInfo:
+    """One serial port, as the operating system reports it."""
+
+    device: str
+    description: str
+    hwid: str
+
+
+def list_ports() -> List[SerialPortInfo]:
+    """Enumerate the machine's serial ports.
+
+    pyserial is imported lazily for the same reason :class:`SerialTransport`
+    does: the Lab Agent has to start, and its configuration has to be
+    validated, on a machine without it.
+    """
+    try:
+        from serial.tools import list_ports as pyserial_list_ports
+    except ImportError as exc:
+        raise TransportError(
+            "pyserial is required to list serial ports; "
+            "install it with `pip install pyserial`"
+        ) from exc
+
+    return [
+        SerialPortInfo(
+            device=port.device,
+            description=port.description or "",
+            hwid=port.hwid or "",
+        )
+        for port in pyserial_list_ports.comports()
+    ]
+
+
 class SerialTransport:
     """A serial port, opened lazily and closed best-effort."""
 
@@ -41,11 +77,19 @@ class SerialTransport:
         baud: int = DEFAULT_BAUD,
         read_timeout: float = DEFAULT_READ_TIMEOUT,
         write_timeout: float = 3.0,
+        dtr: Optional[bool] = None,
+        rts: Optional[bool] = None,
     ) -> None:
         self.port = port
         self.baud = baud
         self.read_timeout = read_timeout
         self.write_timeout = write_timeout
+        # ``None`` means "do not drive this line from here"; the state the
+        # driver applies when the port opens still applies. An explicit value
+        # is for the bench script that needs to hold a target in reset or
+        # select a mode.
+        self.dtr = dtr
+        self.rts = rts
         self._serial = None
 
     # -- lifecycle -----------------------------------------------------------
@@ -67,9 +111,14 @@ class SerialTransport:
                 "install it with `pip install pyserial`"
             ) from exc
 
+        # Set the requested line states on a closed handle first. pyserial only
+        # records them there; opening the port then configures DTR/RTS from
+        # those values (Windows sets COMCTL in the DCB while opening), so a
+        # line wired to reset or boot mode is never driven by the default state
+        # even briefly. Setting them after ``Serial(port)`` would leave that
+        # instant unstoppable.
         try:
-            self._serial = serial.Serial(
-                self.port,
+            handle = serial.Serial(
                 baudrate=self.baud,
                 timeout=self.read_timeout,
                 write_timeout=self.write_timeout,
@@ -81,6 +130,26 @@ class SerialTransport:
                 f'Cannot open serial port "{self.port}" at {self.baud} baud: {exc}'
             ) from exc
 
+        if self.dtr is not None or self.rts is not None:
+            try:
+                if self.dtr is not None:
+                    handle.dtr = bool(self.dtr)
+                if self.rts is not None:
+                    handle.rts = bool(self.rts)
+            except Exception as exc:
+                raise TransportError(
+                    f'Setting DTR/RTS on "{self.port}" failed: {exc}'
+                ) from exc
+
+        try:
+            handle.port = self.port
+            handle.open()
+        except Exception as exc:
+            raise TransportError(
+                f'Cannot open serial port "{self.port}" at {self.baud} baud: {exc}'
+            ) from exc
+        self._serial = handle
+
         try:
             self._serial.reset_input_buffer()
             self._serial.reset_output_buffer()
@@ -88,6 +157,21 @@ class SerialTransport:
             # Not all drivers implement these; a stale buffer is survivable
             # because reads are cursor-based above this layer.
             pass
+
+    def set_modem_lines(
+        self, dtr: Optional[bool] = None, rts: Optional[bool] = None
+    ) -> None:
+        """Drive the DTR/RTS outputs; only the lines that are given change."""
+        handle = self._require_open()
+        try:
+            if dtr is not None:
+                handle.dtr = bool(dtr)
+            if rts is not None:
+                handle.rts = bool(rts)
+        except Exception as exc:
+            raise TransportError(
+                f'Setting DTR/RTS on "{self.port}" failed: {exc}'
+            ) from exc
 
     def close(self) -> None:
         """Close the port, ignoring errors (called from teardown paths)."""
@@ -108,8 +192,8 @@ class SerialTransport:
 
     # -- io ------------------------------------------------------------------
 
-    def read(self, timeout: Optional[float] = None) -> str:
-        """Read whatever is available within ``timeout``; may return ``""``."""
+    def read_bytes(self, timeout: Optional[float] = None) -> bytes:
+        """Read whatever is available within ``timeout``; may return ``b""``."""
         handle = self._require_open()
         if timeout is not None and timeout != self.read_timeout:
             handle.timeout = timeout
@@ -121,18 +205,27 @@ class SerialTransport:
             if timeout is not None and timeout != self.read_timeout:
                 handle.timeout = self.read_timeout
 
+        return data or b""
+
+    def read(self, timeout: Optional[float] = None) -> str:
+        """Read whatever is available within ``timeout``; may return ``""``."""
+        data = self.read_bytes(timeout)
         if not data:
             return ""
         return data.decode("utf-8", errors="replace")
 
-    def write(self, text: str) -> None:
-        """Send ``text`` verbatim; the caller owns any terminator."""
+    def write_bytes(self, data: bytes) -> None:
+        """Send raw bytes verbatim; the caller owns any terminator."""
         handle = self._require_open()
         try:
-            handle.write(text.encode("utf-8"))
+            handle.write(data)
             handle.flush()
         except Exception as exc:
             raise TransportError(f'Write to "{self.port}" failed: {exc}') from exc
+
+    def write(self, text: str) -> None:
+        """Send ``text`` verbatim; the caller owns any terminator."""
+        self.write_bytes(text.encode("utf-8"))
 
     def send_line(self, line: str) -> None:
         """Send ``line`` followed by CRLF, as a shell would receive it."""

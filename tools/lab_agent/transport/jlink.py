@@ -27,9 +27,13 @@ from sdk_test.firmware import load_lines_from_download_script
 from ..errors import TransportError
 
 
-def _preamble(speed: int) -> List[str]:
-    """Probe preamble shared by every script this transport writes."""
-    return ["si SWD", f"speed {speed}", "connect"]
+def _preamble(interface: str, speed: int) -> List[str]:
+    """Probe preamble shared by every script this transport writes.
+
+    ``interface`` is the same value the command line passes as ``-if``: a
+    transport built for JTAG must not be told to select SWD in its script.
+    """
+    return [f"si {interface}", f"speed {speed}", "connect"]
 
 
 class JLinkTransport:
@@ -77,6 +81,23 @@ class JLinkTransport:
             script_path,
         ]
         return command
+
+    def preamble(self) -> List[str]:
+        """The probe-session preamble: interface, speed, connect."""
+        return _preamble(self.interface, self.speed)
+
+    def run_script(
+        self, lines: List[str], what: str = "script", cwd: Optional[str] = None
+    ) -> str:
+        """Write ``lines`` to a temporary script and run it, returning its output.
+
+        Public counterpart of :meth:`_run_script`, for callers outside this
+        transport (``sdk.py debug probe``) that build their own J-Link command
+        lines but must not carry a second copy of the command construction.
+        The lines are run verbatim, so a caller that needs a session first has
+        to prepend :meth:`preamble`.
+        """
+        return self._run_script(lines, what, cwd)
 
     def _run_script(
         self, lines: List[str], what: str, cwd: Optional[str] = None
@@ -142,7 +163,11 @@ class JLinkTransport:
 
         # `r` resets and halts, `g` lets it run: the test needs a booting board,
         # not a halted one.
-        return self._run_script(_preamble(self.speed) + ["r", "Sleep 500", "g", "exit"], "reset")
+        return self._run_script(
+            _preamble(self.interface, self.speed)
+            + ["r", "Sleep 500", "g", "exit"],
+            "reset",
+        )
 
     def run_script_file(self, path: str) -> str:
         """Run an existing ``.jlink`` command file verbatim."""
@@ -178,7 +203,7 @@ class JLinkTransport:
 
         # `h` halts before programming; the trailing reset makes the new image
         # actually run, which is what the test then observes on the console.
-        lines = _preamble(self.speed) + ["h"] + loads + ["r", "g", "exit"]
+        lines = _preamble(self.interface, self.speed) + ["h"] + loads + ["r", "g", "exit"]
         return self._run_script(lines, "flash", cwd=build_dir)
 
     def read_memory(self, address: int, length: int) -> bytes:
@@ -203,7 +228,7 @@ class JLinkTransport:
 
         with tempfile.TemporaryDirectory(prefix="jlink_read_") as workdir:
             raw_path = os.path.join(workdir, "memory.bin")
-            lines = _preamble(self.speed) + [
+            lines = _preamble(self.interface, self.speed) + [
                 "h",
                 f"savebin memory.bin 0x{address:x} 0x{length:x}",
                 "g",
@@ -238,7 +263,73 @@ class JLinkTransport:
         """Best-effort ``g`` after a failed read, so the core is not left halted."""
         try:
             self._run_script(
-                _preamble(self.speed) + ["g", "exit"], "resume after failed read"
+                _preamble(self.interface, self.speed) + ["g", "exit"], "resume after failed read"
             )
         except TransportError:
             pass
+
+
+def find_jlink(explicit: Optional[str] = None) -> str:
+    """Locate the J-Link commander, or explain what to install.
+
+    The search order (explicit path, ``PATH``, the usual install directories)
+    belongs to the machine-wide runner configuration, so it stays in
+    :func:`lab_agent.config.find_jlink`; this is a transport-layer entry point
+    for callers that need the executable but do not otherwise read a config.
+    """
+    from ..config import find_jlink as _find_jlink
+
+    return _find_jlink(explicit)
+
+
+def list_emulators(jlink_exe: str, timeout: float = 60.0) -> str:
+    """Ask the J-Link commander which probes are attached (``ShowEmuList``).
+
+    No device or speed is needed: enumerating probes must work before a
+    connection is attempted, and that is precisely when a "cannot connect"
+    error is least informative.
+    """
+    handle = tempfile.NamedTemporaryFile(
+        "w", suffix=".jlink", delete=False, encoding="ascii", newline="\n"
+    )
+    try:
+        handle.write("ShowEmuList\nexit\n")
+        handle.close()
+        command = [
+            jlink_exe,
+            "-NoGui",
+            "1",
+            "-ExitOnError",
+            "1",
+            "-CommandFile",
+            handle.name,
+        ]
+        try:
+            completed = subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+            )
+        except FileNotFoundError as exc:
+            raise TransportError(
+                f'J-Link executable not found: "{jlink_exe}"'
+            ) from exc
+        except subprocess.TimeoutExpired as exc:
+            raise TransportError(
+                f"J-Link ShowEmuList timed out after {timeout:.0f}s"
+            ) from exc
+    finally:
+        try:
+            os.unlink(handle.name)
+        except OSError:
+            pass
+
+    output = (completed.stdout or "") + (completed.stderr or "")
+    if completed.returncode != 0:
+        raise TransportError(
+            "J-Link ShowEmuList failed "
+            f"(exit {completed.returncode}):\n{output.strip()}"
+        )
+    return output
