@@ -46,6 +46,9 @@ bt_peer:
   description: A second board running the peer firmware, driven over its own console.
   capabilities: [ble, classic]
 
+ppk2:
+  description: A Nordic Power Profiler Kit II supplying the DUT and measuring its current.
+
 spi_nor_flash:
   description: A NOR flash chip wired to an SPI bus.
 

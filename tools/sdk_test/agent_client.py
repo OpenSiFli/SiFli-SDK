@@ -17,6 +17,7 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import math
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -460,6 +461,124 @@ class LabAgentClient:
         return self._request(
             "GET", self._usb_path(testbed_id, "hid") + "?" + query
         )
+
+    # -- ppk2 supply ---------------------------------------------------------
+    #
+    # The PPK2 usually replaces the DUT's battery, so power and current are
+    # collected on the agent's machine too. These are the raw routes;
+    # `sdk_test.ppk2` shapes them for a suite.
+
+    @staticmethod
+    def _ppk2_path(testbed_id: str, suffix: str) -> str:
+        return f"/testbed/{_quote(testbed_id)}/ppk2/{suffix}"
+
+    def ppk2_capabilities(self, testbed_id: str) -> Dict[str, Any]:
+        return self._request("GET", self._ppk2_path(testbed_id, "capabilities"))
+
+    def ppk2_status(self, testbed_id: str) -> Dict[str, Any]:
+        return self._request("GET", self._ppk2_path(testbed_id, "status"))
+
+    def ppk2_on(self, testbed_id: str) -> Dict[str, Any]:
+        return self._request("POST", self._ppk2_path(testbed_id, "on"))
+
+    def ppk2_off(self, testbed_id: str) -> Dict[str, Any]:
+        return self._request("POST", self._ppk2_path(testbed_id, "off"))
+
+    def ppk2_cycle(self, testbed_id: str, off_s: float = 1.0) -> Dict[str, Any]:
+        delay = float(off_s)
+        if not math.isfinite(delay):
+            raise ValueError(f"off_s must be finite, not {off_s!r}")
+        return self._request(
+            "POST",
+            self._ppk2_path(testbed_id, "cycle"),
+            {"off_s": delay},
+            # The agent sleeps for off_s before answering.
+            timeout=max(self.timeout, delay + 10.0),
+        )
+
+    def ppk2_voltage(self, testbed_id: str, voltage_mv: int) -> Dict[str, Any]:
+        return self._request(
+            "POST",
+            self._ppk2_path(testbed_id, "voltage"),
+            {"voltage_mv": int(voltage_mv)},
+        )
+
+    def ppk2_measure_start(
+        self,
+        testbed_id: str,
+        name: str,
+        seconds: Optional[float] = None,
+        retain_samples: bool = True,
+    ) -> Dict[str, Any]:
+        body: Dict[str, Any] = {
+            "name": str(name),
+            "retain_samples": bool(retain_samples),
+        }
+        if seconds is not None:
+            duration = float(seconds)
+            if not math.isfinite(duration):
+                raise ValueError(f"seconds must be finite, not {seconds!r}")
+            body["seconds"] = duration
+        return self._request(
+            "POST", self._ppk2_path(testbed_id, "measure/start"), body
+        )
+
+    def ppk2_measure_wait(
+        self, testbed_id: str, token: str, timeout: float = 30.0
+    ) -> Dict[str, Any]:
+        query = urllib.parse.urlencode({"timeout": float(timeout)})
+        return self._request(
+            "GET",
+            self._ppk2_path(
+                testbed_id, f"measure/{_quote(token)}/wait"
+            ) + "?" + query,
+            # The agent blocks for `timeout`; the socket must outlast it.
+            timeout=max(self.timeout, float(timeout) + 10.0),
+        )
+
+    def ppk2_measure_stop(self, testbed_id: str, token: str) -> Dict[str, Any]:
+        return self._request(
+            "POST",
+            self._ppk2_path(testbed_id, f"measure/{_quote(token)}/stop"),
+        )
+
+    def ppk2_measure_close(self, testbed_id: str, token: str) -> Dict[str, Any]:
+        return self._request(
+            "POST",
+            self._ppk2_path(testbed_id, f"measure/{_quote(token)}/close"),
+        )
+
+    def ppk2_artifact(
+        self,
+        testbed_id: str,
+        token: str,
+        name: str,
+        offset: int,
+        length: int,
+    ) -> bytes:
+        """Return one artifact chunk, already base64-decoded to bytes."""
+        query = urllib.parse.urlencode(
+            {"name": str(name), "offset": int(offset), "length": int(length)}
+        )
+        payload = self._request(
+            "GET",
+            self._ppk2_path(
+                testbed_id, f"measure/{_quote(token)}/artifact"
+            ) + "?" + query,
+            # A 4 MiB chunk over a slow link is still one request.
+            timeout=max(self.timeout, 60.0),
+        )
+        encoded = payload.get("data")
+        if not isinstance(encoded, str):
+            raise LabAgentError(
+                "the Lab Agent returned an artifact that is not base64 text"
+            )
+        try:
+            return base64.b64decode(encoded, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise LabAgentError(
+                f"the Lab Agent returned an undecodable artifact: {exc}"
+            ) from exc
 
     # -- convenience ---------------------------------------------------------
 

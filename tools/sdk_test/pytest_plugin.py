@@ -56,6 +56,9 @@ from .harness.unity import parse_unity_output
 from .usb_host import UsbHost
 from .usb_host import UsbHostError
 from .usb_host import UsbHostUnavailable
+from .ppk2 import Ppk2
+from .ppk2 import Ppk2Error
+from .ppk2 import Ppk2Unavailable
 
 #: Default budget for a single `expect`, in seconds.
 DEFAULT_EXPECT_TIMEOUT = 10.0
@@ -669,7 +672,7 @@ def params() -> Dict[str, Any]:
 
 
 @pytest.fixture(scope="session")
-def usb_host(dut: Dut) -> UsbHost:
+def usb_host() -> UsbHost:
     """The host-side USB view of this bench.
 
     Deliberately raises rather than skips in every "not available" case -- the
@@ -679,48 +682,111 @@ def usb_host(dut: Dut) -> UsbHost:
     be a false pass; the global fix for that is a TODO, and this fixture does
     not wait for it (see ``docs/design/usb-host-observation.md``).
     """
-    if isinstance(dut, DutGroup):
-        raise UsbHostUnavailable(
-            "usb_host belongs to one testbed, and a paired run has several; "
+    yield from _host_session(
+        "usb_host",
+        UsbHost,
+        unavailable_cls=UsbHostUnavailable,
+        error_cls=UsbHostError,
+        view="USB",
+    )
+
+
+@pytest.fixture(scope="session")
+def ppk2() -> Ppk2:
+    """The PPK2 supply and current-measurement view of this bench.
+
+    Same contract as ``usb_host``: the fixture raises, never skips, and a case
+    that did not declare ``fixture: ppk2`` is a mistake rather than a reason to
+    drop the test. Supplying the board is not this fixture's job -- the agent
+    powers the DUT on at allocation, so console and unity runs need no
+    declaration either.
+    """
+    yield from _host_session(
+        "ppk2",
+        Ppk2,
+        unavailable_cls=Ppk2Unavailable,
+        error_cls=Ppk2Error,
+        view="PPK2",
+    )
+
+
+def _host_connection(
+    name: str, unavailable_cls
+) -> Tuple[LabAgentClient, str]:
+    """The agent connection a host capability uses.
+
+    Read straight from the environment rather than through ``dut``: a host
+    capability needs the agent, not the board, and ``dut`` would skip a suite
+    started without coordinates instead of failing it. A paired run has no
+    single testbed to attach to, so it is refused here too.
+    """
+    if os.environ.get(ENV_DUTS_FILE):
+        raise unavailable_cls(
+            f"{name} belongs to one testbed, and a paired run has several; "
             "ask the role whose board the port is plugged into"
         )
+    agent_url = os.environ.get(ENV_AGENT_URL)
+    testbed_id = os.environ.get(ENV_TESTBED_ID)
+    if not agent_url or not testbed_id:
+        missing = [
+            variable
+            for variable, value in (
+                (ENV_AGENT_URL, agent_url),
+                (ENV_TESTBED_ID, testbed_id),
+            )
+            if not value
+        ]
+        raise unavailable_cls(
+            f"{name} needs the Lab Agent connection the runner opens for the "
+            f"DUT ({' and '.join(missing)} not set); start the suite with "
+            "`sdk.py test run`."
+        )
+    return LabAgentClient(agent_url), testbed_id
+
+
+
+def _host_session(
+    name: str, factory, *, unavailable_cls, error_cls, view: str = None
+):
+    """Open one testbed-level host capability for a suite.
+
+    ``usb_host`` and ``ppk2`` (and the logic analyzer after them) share the
+    same declaration checks and teardown; only the class opened and its own
+    error family differ. The fixture functions stay thin so pytest sees one
+    fixture per name.
+    """
     declared = [
         spec
         for spec in _declared_fixtures()
-        if parse_fixture_ref(spec).name == "usb_host"
+        if parse_fixture_ref(spec).name == name
     ]
     if not declared:
-        raise UsbHostUnavailable(
-            "this suite needs the usb_host fixture, but the test case did not "
-            'declare it: add "fixture: usb_host" under harness_config.'
+        raise unavailable_cls(
+            f"this suite needs the {name} fixture, but the test case did not "
+            f'declare it: add "fixture: {name}" under harness_config.'
         )
     if len(declared) > 1:
-        raise UsbHostError(
-            f"the test case declares usb_host more than once: {declared}. "
-            "There is one host-side USB view per bench."
+        raise error_cls(
+            f"the test case declares {name} more than once: {declared}. "
+            f"There is one host-side {view or name} view per bench."
         )
     reference = parse_fixture_ref(declared[0])
     if reference.param or reference.instance:
-        raise UsbHostError(
-            f"usb_host takes no capability or instance parameter, got "
-            f"{declared[0]!r}; write it as plain `fixture: usb_host`."
+        raise error_cls(
+            f"{name} takes no capability or instance parameter, got "
+            f"{declared[0]!r}; write it as plain `fixture: {name}`."
         )
 
-    client = dut.client
-    if client is None or not dut.testbed_id:
-        raise UsbHostUnavailable(
-            "usb_host needs the Lab Agent connection the runner opens for the "
-            "DUT; start the suite with `sdk.py test run`."
-        )
+    client, testbed_id = _host_connection(name, unavailable_cls)
 
-    host = UsbHost(client, dut.testbed_id)
-    # Raises UsbHostUnavailable when the backend is missing or the agent is
-    # older than these routes -- still an error, never a skip.
-    host.require_supported()
+    session = factory(client, testbed_id)
+    # Raises the capability's Unavailable when the backend is missing or the
+    # agent is older than these routes -- still an error, never a skip.
+    session.require_supported()
     try:
-        yield host
+        yield session
     finally:
-        host.close()
+        session.close()
 
 
 def _declared_fixtures() -> List[str]:

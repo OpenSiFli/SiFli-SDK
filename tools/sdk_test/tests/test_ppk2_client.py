@@ -1,0 +1,911 @@
+# SPDX-FileCopyrightText: 2026 SiFli Technologies(Nanjing) Co., Ltd
+# SPDX-License-Identifier: Apache-2.0
+"""Tests for the runner-side ``ppk2`` client and the pytest fixture contract.
+
+The agent is replaced by a scripted client: what is pinned here is the client's
+own contract -- how it decodes the capability/status JSON, how it maps the
+agent's error bodies onto the exception types a suite catches, that the capture
+context manager stops and waits on both the happy and the failing path, and
+that raw samples are fetched in bounded chunks.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import math
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler
+from http.server import ThreadingHTTPServer
+from unittest import mock
+
+from _support import SdkTestCase
+from _support import TOOLS_DIR
+
+from sdk_test.agent_client import LabAgentClient
+from sdk_test.agent_client import TRANSPORT_ERROR_CODE
+from sdk_test.errors import LabAgentError
+from sdk_test.harness.pytest import ENV_AGENT_URL
+from sdk_test.harness.pytest import ENV_DUTS_FILE
+from sdk_test.harness.pytest import ENV_FIXTURES
+from sdk_test.harness.pytest import ENV_TESTBED_ID
+from sdk_test.instruments import registry
+from sdk_test.ppk2 import Measurement
+from sdk_test.ppk2 import Ppk2
+from sdk_test.ppk2 import Ppk2CaptureError
+from sdk_test.ppk2 import Ppk2Capability
+from sdk_test.ppk2 import Ppk2Conflict
+from sdk_test.ppk2 import Ppk2Error
+from sdk_test.ppk2 import Ppk2NotFound
+from sdk_test.ppk2 import Ppk2Timeout
+from sdk_test.ppk2 import Ppk2Unavailable
+from sdk_test.ppk2 import translate_error
+
+try:
+    import pytest as _pytest  # noqa: F401
+
+    HAVE_PYTEST = True
+except ImportError:  # pragma: no cover - depends on the machine
+    HAVE_PYTEST = False
+
+TESTBED = "tb_01"
+
+CAPABILITIES = {
+    "supported": True,
+    "reason": None,
+    "backend": "ppk2_serial",
+    "port": "COM7",
+    "ports": [
+        {"port": "COM7", "description": "nRF Connect USB CDC ACM (COM7)"},
+        {"port": "COM9", "description": "nRF Connect USB CDC ACM (COM9)"},
+    ],
+    "voltage_range_mv": [800, 5000],
+    "sample_rate_hz": 100000,
+    "sample_bytes": 4,
+    "calibrated": True,
+    "max_capture_s": 30,
+    "artifact_retention_days": 7,
+    "powered": True,
+}
+
+SUMMARY = {
+    "name": "idle",
+    "voltage_mv": 3300,
+    "sample_rate_hz": 100000,
+    "samples": 1000,
+    "expected_samples": 1000,
+    "elapsed_s": 0.01,
+    "duration_s": 0.01,
+    "dropped": False,
+    "mean_ua": 1000.0,
+    "min_ua": 10.0,
+    "max_ua": 2000.0,
+    "p50_ua": 900.0,
+    "p99_ua": 1800.0,
+    "rms_ua": 1100.0,
+    "charge_uah": 0.0028,
+    "energy_uwh": 0.0092,
+}
+
+
+class FakePpk2Client:
+    """The slice of ``LabAgentClient`` that ``Ppk2`` actually calls."""
+
+    def __init__(self) -> None:
+        self.calls = []
+        self.capabilities_payload = dict(CAPABILITIES)
+        self.start_payload = {
+            "token": "tok-1",
+            "name": "idle",
+            "sample_rate_hz": 100000,
+            "voltage_mv": 3300,
+            "started_at": "2026-12-12T00:00:00+00:00",
+        }
+        self.wait_payload = {
+            "state": "done",
+            "summary": dict(SUMMARY),
+            "artifacts": {
+                "raw": {
+                    "name": "raw",
+                    "size": 16,
+                    "dtype": "float32",
+                    "order": "little",
+                }
+            },
+        }
+        self.status_payload = {
+            "port": "COM7",
+            "powered": True,
+            "voltage_mv": 3300,
+            "measuring": False,
+            "measurement": None,
+            "since": "2026-12-12T00:00:00+00:00",
+        }
+        self.artifact = b"\x00\x00\x80\x3f" * 4  # four 1.0f samples
+        self.errors = {}
+        #: Payloads a close consumes in order; ``None`` answers ``closed``.
+        self.close_payloads = None
+
+    def _record(self, name, *args):
+        self.calls.append((name, args))
+        error = self.errors.get(name)
+        if error is not None:
+            raise error
+
+    def ppk2_capabilities(self, testbed_id):
+        self._record("capabilities", testbed_id)
+        return self.capabilities_payload
+
+    def ppk2_status(self, testbed_id):
+        self._record("status", testbed_id)
+        return self.status_payload
+
+    def ppk2_on(self, testbed_id):
+        self._record("on", testbed_id)
+        return {"powered": True}
+
+    def ppk2_off(self, testbed_id):
+        self._record("off", testbed_id)
+        return {"powered": False}
+
+    def ppk2_cycle(self, testbed_id, off_s):
+        self._record("cycle", testbed_id, off_s)
+        return {"powered": True, "cycle_s": off_s}
+
+    def ppk2_voltage(self, testbed_id, voltage_mv):
+        self._record("voltage", testbed_id, voltage_mv)
+        return {"voltage_mv": voltage_mv}
+
+    def ppk2_measure_start(self, testbed_id, name, seconds, retain_samples):
+        self._record("start", testbed_id, name, seconds, retain_samples)
+        return dict(self.start_payload)
+
+    def ppk2_measure_wait(self, testbed_id, token, timeout):
+        self._record("wait", testbed_id, token, timeout)
+        return self.wait_payload
+
+    def ppk2_measure_stop(self, testbed_id, token):
+        self._record("stop", testbed_id, token)
+        return {"state": "stopping"}
+
+    def ppk2_measure_close(self, testbed_id, token):
+        self._record("close", testbed_id, token)
+        if self.close_payloads:
+            return dict(self.close_payloads.pop(0))
+        return {"closed": True}
+
+    def ppk2_artifact(self, testbed_id, token, name, offset, length):
+        self._record("artifact", testbed_id, token, name, offset, length)
+        return self.artifact[offset : offset + length]
+
+
+def names(client):
+    return [call[0] for call in client.calls]
+
+
+class TestCapabilities(SdkTestCase):
+    def test_the_module_docstring_points_at_the_agent_sources(self):
+        import sdk_test.ppk2 as ppk2_module
+
+        doc = ppk2_module.__doc__ or ""
+        self.assertIn("tools/lab_agent/server.py", doc)
+        self.assertIn("tools/lab_agent/ppk2/service.py", doc)
+        self.assertNotIn("docs/design/wip", doc)
+
+    def test_decodes_the_documented_payload(self):
+        capabilities = Ppk2(FakePpk2Client(), TESTBED).capabilities()
+        self.assertTrue(capabilities.supported)
+        self.assertEqual(capabilities.backend, "ppk2_serial")
+        self.assertEqual(capabilities.port, "COM7")
+        self.assertEqual(
+            [entry.port for entry in capabilities.ports], ["COM7", "COM9"]
+        )
+        self.assertEqual(capabilities.voltage_range_mv, (800, 5000))
+        self.assertTrue(capabilities.calibrated)
+        self.assertEqual(capabilities.max_capture_s, 30)
+
+    def test_an_unknown_calibration_text_is_not_reported_as_true(self):
+        client = FakePpk2Client()
+        client.capabilities_payload["calibrated"] = "unknown"
+        capabilities = Ppk2(client, TESTBED).capabilities()
+        self.assertIsNone(capabilities.calibrated)
+
+    def test_require_supported_names_the_reason(self):
+        client = FakePpk2Client()
+        client.capabilities_payload.update(
+            {"supported": False, "reason": "no matching PPK2 port"}
+        )
+        with self.assertRaises(Ppk2Unavailable) as caught:
+            Ppk2(client, TESTBED).require_supported()
+        self.assertIn("no matching PPK2 port", str(caught.exception))
+
+
+class TestSupplyCommands(SdkTestCase):
+    def test_power_cycle_voltage_reach_the_agent(self):
+        client = FakePpk2Client()
+        supply = Ppk2(client, TESTBED)
+        supply.on()
+        supply.off()
+        supply.cycle(0.5)
+        supply.set_voltage(3800)
+        self.assertEqual(
+            names(client), ["on", "off", "cycle", "voltage"]
+        )
+        self.assertEqual(client.calls[2][1], (TESTBED, 0.5))
+        self.assertEqual(client.calls[3][1], (TESTBED, 3800))
+
+    def test_status_decodes(self):
+        status = Ppk2(FakePpk2Client(), TESTBED).status()
+        self.assertTrue(status.powered)
+        self.assertEqual(status.voltage_mv, 3300)
+        self.assertFalse(status.measuring)
+
+    def test_voltage_context_restores_the_previous_value(self):
+        client = FakePpk2Client()
+        supply = Ppk2(client, TESTBED)
+        with supply.voltage(3800):
+            pass
+        self.assertEqual(
+            [call[1][1] for call in client.calls if call[0] == "voltage"],
+            [3800, 3300],
+        )
+
+    def test_voltage_context_restores_after_a_failing_block(self):
+        client = FakePpk2Client()
+        supply = Ppk2(client, TESTBED)
+        with self.assertRaises(RuntimeError):
+            with supply.voltage(3800):
+                raise RuntimeError("assertion inside the block")
+        self.assertEqual(
+            [call[1][1] for call in client.calls if call[0] == "voltage"],
+            [3800, 3300],
+        )
+
+    def test_voltage_context_refuses_an_unknown_current_voltage(self):
+        client = FakePpk2Client()
+        client.status_payload["voltage_mv"] = None
+        supply = Ppk2(client, TESTBED)
+        with self.assertRaises(Ppk2Unavailable):
+            with supply.voltage(3800):
+                pass
+        self.assertNotIn("voltage", names(client))
+
+    def test_voltage_context_restores_even_when_the_value_already_matches(self):
+        client = FakePpk2Client()
+        supply = Ppk2(client, TESTBED)
+        with supply.voltage(3300):
+            pass
+        self.assertEqual(
+            [call[1][1] for call in client.calls if call[0] == "voltage"],
+            [3300, 3300],
+        )
+
+
+class TestCapture(SdkTestCase):
+    def test_measure_arms_stops_and_waits(self):
+        client = FakePpk2Client()
+        supply = Ppk2(client, TESTBED)
+        with supply.measure("idle", timeout=5.0) as measurement:
+            with self.assertRaises(RuntimeError):
+                _ = measurement.mean_ua
+        self.assertEqual(names(client), ["start", "stop", "wait"])
+        self.assertAlmostEqual(measurement.mean_ua, 1000.0)
+        self.assertEqual(measurement.samples, 1000)
+
+    def test_measure_stops_even_when_the_block_fails(self):
+        client = FakePpk2Client()
+        supply = Ppk2(client, TESTBED)
+        with self.assertRaises(AssertionError):
+            with supply.measure():
+                raise AssertionError("the suite's own failure")
+        self.assertEqual(names(client), ["start", "stop", "wait"])
+
+    def test_a_failed_capture_is_its_exception_type(self):
+        client = FakePpk2Client()
+        client.errors["wait"] = LabAgentError(
+            "samples were dropped", status=503, code="capture_failed"
+        )
+        supply = Ppk2(client, TESTBED)
+        with self.assertRaises(Ppk2CaptureError):
+            with supply.measure():
+                pass
+
+    def test_a_wait_answer_must_be_done(self):
+        for state in ("running", "stopping", "failed", None):
+            with self.subTest(state=state):
+                client = FakePpk2Client()
+                if state is None:
+                    client.wait_payload.pop("state")
+                else:
+                    client.wait_payload["state"] = state
+                with self.assertRaises(Ppk2CaptureError):
+                    Ppk2(client, TESTBED).measure_for(1.0)
+
+    def test_a_missing_or_incomplete_summary_is_a_capture_error(self):
+        broken = [
+            None,
+            "not a mapping",
+            {},
+            {
+                key: value
+                for key, value in SUMMARY.items()
+                if key != "mean_ua"
+            },
+            dict(SUMMARY, samples="many"),
+            dict(SUMMARY, sample_rate_hz=None),
+            dict(SUMMARY, mean_ua=True),
+        ]
+        for summary in broken:
+            with self.subTest(summary=summary):
+                client = FakePpk2Client()
+                client.wait_payload["summary"] = summary
+                with self.assertRaises(Ppk2CaptureError):
+                    Ppk2(client, TESTBED).measure_for(1.0)
+
+    def test_measure_for_does_not_sleep_in_the_runner(self):
+        client = FakePpk2Client()
+        supply = Ppk2(client, TESTBED)
+        measurement = supply.measure_for(2.0)
+        self.assertIsInstance(measurement, Measurement)
+        self.assertEqual(
+            names(client), ["start", "wait"]
+        )
+        self.assertEqual(client.calls[0][1][2], 2.0)
+
+    def test_dropped_keeps_its_tri_state(self):
+        client = FakePpk2Client()
+        supply = Ppk2(client, TESTBED)
+        for value in (True, False, None):
+            with self.subTest(value=value):
+                client.wait_payload["summary"] = dict(SUMMARY, dropped=value)
+                measurement = supply.measure_for(1.0)
+                self.assertIs(measurement.dropped, value)
+        client.wait_payload["summary"] = {
+            key: value for key, value in SUMMARY.items() if key != "dropped"
+        }
+        self.assertIsNone(supply.measure_for(1.0).dropped)
+
+    def test_a_long_wait_is_split_into_segments_of_the_default_budget(self):
+        client = FakePpk2Client()
+
+        def wait(testbed_id, token, timeout):
+            client._record("wait", testbed_id, token, timeout)
+            if len([call for call in client.calls if call[0] == "wait"]) == 1:
+                raise LabAgentError("not yet", status=408)
+            return dict(client.wait_payload)
+
+        client.ppk2_measure_wait = wait
+        measurement = Ppk2(client, TESTBED).measure_for(40.0)
+        self.assertIsInstance(measurement, Measurement)
+        timeouts = [
+            call[1][2] for call in client.calls if call[0] == "wait"
+        ]
+        self.assertEqual(timeouts, [60.0, 10.0])
+
+    def test_a_long_wait_exhausts_its_budget_in_bounded_segments(self):
+        client = FakePpk2Client()
+        client.errors["wait"] = LabAgentError("too slow", status=408)
+        with self.assertRaises(Ppk2Timeout):
+            Ppk2(client, TESTBED).measure_for(1.0, timeout=130.0)
+        timeouts = [
+            call[1][2] for call in client.calls if call[0] == "wait"
+        ]
+        self.assertEqual(timeouts, [60.0, 60.0, 10.0])
+
+    def test_a_non_finite_or_negative_timeout_is_refused(self):
+        for value in (math.inf, math.nan, -1.0):
+            with self.subTest(timeout=value):
+                client = FakePpk2Client()
+                with self.assertRaises(ValueError):
+                    Ppk2(client, TESTBED).measure_for(1.0, timeout=value)
+                self.assertEqual(names(client), [])
+
+    def test_a_context_refuses_an_invalid_timeout_before_arming(self):
+        for value in (math.inf, math.nan, -1.0):
+            with self.subTest(timeout=value):
+                client = FakePpk2Client()
+                supply = Ppk2(client, TESTBED)
+                with self.assertRaises(ValueError):
+                    with supply.measure(timeout=value):
+                        pass
+                self.assertEqual(names(client), [])
+
+    def test_a_timed_out_measure_for_closes_and_untracks_the_token(self):
+        client = FakePpk2Client()
+        client.errors["wait"] = LabAgentError("too slow", status=408)
+        supply = Ppk2(client, TESTBED)
+        with self.assertRaises(Ppk2Timeout):
+            supply.measure_for(1.0)
+        self.assertIn("close", names(client))
+        self.assertEqual(supply._tokens, [])
+
+    def test_a_failed_close_after_timeout_is_ignored(self):
+        client = FakePpk2Client()
+        client.errors["wait"] = LabAgentError("too slow", status=408)
+        client.errors["close"] = LabAgentError("still stopping", status=409)
+        supply = Ppk2(client, TESTBED)
+        with self.assertRaises(Ppk2Timeout):
+            supply.measure_for(1.0)
+        self.assertIn("close", names(client))
+        # The close failed, so the token stays tracked for a later close().
+        self.assertEqual(supply._tokens, ["tok-1"])
+        client.errors.pop("close")
+        supply.close()
+        self.assertEqual(supply._tokens, [])
+
+    def test_a_zero_timeout_still_asks_the_agent_once(self):
+        client = FakePpk2Client()
+        client.errors["wait"] = LabAgentError("too slow", status=408)
+        with self.assertRaises(Ppk2Timeout):
+            Ppk2(client, TESTBED).measure_for(1.0, timeout=0.0)
+        self.assertEqual(
+            [call[1][2] for call in client.calls if call[0] == "wait"],
+            [0.0],
+        )
+
+    def test_close_closes_every_token_and_ignores_a_released_one(self):
+        client = FakePpk2Client()
+        supply = Ppk2(client, TESTBED)
+        supply.measure_for(1.0)
+        client.errors["close"] = LabAgentError(
+            "gone", status=404, code="token_not_found"
+        )
+        supply.close()  # a released token is not an error
+        self.assertEqual(supply._tokens, [])
+        supply.close()  # idempotent
+        self.assertEqual(
+            [call for call in client.calls if call[0] == "close"],
+            [("close", (TESTBED, "tok-1"))],
+        )
+
+    def test_close_retries_while_the_agent_reports_stopping(self):
+        client = FakePpk2Client()
+        supply = Ppk2(client, TESTBED)
+        supply.measure_for(1.0)
+        client.close_payloads = [
+            {"closed": False, "state": "stopping"},
+            {"closed": False, "state": "stopping"},
+            {"closed": True},
+        ]
+        with mock.patch("sdk_test.ppk2.CLOSE_RETRY_DELAY_S", 0.0):
+            supply.close()
+        self.assertEqual(
+            [call for call in client.calls if call[0] == "close"],
+            [("close", (TESTBED, "tok-1"))] * 3,
+        )
+
+    def test_close_reports_a_capture_that_never_settles(self):
+        client = FakePpk2Client()
+        supply = Ppk2(client, TESTBED)
+        supply.measure_for(1.0)
+        client.close_payloads = [{"closed": False, "state": "stopping"}] * 3
+        with mock.patch("sdk_test.ppk2.CLOSE_RETRY_DELAY_S", 0.0):
+            with self.assertRaises(Ppk2Conflict) as caught:
+                supply.close()
+        self.assertIn("still stopping", str(caught.exception))
+        self.assertEqual(
+            len([call for call in client.calls if call[0] == "close"]), 3
+        )
+        self.assertEqual(supply._tokens, ["tok-1"])
+        client.close_payloads = [{"closed": True}]
+        supply.close()
+        self.assertEqual(supply._tokens, [])
+
+    def test_close_keeps_a_failed_token_and_raises_the_first_error(self):
+        client = FakePpk2Client()
+        supply = Ppk2(client, TESTBED)
+        supply._track("tok-a")
+        supply._track("tok-b")
+
+        def close(testbed_id, token):
+            client._record("close", testbed_id, token)
+            if token == "tok-a":
+                raise LabAgentError("still stopping", status=409)
+            return {"closed": True}
+
+        client.ppk2_measure_close = close
+        with self.assertRaises(Ppk2Conflict):
+            supply.close()
+        self.assertEqual(supply._tokens, ["tok-a"])
+        self.assertEqual(
+            [call[1][1] for call in client.calls if call[0] == "close"],
+            ["tok-a", "tok-b"],
+        )
+
+    def test_load_samples_fetches_in_chunks_and_caches(self):
+        client = FakePpk2Client()
+        supply = Ppk2(client, TESTBED)
+        measurement = supply.measure_for(1.0)
+        with mock.patch("sdk_test.ppk2.CHUNK_BYTES", 8):
+            samples = measurement.load_samples()
+            again = measurement.load_samples()
+        self.assertEqual(samples.tolist(), [1.0, 1.0, 1.0, 1.0])
+        self.assertIs(samples, again)
+        offsets = [
+            call[1][3] for call in client.calls if call[0] == "artifact"
+        ]
+        self.assertEqual(offsets, [0, 8])
+
+    def test_an_artifact_fetch_error_is_translated(self):
+        client = FakePpk2Client()
+        measurement = Ppk2(client, TESTBED).measure_for(1.0)
+        client.errors["artifact"] = LabAgentError(
+            "samples were dropped", status=503, code="capture_failed"
+        )
+        with self.assertRaises(Ppk2CaptureError):
+            measurement.load_samples()
+
+    def test_a_context_exit_value_error_surfaces_after_a_clean_block(self):
+        client = FakePpk2Client()
+        supply = Ppk2(client, TESTBED)
+        context = supply.measure(timeout=5.0)
+        with self.assertRaises(ValueError):
+            with context:
+                context._timeout = -1.0
+
+    def test_a_context_exit_error_does_not_mask_the_blocks_own_failure(self):
+        client = FakePpk2Client()
+        supply = Ppk2(client, TESTBED)
+        context = supply.measure(timeout=5.0)
+        with self.assertRaises(AssertionError):
+            with context:
+                context._timeout = -1.0
+                raise AssertionError("the suite's own failure")
+
+    def test_a_reused_context_clears_its_previous_result_and_token(self):
+        client = FakePpk2Client()
+        supply = Ppk2(client, TESTBED)
+        context = supply.measure(timeout=5.0)
+        with context:
+            pass
+        self.assertIsNotNone(context.result)
+        self.assertIsNotNone(context.token)
+        client.errors["start"] = LabAgentError("busy", status=409)
+        with self.assertRaises(Ppk2Conflict):
+            context.__enter__()
+        self.assertIsNone(context.result)
+        self.assertIsNone(context.token)
+
+    def test_mean_between_uses_sample_indices(self):
+        client = FakePpk2Client()
+        client.wait_payload["summary"] = dict(SUMMARY, sample_rate_hz=1000)
+        client.artifact = b"".join(
+            struct.pack("<f", value) for value in (0.0, 100.0, 200.0, 300.0)
+        )
+        supply = Ppk2(client, TESTBED)
+        measurement = supply.measure_for(1.0)
+        measurement._artifacts["raw"]["size"] = 16
+        self.assertAlmostEqual(measurement.mean_between(0.001, 0.003), 150.0)
+
+    def test_mean_between_rounds_window_bounds_up(self):
+        client = FakePpk2Client()
+        client.wait_payload["summary"] = dict(SUMMARY, sample_rate_hz=1000)
+        client.artifact = b"".join(
+            struct.pack("<f", value) for value in (0.0, 100.0, 200.0, 300.0)
+        )
+        measurement = Ppk2(client, TESTBED).measure_for(1.0)
+        measurement._artifacts["raw"]["size"] = 16
+        # The window is [ceil(1.2), ceil(2.8)) = [2, 3), unlike the old
+        # round-to-nearest [1, 3), which would also include sample 1.
+        self.assertAlmostEqual(
+            measurement.mean_between(0.0012, 0.0028), 200.0
+        )
+
+    def test_mean_between_keeps_a_boundary_aligned_to_a_sample(self):
+        client = FakePpk2Client()
+        client.wait_payload["summary"] = dict(SUMMARY, sample_rate_hz=100000)
+        values = [100.0] * 2000
+        values[1700] = 400.0
+        client.artifact = b"".join(
+            struct.pack("<f", value) for value in values
+        )
+        measurement = Ppk2(client, TESTBED).measure_for(1.0)
+        measurement._artifacts["raw"]["size"] = 8000
+        # 0.017 * 100000 is a hair above 1700 in binary floating point; the
+        # window must still start at sample 1700, not 1701.
+        self.assertAlmostEqual(measurement.mean_between(0.017, 0.02), 101.0)
+
+    def test_load_samples_without_a_raw_artifact_raises(self):
+        client = FakePpk2Client()
+        client.wait_payload["artifacts"] = {}
+        measurement = Ppk2(client, TESTBED).measure_for(1.0)
+        with self.assertRaises(Ppk2Error):
+            measurement.load_samples()
+
+    def test_save_csv_rejects_a_non_positive_period(self):
+        measurement = Ppk2(FakePpk2Client(), TESTBED).measure_for(1.0)
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaises(ValueError):
+                measurement.save_csv(
+                    os.path.join(directory, "x.csv"), period_s=0
+                )
+
+    def test_mean_between_rejects_an_empty_window(self):
+        measurement = Ppk2(FakePpk2Client(), TESTBED).measure_for(1.0)
+        with self.assertRaises(ValueError):
+            measurement.mean_between(0.5, 0.5)
+
+    def test_save_csv_writes_period_means(self):
+        client = FakePpk2Client()
+        client.wait_payload["summary"] = dict(SUMMARY, sample_rate_hz=1000)
+        client.artifact = b"".join(
+            struct.pack("<f", value) for value in (0.0, 100.0, 200.0, 300.0)
+        )
+        supply = Ppk2(client, TESTBED)
+        measurement = supply.measure_for(1.0)
+        measurement._artifacts["raw"]["size"] = 16
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "wave.csv")
+            measurement.save_csv(path, period_s=0.002)
+            with open(path, "r", encoding="utf-8") as handle:
+                lines = handle.read().splitlines()
+        self.assertEqual(lines[0], "time_s,current_ua")
+        self.assertEqual(len(lines), 3)
+        self.assertAlmostEqual(float(lines[1].split(",")[1]), 50.0)
+        self.assertAlmostEqual(float(lines[2].split(",")[1]), 250.0)
+
+    def test_save_csv_keeps_a_trailing_partial_period(self):
+        client = FakePpk2Client()
+        client.wait_payload["summary"] = dict(
+            SUMMARY, sample_rate_hz=1000, samples=5, expected_samples=5
+        )
+        client.artifact = b"".join(
+            struct.pack("<f", value)
+            for value in (0.0, 100.0, 200.0, 300.0, 400.0)
+        )
+        measurement = Ppk2(client, TESTBED).measure_for(1.0)
+        measurement._artifacts["raw"]["size"] = 20
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "wave.csv")
+            measurement.save_csv(path, period_s=0.002)
+            with open(path, "r", encoding="utf-8") as handle:
+                lines = handle.read().splitlines()
+        self.assertEqual(lines[0], "time_s,current_ua")
+        self.assertEqual(len(lines), 4)
+        self.assertEqual(lines[3], "0.004000,400.000")
+
+    def test_save_csv_writes_a_capture_shorter_than_one_period(self):
+        client = FakePpk2Client()
+        client.wait_payload["summary"] = dict(
+            SUMMARY, sample_rate_hz=1000, samples=4, expected_samples=4
+        )
+        client.artifact = b"".join(
+            struct.pack("<f", value) for value in (0.0, 100.0, 200.0, 300.0)
+        )
+        measurement = Ppk2(client, TESTBED).measure_for(1.0)
+        measurement._artifacts["raw"]["size"] = 16
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "wave.csv")
+            measurement.save_csv(path, period_s=0.010)
+            with open(path, "r", encoding="utf-8") as handle:
+                lines = handle.read().splitlines()
+        self.assertEqual(lines[0], "time_s,current_ua")
+        self.assertEqual(len(lines), 2)
+        fields = lines[1].split(",")
+        self.assertEqual(fields[0], "0.000000")
+        self.assertAlmostEqual(float(fields[1]), 150.0)
+
+
+class TestErrorTranslation(SdkTestCase):
+    def test_codes_win_over_status(self):
+        cases = [
+            (LabAgentError("x", status=404), Ppk2Unavailable),
+            (LabAgentError("x", status=404, code="token_not_found"), Ppk2NotFound),
+            (LabAgentError("x", status=503, code="capture_failed"), Ppk2CaptureError),
+            (LabAgentError("x", status=503), Ppk2Unavailable),
+            (LabAgentError("x", status=501), Ppk2Unavailable),
+            (LabAgentError("x", status=408), Ppk2Timeout),
+            (LabAgentError("x", status=409), Ppk2Conflict),
+            (LabAgentError("x", status=400, code="capability"), Ppk2Capability),
+            (
+                LabAgentError("x", code=TRANSPORT_ERROR_CODE),
+                Ppk2Unavailable,
+            ),
+            (LabAgentError("x", status=400), Ppk2Error),
+        ]
+        for error, expected in cases:
+            with self.subTest(error=error, expected=expected):
+                self.assertIsInstance(translate_error(error), expected)
+
+
+class TestFixtureNameIsReserved(SdkTestCase):
+    def test_an_instrument_may_not_take_the_ppk2_name(self):
+        self.assertIn("ppk2", registry.RESERVED_NAMES)
+        with self.assertRaises(ValueError):
+            registry.register_instrument("ppk2", object)
+
+
+class _Ppk2Stub(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *_args):
+        pass
+
+    def do_GET(self):  # noqa: N802 - name fixed by the base class
+        paths = getattr(self.server, "paths", None)
+        if paths is not None:
+            paths.append(self.path)
+        if self.path == "/testbed/tb_01/ppk2/capabilities":
+            body = json.dumps(CAPABILITIES).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if self.path.startswith(
+            "/testbed/tb_01/ppk2/measure/tok/artifact?"
+        ):
+            body = json.dumps(
+                {
+                    "name": "raw",
+                    "size": 16,
+                    "offset": 8,
+                    "length": 4,
+                    "data": base64.b64encode(b"\x01\x02\x03\x04").decode(
+                        "ascii"
+                    ),
+                }
+            ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        self.send_response(404)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+
+class TestAgentClientRoutes(SdkTestCase):
+    def test_the_artifact_request_is_url_encoded_and_decoded(self):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _Ppk2Stub)
+        server.paths = []
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        host, port = server.server_address
+
+        client = LabAgentClient(f"http://{host}:{port}")
+        data = client.ppk2_artifact("tb_01", "tok", "raw", 8, 4)
+        self.assertEqual(data, b"\x01\x02\x03\x04")
+        self.assertEqual(
+            server.paths[-1],
+            "/testbed/tb_01/ppk2/measure/tok/artifact"
+            "?name=raw&offset=8&length=4",
+        )
+
+    def test_non_finite_values_are_refused_before_sending(self):
+        client = LabAgentClient("http://127.0.0.1:1")
+        for value in (math.inf, -math.inf, math.nan):
+            with self.subTest(value=value):
+                with mock.patch.object(client, "_request") as request:
+                    with self.assertRaises(ValueError):
+                        client.ppk2_cycle(TESTBED, value)
+                    with self.assertRaises(ValueError):
+                        client.ppk2_measure_start(TESTBED, "idle", value)
+                    request.assert_not_called()
+
+
+@unittest.skipUnless(HAVE_PYTEST, "pytest is not installed in this interpreter")
+class TestPpk2Fixture(SdkTestCase):
+    """The fixture's failure mode, driven through a real pytest process."""
+
+    def run_suite(
+        self,
+        body: str,
+        declared: str = "[]",
+        agent_url: str = "http://127.0.0.1:1",
+        connection: bool = True,
+        duts_file: bool = False,
+    ):
+        self.write("suite/test_ppk2.py", body)
+        env = dict(os.environ)
+        env["PYTHONPATH"] = TOOLS_DIR + (
+            os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else ""
+        )
+        env.pop(ENV_DUTS_FILE, None)
+        if duts_file:
+            env[ENV_DUTS_FILE] = os.path.join(self.root, "duts.json")
+        if connection:
+            env[ENV_AGENT_URL] = agent_url
+            env[ENV_TESTBED_ID] = "tb_01"
+        else:
+            env.pop(ENV_AGENT_URL, None)
+            env.pop(ENV_TESTBED_ID, None)
+        env[ENV_FIXTURES] = declared
+        env["PYTHONIOENCODING"] = "utf-8"
+        env["PYTHONUTF8"] = "1"
+        completed = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pytest",
+                os.path.join(self.root, "suite"),
+                "-p",
+                "sdk_test.pytest_plugin",
+                "-p",
+                "no:cacheprovider",
+                "-q",
+            ],
+            cwd=self.root,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=120,
+            check=False,
+        )
+        return completed.returncode, (completed.stdout or "") + (completed.stderr or "")
+
+    def test_an_undeclared_fixture_is_an_error_not_a_skip(self):
+        code, output = self.run_suite(
+            "def test_power(ppk2):\n    raise AssertionError('unreachable')\n"
+        )
+        self.assertNotEqual(code, 0, output)
+        self.assertNotIn("skipped", output.lower())
+        self.assertIn("ppk2", output)
+        self.assertIn("did not declare", output)
+
+    def test_a_supported_agent_yields_the_client(self):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _Ppk2Stub)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        host, port = server.server_address
+
+        code, output = self.run_suite(
+            "def test_power(ppk2):\n"
+            "    assert ppk2.capabilities().supported\n",
+            declared='["ppk2"]',
+            agent_url=f"http://{host}:{port}",
+        )
+        self.assertEqual(code, 0, output)
+        self.assertIn("1 passed", output)
+
+    def test_a_parameterised_fixture_is_an_error(self):
+        code, output = self.run_suite(
+            "def test_power(ppk2):\n    pass\n", declared='["ppk2:measure"]'
+        )
+        self.assertNotEqual(code, 0, output)
+        self.assertIn("takes no capability", output)
+
+    def test_a_missing_connection_is_an_error_not_a_skip(self):
+        code, output = self.run_suite(
+            "def test_power(ppk2):\n"
+            "    raise AssertionError('unreachable')\n",
+            declared='["ppk2"]',
+            connection=False,
+        )
+        self.assertNotEqual(code, 0, output)
+        self.assertNotIn("skipped", output.lower())
+        self.assertIn("ppk2", output)
+        self.assertIn(ENV_AGENT_URL, output)
+        self.assertIn(ENV_TESTBED_ID, output)
+
+    def test_a_paired_run_cannot_resolve_a_host_fixture(self):
+        code, output = self.run_suite(
+            "def test_power(ppk2):\n"
+            "    raise AssertionError('unreachable')\n",
+            declared='["ppk2"]',
+            connection=False,
+            duts_file=True,
+        )
+        self.assertNotEqual(code, 0, output)
+        self.assertNotIn("skipped", output.lower())
+        self.assertIn("ppk2", output)
+        self.assertIn("paired run", output)
+
+
+if __name__ == "__main__":
+    unittest.main()
