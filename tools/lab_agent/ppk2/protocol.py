@@ -7,7 +7,9 @@ and the frame layout follow the device's behaviour (implementation guide
 sections 2.2-2.5); the decoder reproduces the vendor tool's spike and
 range-change filtering sample by sample, because the filtered series is what
 the summaries are defined on -- dropping the filter biases fast transients
-high.
+high. The open-source ``ppk2-api`` 0.9.2 was read as a behavioural
+reference for that filter; no code or comments were copied from it, and
+it is not a dependency (GPLv2).
 
 The calibration is read from the device and never guessed: a device whose
 metadata does not reach ``END`` is not a PPK2 data port.
