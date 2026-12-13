@@ -26,6 +26,7 @@ from lab_agent.errors import LabAgentError
 from lab_agent.errors import RelayNotAvailable
 from lab_agent.errors import TestbedError
 from lab_agent.errors import TransportError
+from lab_agent.ppk2.base import PPK2_FIXTURE
 from lab_agent.testbed import LabManager
 from lab_agent.testbed import allocate_request_from_mapping
 
@@ -151,6 +152,147 @@ class TestAllocation(LabTestCase):
         with self.assertRaises(TestbedError) as caught:
             manager.get("no_such_testbed")
         self.assertIn("tb_01", str(caught.exception))  # says what does exist
+
+
+class _BlockingClaimService:
+    """A supply whose power-up blocks, so the initialisation window is real."""
+
+    def __init__(self) -> None:
+        self.port = None
+        self.claim_entered = threading.Event()
+        self.claim_release = threading.Event()
+
+    def capabilities(self):
+        return {"supported": True}
+
+    def status(self):
+        return {"port": self.port}
+
+    def claim(self):
+        self.port = "COM7"
+        self.claim_entered.set()
+        self.claim_release.wait(5.0)
+
+    def release_claim(self):
+        self.port = None
+
+    def shutdown(self):
+        self.port = None
+
+
+class TestManagerDoesNotHoldTheBenchDuringAPowerUp(LabTestCase):
+    """One board's power-up must not stall the rest of the bench.
+
+    Bringing a PPK2 bench up waits for the supply to enumerate -- up to 15 s --
+    so the manager decides and reserves under its lock but claims the runtime
+    outside it. The reservation is what keeps a concurrent request off the
+    board in between.
+    """
+
+    CONFIG = """
+    runner:
+      name: test-runner
+      host: 127.0.0.1
+      port: 0
+      console_poll: 0.01
+
+    testbed:
+      - id: tb_a
+        platform: sf32lb52-lcd_n16r8
+        console:
+          port: COM13
+        connections:
+          - fixture: ppk2
+            ppk2:
+              port: COM7
+              voltage_mv: 3300
+
+      - id: tb_b
+        platform: eh-lb563
+        console:
+          port: COM30
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.service = _BlockingClaimService()
+        self.addCleanup(self.service.claim_release.set)
+        self.manager = LabManager(
+            self.make_config(self.CONFIG),
+            sdk_root=self.root,
+            host_factories={PPK2_FIXTURE: lambda testbed: self.service},
+        )
+        self.addCleanup(self.manager.shutdown)
+
+    @staticmethod
+    def request(testbed_id: str, fixtures=None, holder=None):
+        role = {"role": "dut", "testbed_id": testbed_id}
+        if fixtures:
+            role["fixtures"] = list(fixtures)
+        body = {"roles": [role]}
+        if holder is not None:
+            body["holder"] = holder
+        return allocate_request_from_mapping(body)
+
+    def start_in_background(self, target):
+        errors = []
+
+        def run():
+            try:
+                target()
+            except Exception as exc:  # noqa: BLE001 - asserted by the caller
+                errors.append(exc)
+
+        worker = threading.Thread(target=run)
+        worker.start()
+        self.addCleanup(worker.join, 5.0)
+        return worker, errors
+
+    def test_another_board_allocates_while_one_power_up_blocks(self):
+        worker, errors = self.start_in_background(
+            lambda: self.manager.allocate(self.request("tb_a", [PPK2_FIXTURE]))
+        )
+        self.assertTrue(
+            self.service.claim_entered.wait(2.0), "the claim never started"
+        )
+
+        # The timing measurement has to be the first manager call made while
+        # the power-up is blocked: a manager lock held across the power-up would
+        # show up here as a multi-second wait.
+        started = time.monotonic()
+        allocation = self.manager.allocate(self.request("tb_b"))
+        elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 1.0, f"the other board waited {elapsed:.2f}s")
+        self.assertEqual(list(allocation.duts), ["dut"])
+
+        # The board being initialised is reserved, not free.
+        with self.assertRaises(AllocationError):
+            self.manager.allocate(self.request("tb_a", [PPK2_FIXTURE]))
+
+        self.service.claim_release.set()
+        worker.join(5.0)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(self.manager.get("tb_a").holder, "anonymous")
+
+    def test_taking_a_lease_does_not_stall_the_next_boards_allocation(self):
+        worker, errors = self.start_in_background(
+            lambda: self.manager.acquire_debug_lease("tb_a", "cli-1")
+        )
+        self.assertTrue(
+            self.service.claim_entered.wait(2.0), "the claim never started"
+        )
+
+        started = time.monotonic()
+        self.manager.allocate(self.request("tb_b"))
+        elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 1.0, f"the other board waited {elapsed:.2f}s")
+
+        self.service.claim_release.set()
+        worker.join(5.0)
+        self.assertEqual(errors, [])
+        lease = self.manager.get("tb_a").debug_lease_info()
+        self.assertEqual(lease["holder"], "cli-1")
 
 
 class TestCapabilityMatching(LabTestCase):

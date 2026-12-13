@@ -459,6 +459,55 @@ class TestPortArbitration(LabTestCase):
         self.assertEqual(opened, [])
 
 
+class TestRuntimeRegistration(LabTestCase):
+    def test_an_explicit_port_is_reserved_from_construction(self):
+        from lab_agent.testbed import TestBedRuntime
+
+        testbed = self.make_config(EXPLICIT_CONFIG).testbeds[0]
+        runtime = TestBedRuntime(testbed)
+        self.addCleanup(runtime.host_shutdown)
+        self.assertIn(registry.normalize_port("COM7"), registry.reserved())
+
+        runtime.host_shutdown()
+        self.assertEqual(registry.reserved(), ())
+
+    def test_claim_registers_both_interfaces_and_replug_replaces_them(self):
+        from lab_agent.testbed import TestBedRuntime
+
+        config = self.make_config(CONFIG)
+        ppk2 = FakePpk2Service()
+        runtime = TestBedRuntime(
+            config.testbeds[0],
+            host_factories={PPK2_FIXTURE: lambda testbed: ppk2},
+        )
+        self.addCleanup(runtime.host_shutdown)
+        runtime.allocate("holder", [PPK2_FIXTURE])
+
+        usb = UsbHostService(
+            FakeUsbBackend(
+                [
+                    UsbDevice(
+                        key="k",
+                        com_ports=(
+                            ComPort("COM7"),
+                            ComPort("COM8"),
+                            ComPort("COM9"),
+                        ),
+                    )
+                ]
+            ),
+            serial_factory=lambda port, baud: FakeSerialHandle(),
+        )
+        self.addCleanup(usb.close_all)
+        with self.assertRaises(UsbHostPortForbidden):
+            usb.open_serial("k", "COM8")
+
+        ppk2.ports = ("COM9", "COM10")
+        runtime.host_call(PPK2_FIXTURE, lambda service: None)
+        self.assertEqual(usb.open_serial("k", "COM7")["port"], "COM7")
+        with self.assertRaises(UsbHostPortForbidden):
+            usb.open_serial("k", "COM9")
+
 
 class TestServiceReservedPorts(LabTestCase):
     def test_all_interfaces_and_the_open_port_are_returned(self):

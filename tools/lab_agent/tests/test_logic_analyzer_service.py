@@ -32,6 +32,7 @@ from lab_agent.logic_analyzer import LogicAnalyzerUnsupported
 from lab_agent.logic_analyzer import UnsupportedLogicAnalyzer
 from lab_agent.logic_analyzer import create_service
 from lab_agent.logic_analyzer import parse_la_options
+from lab_agent.logic_analyzer.base import LA_FIXTURE
 
 LA_CONFIG = """
 runner:
@@ -608,20 +609,22 @@ class TestRuntimeWiring(LabTestCase):
         self.manager = LabManager(
             self.config,
             sdk_root=self.root,
-            la_factory=lambda testbed: LogicAnalyzerService(
-                self.backend,
-                OPTIONS,
-                testbed_id=testbed.id,
-                artifact_dir=os.path.join(self.root, "artifacts"),
-            ),
+            host_factories={
+                LA_FIXTURE: lambda testbed: LogicAnalyzerService(
+                    self.backend,
+                    OPTIONS,
+                    testbed_id=testbed.id,
+                    artifact_dir=os.path.join(self.root, "artifacts"),
+                )
+            },
         )
         self.addCleanup(self.manager.shutdown)
 
     def test_capabilities_are_ungated_but_arm_needs_the_allocation(self):
         runtime = self.manager.get("tb_la")
-        self.assertTrue(runtime.la_capabilities()["supported"])
+        self.assertTrue(runtime.host_capabilities(LA_FIXTURE)["supported"])
         with self.assertRaises(LogicAnalyzerNotAllocated):
-            runtime.la_for_request()
+            runtime.host_for_request(LA_FIXTURE)
 
     def test_allocation_and_fixture_gate_the_analyzer(self):
         allocate_one(
@@ -629,12 +632,14 @@ class TestRuntimeWiring(LabTestCase):
             role={"platform": "sf32lb52-lcd_n16r8", "fixtures": ["logic_analyzer"]},
         )
         runtime = self.manager.get("tb_la")
-        self.assertTrue(runtime.la_for_request().capabilities()["supported"])
+        self.assertTrue(
+            runtime.host_for_request(LA_FIXTURE).capabilities()["supported"]
+        )
         self.manager.release("tb_la")
 
         allocate_one(self.manager, role={"platform": "sf32lb52-lcd_n16r8"})
         with self.assertRaises(LogicAnalyzerFixtureNotRequested):
-            self.manager.get("tb_la").la_for_request()
+            self.manager.get("tb_la").host_for_request(LA_FIXTURE)
 
     def test_release_stops_captures_and_shutdown_closes_them(self):
         allocate_one(
@@ -642,7 +647,7 @@ class TestRuntimeWiring(LabTestCase):
             role={"platform": "sf32lb52-lcd_n16r8", "fixtures": ["logic_analyzer"]},
         )
         runtime = self.manager.get("tb_la")
-        service = runtime.la_for_request()
+        service = runtime.host_for_request(LA_FIXTURE)
         service.arm(
             {"channels": ["D0"], "samplerate": 1000, "time_s": 0.5}
         )

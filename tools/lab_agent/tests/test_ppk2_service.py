@@ -995,6 +995,35 @@ class TestOwnership(ServiceTestCase):
             second.claim()
         self.assertEqual(backend.calls.count("open"), 1)
 
+    def test_the_declared_ppk2_port_is_reserved_in_the_registry(self):
+        # The constructor's fixed forbidden set is consoles only; a PPK2's
+        # ports live in the process-wide registry, so usb_host sees even an
+        # ``auto`` device's interfaces once a claim has resolved them.
+        from lab_agent.ppk2 import registry
+        from lab_agent.testbed import TestBedRuntime
+
+        registry.reset()
+        self.addCleanup(registry.reset)
+        testbed = self.make_config(CONFIG).testbeds[0]
+        self.assertNotIn("COM7", forbidden_ports(testbed))
+        runtime = TestBedRuntime(testbed)
+        self.addCleanup(runtime.host_shutdown)
+        self.assertIn(registry.normalize_port("COM7"), registry.reserved())
+
+        class FakeUsbBackend:
+            def capabilities(self):
+                return {"supported": True}
+
+            def enumerate(self):
+                return [UsbDevice(key="k", com_ports=(ComPort("COM7"),))]
+
+            def volumes(self):
+                return []
+
+        service = UsbHostService(FakeUsbBackend(), UsbHostOptions())
+        with self.assertRaises(UsbHostPortForbidden):
+            service.open_serial("k", "COM7")
+
     def test_capture_tokens_are_redacted_in_logs_but_start_is_not(self):
         self.assertEqual(
             _redact_tokens("/testbed/tb_01/ppk2/measure/start"),
@@ -1747,6 +1776,83 @@ testbed:
         connection = config.testbeds[0].connections[0]
         self.assertIsNone(connection.options["ppk2"]["backend"])
 
+    def test_two_ppk2_connections_are_refused(self):
+        duplicate = CONFIG.replace(
+            "          voltage_mv: 3300\n",
+            "          voltage_mv: 3300\n"
+            "      - fixture: ppk2\n"
+            "        ppk2:\n"
+            "          port: COM9\n"
+            "          voltage_mv: 3300\n",
+        )
+        with self.assertRaises(ConfigError) as caught:
+            self.make_config(duplicate)
+        self.assertIn("more than once", str(caught.exception))
+
+    def test_a_ppk2_fixture_with_a_parameter_suffix_is_refused(self):
+        for value in ("ppk2:xxx", "ppk2@bench"):
+            with self.subTest(value=value):
+                with self.assertRaises(ConfigError) as caught:
+                    self.make_config(
+                        CONFIG.replace("- fixture: ppk2", f"- fixture: {value}")
+                    )
+                self.assertIn("takes no capability", str(caught.exception))
+
+    def test_a_ppk2_port_that_is_the_main_console_is_refused(self):
+        with self.assertRaises(ConfigError) as caught:
+            self.make_config(CONFIG.replace("port: COM7", "port: com13"))
+        message = str(caught.exception)
+        self.assertIn("ppk2.port", message)
+        self.assertIn("console.port", message)
+
+    def test_a_ppk2_port_that_is_a_named_console_is_refused(self):
+        conflicting = """
+testbed:
+  - id: tb_01
+    platform: sf32lb52-lcd_n16r8
+    console:
+      port: COM13
+    consoles:
+      - {name: lcpu, port: COM15}
+    connections:
+      - fixture: ppk2
+        ppk2:
+          port: COM15
+          voltage_mv: 3300
+"""
+        with self.assertRaises(ConfigError) as caught:
+            self.make_config(conflicting)
+        message = str(caught.exception)
+        self.assertIn("ppk2.port", message)
+        self.assertIn("consoles[lcpu].port", message)
+
+    def test_a_ppk2_port_that_is_the_sftool_port_is_refused(self):
+        conflicting = """
+testbed:
+  - id: tb_01
+    platform: sf32lb52-lcd_n16r8
+    console:
+      port: COM13
+    flash:
+      method: sftool
+      port: COM17
+    connections:
+      - fixture: ppk2
+        ppk2:
+          port: COM17
+          voltage_mv: 3300
+"""
+        with self.assertRaises(ConfigError) as caught:
+            self.make_config(conflicting)
+        message = str(caught.exception)
+        self.assertIn("ppk2.port", message)
+        self.assertIn("flash.port", message)
+
+    def test_an_auto_ppk2_port_skips_the_conflict_check(self):
+        config = self.make_config(CONFIG.replace("port: COM7", "port: auto"))
+        connection = config.testbeds[0].connections[0]
+        self.assertEqual(connection.options["ppk2"]["port"], "auto")
+
     def test_unknown_keys_of_other_types_are_reported_as_strings(self):
         with self.assertRaises(ConfigError) as caught:
             parse_ppk2_options(
@@ -1770,20 +1876,22 @@ class TestRuntimeWiring(LabTestCase):
         self.manager = LabManager(
             config,
             sdk_root=self.root,
-            ppk2_factory=lambda testbed: Ppk2Service(
-                self.backend,
-                Ppk2Options(port="COM7", voltage_mv=3300),
-                testbed_id=testbed.id,
-                artifact_dir=self.artifacts,
-            ),
+            host_factories={
+                PPK2_FIXTURE: lambda testbed: Ppk2Service(
+                    self.backend,
+                    Ppk2Options(port="COM7", voltage_mv=3300),
+                    testbed_id=testbed.id,
+                    artifact_dir=self.artifacts,
+                )
+            },
         )
         self.addCleanup(self.manager.shutdown)
 
     def test_capabilities_are_ungated_but_commands_need_the_allocation(self):
         runtime = self.manager.get("tb_01")
-        self.assertTrue(runtime.ppk2_capabilities()["supported"])
+        self.assertTrue(runtime.host_capabilities(PPK2_FIXTURE)["supported"])
         with self.assertRaises(Ppk2NotAllocated):
-            runtime.ppk2_for_request()
+            runtime.host_for_request(PPK2_FIXTURE)
 
     def test_allocation_powers_the_board_and_release_powers_it_off(self):
         runtime = allocate_one(
@@ -1792,7 +1900,7 @@ class TestRuntimeWiring(LabTestCase):
         )
         self.assertIn("open", self.backend.calls)
         self.assertEqual(self.backend.calls[-1], "on")
-        self.assertTrue(runtime.ppk2_for_request().status()["powered"])
+        self.assertTrue(runtime.host_for_request(PPK2_FIXTURE).status()["powered"])
         self.manager.release("tb_01")
         self.assertFalse(self.backend.powered)
         self.assertNotIn("close", self.backend.calls)
@@ -1802,7 +1910,7 @@ class TestRuntimeWiring(LabTestCase):
     def test_a_run_that_did_not_request_the_fixture_cannot_drive_it(self):
         allocate_one(self.manager, role={"platform": "sf32lb52-lcd_n16r8"})
         with self.assertRaises(Ppk2FixtureNotRequested):
-            self.manager.get("tb_01").ppk2_for_request()
+            self.manager.get("tb_01").host_for_request(PPK2_FIXTURE)
 
     def test_shutdown_closes_the_supply_port(self):
         allocate_one(
@@ -1855,12 +1963,14 @@ class TestRuntimeWiring(LabTestCase):
         manager = LabManager(
             self.config,
             sdk_root=self.root,
-            ppk2_factory=lambda testbed: Ppk2Service(
-                FailingOpenBackend(),
-                Ppk2Options(port="COM8", voltage_mv=3300),
-                testbed_id=testbed.id,
-                artifact_dir=self.artifacts,
-            ),
+            host_factories={
+                PPK2_FIXTURE: lambda testbed: Ppk2Service(
+                    FailingOpenBackend(),
+                    Ppk2Options(port="COM8", voltage_mv=3300),
+                    testbed_id=testbed.id,
+                    artifact_dir=self.artifacts,
+                )
+            },
         )
         self.addCleanup(manager.shutdown)
         with self.assertRaises(Ppk2Unavailable):

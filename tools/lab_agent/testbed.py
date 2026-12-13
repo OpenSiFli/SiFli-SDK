@@ -23,6 +23,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import itertools
+import logging
 import math
 import os
 import threading
@@ -31,9 +32,11 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from dataclasses import field
 from typing import Any
+from typing import Callable
 from typing import Dict
 from typing import Iterator
 from typing import List
+from typing import Mapping
 from typing import Optional
 from typing import Tuple
 
@@ -58,33 +61,23 @@ from .errors import TestbedError
 from .errors import TransportError
 from .fixture_drivers import driver_for
 from .firmware import FirmwareStore
-from .logic_analyzer import LogicAnalyzerService
-from .logic_analyzer import create_service as create_la_service
-from .logic_analyzer.base import LA_FIXTURE
-from .logic_analyzer.base import la_connection
-from .logic_analyzer.errors import LogicAnalyzerFixtureNotRequested
-from .logic_analyzer.errors import LogicAnalyzerNotAllocated
-from .ppk2 import Ppk2Service
-from .ppk2 import create_service as create_ppk2_service
+from .host_capabilities import HOST_CAPABILITIES
+from .host_capabilities import HostCapability
+from .ppk2 import registry as ppk2_registry
 from .ppk2.base import PPK2_FIXTURE
-from .ppk2.base import ppk2_connection
-from .ppk2.errors import Ppk2FixtureNotRequested
-from .ppk2.errors import Ppk2NotAllocated
+from .ppk2.base import ppk2_declared_ports
 from .transport.jlink import JLinkTransport
 from .transport.serial import SerialTransport
 from .transport.sftool import SftoolTransport
 from .transport.sftool import uart_port_key
-from .usb_host import UsbHostService
-from .usb_host import create_service
-from .usb_host.base import USB_HOST_FIXTURE
-from .usb_host.errors import UsbHostFixtureNotRequested
-from .usb_host.errors import UsbHostNotAllocated
-from .usb_host.service import usb_host_connection
 
 from sdk_test.platforms import jlink_device
 from sdk_test.version import PROTOCOL
 from sdk_test.version import package_root
 from sdk_test.version import revision
+
+#: Shares the agent's logger, configured by the runner entry point.
+logger = logging.getLogger("lab_agent")
 
 #: How long a debug lease lives when the client does not say, in seconds.
 DEFAULT_DEBUG_LEASE_TTL = 30 * 60.0
@@ -246,19 +239,58 @@ def _requests_fixture(entries: List[str], name: str) -> bool:
     return False
 
 
-@dataclass(frozen=True)
-class _HostGate:
-    """One host capability's allocation gate.
+def _wires(testbed: TestBed, name: str) -> bool:
+    """Whether the testbed's binding declares the fixture ``name``."""
+    return any(connection.fixture.name == name for connection in testbed.connections)
 
-    The three checks -- the testbed is held, the binding wires the capability,
-    and this allocation requested it -- are the same for every host capability;
-    only the exception classes differ, so each capability names its own pair.
+
+class _HostSlot:
+    """One host capability's per-testbed state: its locks, service and factory.
+
+    The service is built lazily, so a testbed whose tests never ask for a
+    capability never pays for opening it. ``lock`` spans building, every gated
+    command and teardown, which is what keeps a release from interleaving with a
+    command that started just before it.
+
+    ``prepare_lock`` serializes the capability's ``prepare`` hook and is held
+    *instead of* ``lock`` while that hook runs, because the hook may read
+    another capability's ports and therefore has to take that capability's
+    ``lock``: holding two of them would be a second lock order to reason about.
+    It is reentrant so a hook that goes back through the runtime for its own
+    capability cannot deadlock -- it would only see the service that is already
+    built.
     """
 
-    fixture: str
-    wired: bool
-    not_allocated: type
-    not_requested: type
+    def __init__(
+        self,
+        testbed: TestBed,
+        capability: HostCapability,
+        factory: Optional[Callable[[TestBed], Any]] = None,
+    ) -> None:
+        self.testbed = testbed
+        self.capability = capability
+        self.lock = threading.Lock()
+        self.prepare_lock = threading.RLock()
+        self.service: Optional[Any] = None
+        #: Whether this service has run its ``prepare`` hook. A hook that raises
+        #: leaves it false, so the next caller retries -- preparation only
+        #: updates state, so a retry is safe.
+        self.prepared = False
+        #: True while the hook runs. The hook itself may come back through the
+        #: runtime for this capability; that must see the service it was given
+        #: rather than re-enter the hook.
+        self.preparing = False
+        self.factory = factory or capability.create_service
+
+    def built(self) -> Any:
+        """The service, building it on first use. Caller holds ``lock``."""
+        if self.service is None:
+            self.service = self.factory(self.testbed)
+        return self.service
+
+    def existing(self) -> Optional[Any]:
+        """The service if it was built, or ``None``. Caller holds ``lock``."""
+        return self.service
 
 
 def resolve_jlink_device(
@@ -459,10 +491,8 @@ class TestBedRuntime:
         jlink_factory: Optional[Callable[[TestBed, RunnerSettings], JLinkTransport]] = None,
         firmware_root: Optional[str] = None,
         fixture_console_factory: Optional[Callable[[TestBed, Any], Any]] = None,
-        usb_host_factory: Optional[Callable[[TestBed], UsbHostService]] = None,
         named_console_factory: Optional[Callable[[TestBed, str], Any]] = None,
-        ppk2_factory: Optional[Callable[[TestBed], Ppk2Service]] = None,
-        la_factory: Optional[Callable[[TestBed], LogicAnalyzerService]] = None,
+        host_factories: Optional[Mapping[str, Callable[[TestBed], Any]]] = None,
     ) -> None:
         self.testbed = testbed
         self.settings = settings or RunnerSettings()
@@ -473,6 +503,12 @@ class TestBedRuntime:
         #: for it instead of starting a second teardown on the same hardware.
         self._release_lock = threading.Lock()
         self._holder: Optional[str] = None
+        #: Increments whenever the board changes hands: an allocation published
+        #: or cleared, a debug lease taken, released or found expired. A command
+        #: that queued for a lock while its claim was live compares the value it
+        #: saw at the first gate, so it cannot act on a claim it no longer
+        #: belongs to. Read and written under ``_lock``.
+        self._claim_generation = 0
         #: A debug client's expiring claim. Kept apart from ``_holder`` so a
         #: debug session and a test allocation can never be live together:
         #: each refuses to be taken while the other holds the board.
@@ -521,10 +557,11 @@ class TestBedRuntime:
         #: to someone else. It is re-entrant because a release's cleanup calls
         #: the console/fixture helpers, which also take it.
         #:
-        #: Lock order: ``_op_lock`` first, then ``_lock``, ``_probe_lock`` or a
-        #: console/fixture lock; nothing acquires ``_op_lock`` while holding one
-        #: of those. ``_probe_lock`` may be held while ``jlink()`` takes
-        #: ``_lock`` to cache the transport; no path takes them the other way.
+        #: Lock order: ``_op_lock`` first, then ``_lock``, ``_probe_lock``, a
+        #: console/fixture lock or a host capability's slot lock; nothing
+        #: acquires ``_op_lock`` while holding one of those. ``_probe_lock``
+        #: may be held while ``jlink()`` takes ``_lock`` to cache the
+        #: transport; no path takes them the other way.
         self._op_lock = threading.RLock()
         #: Serializes every operation that drives the debug probe. The HTTP
         #: server answers on a thread per request, and a read, a reset and a
@@ -538,34 +575,27 @@ class TestBedRuntime:
         #: before a release can finish after it and leave a serial port held on
         #: a testbed nobody owns.
         self._fixture_lock = threading.Lock()
-        #: Serializes opening and closing named DUT consoles against each other:
-        #: ``transport.open()`` blocks, so without it two opens could both start
-        #: a stream for one name, and a close's ``stop()`` could race an open.
-        #: It does not stop an open that begins after ``release()`` has already
-        #: closed the streams -- the console routes carry no claim identity, so
-        #: that open can still start and register a stream on a testbed nobody
-        #: owns. Named consoles deliberately need no allocation (the main
-        #: console always behaved this way); closing the window fully would need
-        #: the client to send its claim, i.e. a protocol addition.
         self._dut_console_lock = threading.Lock()
-        #: Serializes creation of the USB host service and its teardown. The
-        #: service is built lazily: a testbed whose tests never ask for USB
-        #: never pays for an enumeration, and a non-Windows agent only reports
-        #: ``supported: false`` when someone actually asks.
-        self._usb_lock = threading.Lock()
-        self._usb_host_service: Optional[UsbHostService] = None
-        self._usb_host_factory = usb_host_factory or create_service
-        #: Serializes creation of the PPK2 service, its claim/release and every
-        #: command that reaches the device. The service keeps the serial port
-        #: open across allocations, so this lock also spans teardown.
-        self._ppk2_lock = threading.Lock()
-        self._ppk2_service: Optional[Ppk2Service] = None
-        self._ppk2_factory = ppk2_factory or create_ppk2_service
-        #: Serializes creation of the analyzer service and every capture
-        #: command. A capture is a subprocess; teardown must not race it.
-        self._la_lock = threading.Lock()
-        self._la_service: Optional[LogicAnalyzerService] = None
-        self._la_factory = la_factory or create_la_service
+        #: One slot per host-side capability, keyed by its fixture name. The
+        #: slot owns that capability's lock, its lazily built service and the
+        #: factory behind it; which capabilities exist, and what their lifecycle
+        #: hooks are called, comes from :data:`HOST_CAPABILITIES`.
+        self._hosts: Dict[str, _HostSlot] = {
+            capability.name: _HostSlot(
+                testbed, capability, (host_factories or {}).get(capability.name)
+            )
+            for capability in HOST_CAPABILITIES
+        }
+        for name in host_factories or {}:
+            if name not in self._hosts:
+                # A factory for a capability the table does not know would be
+                # silently ignored, and the test injecting it would then be
+                # exercising the real hardware.
+                raise ValueError(
+                    f'host factory "{name}" does not name a host capability '
+                    f"({', '.join(self._hosts)})"
+                )
+
         #: Firmware uploaded for this board. Keyed by the package's own digest,
         #: and told which platform it serves so it can refuse an image built for
         #: a different board -- a wrong-platform image flashes perfectly well.
@@ -586,6 +616,11 @@ class TestBedRuntime:
         self._fixture_console_factory = fixture_console_factory or _default_fixture_console
         self._named_console_factory = named_console_factory or _default_named_console
         self._jlink_factory = jlink_factory
+        # The binding's explicit PPK2 port is reserved from construction; the
+        # ``auto`` device's interfaces are added once a claim has resolved it.
+        ppk2_registry.declare(
+            testbed.id, ppk2_declared_ports(testbed)
+        )
 
     # -- allocation ----------------------------------------------------------
 
@@ -639,6 +674,9 @@ class TestBedRuntime:
         lease = self._debug_lease
         if lease is not None and lease.expires_at <= now:
             self._debug_lease = None
+            # An expiry is a release nobody asked for: a command that queued
+            # under this lease must not reach whatever holds the board next.
+            self._claim_generation += 1
             self._debug_cleaning = True
             return None
         return lease
@@ -691,6 +729,15 @@ class TestBedRuntime:
         failures.extend(
             self._close_stream_map(self._fixture_consoles, self._fixture_lock)
         )
+        # The host capabilities' phase 1: the lease is what powered the bench
+        # (a PPK2 has no other supply), so letting it go drops power as well. A
+        # failure joins the same retry policy as the streams -- the flag stays
+        # set, because handing the board out with its DUT still powered is the
+        # failure this cleanup exists to stop.
+        try:
+            self.host_release(phase=1)
+        except BaseException as exc:  # noqa: BLE001 - retried below
+            failures.append(exc)
         if failures:
             raise failures[0]
         with self._lock:
@@ -827,6 +874,14 @@ class TestBedRuntime:
         ``block=False`` refuses at once when an operation owns the board; the
         manager passes it so one board's flash cannot stall lease requests for
         the whole bench.
+
+        A first acquisition powers the bench up, exactly as an allocation does:
+        a lease is what lets a debug session use the board, and on a PPK2 bench
+        that includes the supply. The power-up runs under ``_op_lock`` and
+        before the lease is visible, so a supply route arriving in between is
+        refused rather than finding a half-initialised device. It can take up
+        to the device's enumeration budget; a renewal skips it because the
+        session never ended.
         """
         holder = str(holder)
         ttl = _debug_lease_ttl(ttl)
@@ -859,10 +914,8 @@ class TestBedRuntime:
                                 f'debug lease held by "{lease.holder}" '
                                 f"({max(0.0, lease.expires_at - now):.0f}s left)"
                             )
-                        self._debug_lease = _DebugLease(
-                            holder=holder, expires_at=now + ttl
-                        )
-                        return self._lease_payload_locked(self._debug_lease)
+                        fresh = lease is None
+                        break
                 # An expired lease's consoles are still being closed; a fresh
                 # lease must not sit on top of that. A non-blocking caller
                 # leaves the cleanup to the next operation instead of waiting.
@@ -872,6 +925,18 @@ class TestBedRuntime:
                         "after a debug session; please retry"
                     )
                 self._finish_debug_cleanup()
+            # A lease stands in for an allocation, and a PPK2 bench has no other
+            # supply: power it up before the lease becomes visible, so the first
+            # supply route to pass the gate finds a device at its binding
+            # voltage. A renewal powers nothing -- the session never ended.
+            if fresh:
+                self.host_allocate()
+            with self._lock:
+                self._debug_lease = _DebugLease(
+                    holder=holder, expires_at=time.monotonic() + ttl
+                )
+                self._claim_generation += 1
+                return self._lease_payload_locked(self._debug_lease)
 
     def _refuse_if_unavailable_for_lease(self) -> None:
         """Refuse a lease the board cannot take. Caller holds ``_lock``.
@@ -945,6 +1010,7 @@ class TestBedRuntime:
                             f'by "{lease.holder}", not by "{holder}"'
                         )
                     self._debug_lease = None
+                    self._claim_generation += 1
                     # Set in the same critical section that dropped the lease:
                     # the board must not be seen as free before its ports are
                     # closed.
@@ -1128,9 +1194,15 @@ class TestBedRuntime:
         whole bench.
 
         A PPK2-powered bench is brought up here, not on first use: the board has
-        no other supply, so a console or unity run needs it too. A failure rolls
-        the claim back, because a run that cannot power the board cannot do
-        anything else either.
+        no other supply, so a console or unity run needs it too. The claim is
+        published only once that succeeds. While it runs the board reads as
+        unallocated, so a supply route that arrives mid-initialisation answers
+        ``not_allocated`` instead of driving a device whose binding voltage is
+        not set yet; a second allocation waits on ``_op_lock`` and then sees the
+        holder. A failed bring-up publishes nothing, which is its own rollback,
+        and a release that arrives meanwhile is a no-op: the holder is not
+        published yet and the client cannot have received this allocation's
+        answer.
         """
         with self._lock:
             if self._holder is not None:
@@ -1180,8 +1252,6 @@ class TestBedRuntime:
                                 f"({max(0.0, lease.expires_at - now):.0f}s "
                                 "left); the debug client has to release it first"
                             )
-                        self._holder = holder or "anonymous"
-                        self._requested_fixtures = list(fixtures or [])
                         break
                 # An expired lease is being cleaned up; the board is not free
                 # until its ports are closed. A non-blocking caller leaves the
@@ -1192,13 +1262,11 @@ class TestBedRuntime:
                         "after a debug session; please retry"
                     )
                 self._finish_debug_cleanup()
-            try:
-                self.ppk2_claim()
-            except Exception:
-                with self._lock:
-                    self._holder = None
-                    self._requested_fixtures = []
-                raise
+            self.host_allocate()
+            with self._lock:
+                self._holder = holder or "anonymous"
+                self._requested_fixtures = list(fixtures or [])
+                self._claim_generation += 1
 
     def release(self, holder: Optional[str] = None) -> None:
         """Drop the claim and return the hardware to a known-idle state.
@@ -1228,6 +1296,7 @@ class TestBedRuntime:
                             f'"{self._holder}", not by "{holder}"'
                         )
                     self._holder = None
+                    self._claim_generation += 1
                     self._releasing = True
                 # On a retry the holder was already cleared, so there is nothing
                 # to match against; the manager's claim still names who asked.
@@ -1250,10 +1319,15 @@ class TestBedRuntime:
         self.console_close()
         self.dut_consoles_close()
         self.fixture_consoles_close()
-        # USB serial sessions belong to the claim that opened them. They are
-        # closed here for the same reason the consoles are: a run that is
-        # released must not leave a COM port held against the next one.
-        self.usb_host_close()
+        # Host capabilities release in two stages, and the split is what lets a
+        # capability keep a port across allocations. Phase 0 closes what *this
+        # claim* opened -- USB serial sessions -- before the fixture drivers go
+        # down, for the same reason the consoles are closed: a released run must
+        # not leave a COM port held against the next one. Phase 1 drops power
+        # and stops captures after the drivers, because the DUT must still be
+        # powered while its fixtures are being torn down and the PPK2's port
+        # stays open either way.
+        self.host_release(phase=0)
         for connection, driver in reversed(self._active_fixtures):
             try:
                 driver.teardown(self.testbed, connection)
@@ -1262,11 +1336,7 @@ class TestBedRuntime:
                 # the others from being released.
                 pass
         self._active_fixtures = []
-        # The DUT loses power here. The PPK2's serial port stays open: closing
-        # it makes the device reappear on USB a few seconds later, so the next
-        # allocation would wait for it every run.
-        self.ppk2_release()
-        self.la_release()
+        self.host_release(phase=1)
         # Firmware goes with the claim that brought it: the next run uploads its
         # own, and keeping a finished run's images unpacked is how a lab PC
         # fills up. It also means "uploaded" can never be confused with
@@ -2119,268 +2189,368 @@ class TestBedRuntime:
             "'name@instance'"
         )
 
-    # -- USB host observation ------------------------------------------------
+    # -- host-side capabilities ----------------------------------------------
     #
-    # The capability belongs to the testbed, not to a fixture driver: there is
-    # no console, no line protocol and nothing to build. It is still gated on
-    # the allocation, because the agent's USB bus is shared by every testbed on
-    # the machine and a test must not read it without saying it needs it.
+    # usb_host, ppk2 and logic_analyzer belong to the testbed, not to a fixture
+    # driver: none has a console, a line protocol or anything to build. They are
+    # still gated on the allocation, because each drives hardware the agent
+    # shares with every other testbed on the machine. Which capability exists,
+    # which exceptions it raises and which lifecycle method it runs come from
+    # :data:`~lab_agent.host_capabilities.HOST_CAPABILITIES`; everything below
+    # is the same for all of them.
 
-    def _usb_service_locked(self) -> UsbHostService:
-        """Build the service on first use. Caller holds ``_usb_lock``."""
-        if self._usb_host_service is None:
-            self._usb_host_service = self._usb_host_factory(self.testbed)
-            # The PPK2's own CDC ports are not the DUT's. They are added here
-            # rather than in forbidden_ports() because ``auto`` only resolves
-            # to a port once the supply service has opened the device.
-            add = getattr(self._usb_host_service, "add_forbidden_ports", None)
-            if add is not None:
-                add(self.ppk2_reserved_ports())
-        return self._usb_host_service
+    def _host_slot(self, name: str) -> _HostSlot:
+        slot = self._hosts.get(name)
+        if slot is None:
+            # A fixture name the table does not know is a caller's mistake --
+            # code, not configuration -- so it raises here rather than quietly
+            # building a service for a capability that does not exist.
+            raise TestbedError(
+                f'"{name}" is not a host capability '
+                f"({', '.join(self._hosts) or 'none'})"
+            )
+        return slot
 
-    def _host_gate_locked(self, gate: _HostGate) -> None:
-        """Refuse unless this allocation declared the capability. Caller holds
-        the capability's lock.
+    def _host_gate_locked(self, slot: _HostSlot) -> Tuple[int, bool]:
+        """Refuse unless this allocation declared the capability.
+
+        Reads the runtime's own state under ``_lock`` and nothing about the
+        capability, so it is safe both before the capability's lock is taken
+        (the fast refusal) and under it (the binding check).
 
         Both halves matter. The allocation must be active, and the binding must
         actually wire the capability: an explicit ``testbed_id`` allocation can
         name a fixture the binding does not offer, and falling back to default
         options would let it drive hardware nobody declared.
+
+        A live debug lease stands in for the allocation. The lease is what
+        powered the bench, its holder is the only user of the board, and a
+        session that could not read the supply it just turned on would be
+        useless. The routes carry no holder, so the live lease itself is the
+        permission, and the fixture list does not apply either: a debug session
+        never declares one.
+
+        Returns ``(generation, holder_is_none)``: the claim snapshot a caller
+        compares once it holds the locks it waited for. A lease holding the
+        board leaves ``_holder`` empty, so the generation alone cannot tell the
+        two states apart for a reader that wants to describe them; the pair is
+        what :meth:`host_call` carries from its first gate to its second.
         """
+        capability = slot.capability
         with self._lock:
             holder = self._holder
             requested = list(self._requested_fixtures)
+            lease = self._debug_lease
+            snapshot = (self._claim_generation, holder is None)
         if holder is None:
-            raise gate.not_allocated(
+            if lease is not None and lease.expires_at > time.monotonic():
+                return snapshot
+            raise capability.not_allocated(
                 f'testbed "{self.testbed.id}" is not allocated; its '
-                f'"{gate.fixture}" view belongs to the run holding the testbed'
+                f'"{capability.name}" view belongs to the run holding the testbed'
             )
-        if not gate.wired:
-            raise gate.not_requested(
+        if not _wires(self.testbed, capability.name):
+            raise capability.not_requested(
                 f'testbed "{self.testbed.id}" does not wire fixture '
-                f'"{gate.fixture}" in its binding'
+                f'"{capability.name}" in its binding'
             )
-        if not _requests_fixture(requested, gate.fixture):
+        if not _requests_fixture(requested, capability.name):
             declared = ", ".join(requested) or "none"
-            raise gate.not_requested(
+            raise capability.not_requested(
                 f'testbed "{self.testbed.id}" allocation did not request fixture '
-                f'"{gate.fixture}" (requested: {declared})'
+                f'"{capability.name}" (requested: {declared})'
             )
+        return snapshot
 
-    def _usb_gate_locked(self) -> None:
-        self._host_gate_locked(
-            _HostGate(
-                fixture=USB_HOST_FIXTURE,
-                wired=usb_host_connection(self.testbed) is not None,
-                not_allocated=UsbHostNotAllocated,
-                not_requested=UsbHostFixtureNotRequested,
-            )
-        )
+    def _host_prepare(self, slot: _HostSlot, service: Any, *, always: bool = False) -> None:
+        """Run the capability's prepare hook, if it has one.
 
-    def usb_host_service(self) -> UsbHostService:
-        """The testbed's USB service, built on first use.
+        The hook runs with no capability lock held. It may have to read another
+        capability's ports, which takes that capability's lock, and holding two
+        of them is the one thing this module's locking is arranged to avoid.
+        ``prepare_lock`` serializes the hook itself, so a service is never
+        prepared by two threads at once; it is reentrant only so that a hook
+        which comes back through the runtime for its own capability runs once
+        rather than recursing or deadlocking.
+
+        A hook that raises leaves the capability unprepared, so the next caller
+        retries: preparation only updates state, so a retry is safe.
+        """
+        capability = slot.capability
+        if capability.prepare is None:
+            return
+        with slot.prepare_lock:
+            if slot.preparing or (slot.prepared and not always):
+                return
+            slot.preparing = True
+            try:
+                capability.prepare(self, service)
+            finally:
+                slot.preparing = False
+            slot.prepared = True
+
+    def _host_service(self, slot: _HostSlot) -> Any:
+        """The service, built on first use and prepared."""
+        with slot.lock:
+            service = slot.built()
+        self._host_prepare(slot, service)
+        return service
+
+    def host_service(self, name: str) -> Any:
+        """The testbed's service for one capability, built on first use.
 
         Not gated: ``capabilities`` has to answer even for a testbed nobody
         holds, because that is how a client discovers it should not have asked.
         """
-        with self._usb_lock:
-            return self._usb_service_locked()
+        return self._host_service(self._host_slot(name))
 
-    def usb_host_capabilities(self) -> Dict[str, Any]:
-        return self.usb_host_service().capabilities()
+    def host_capabilities(self, name: str) -> Dict[str, Any]:
+        """What one capability's backend can do. Never gated."""
+        return self.host_service(name).capabilities()
 
-    def usb_host_for_request(self) -> UsbHostService:
-        """The service for a route that needs an allocated, declared testbed."""
-        with self._usb_lock:
-            self._usb_gate_locked()
-            return self._usb_service_locked()
+    def host_for_request(self, name: str) -> Any:
+        """The service for a route that needs an allocated, declared testbed.
 
-    def usb_host_open_serial(
+        Gated again after preparation, for the same reason :meth:`host_call`
+        does: preparing runs outside the capability's lock, so a release can
+        act between the first check and the return.
+        """
+        slot = self._host_slot(name)
+        with slot.lock:
+            self._host_gate_locked(slot)
+        service = self._host_service(slot)
+        with slot.lock:
+            self._host_gate_locked(slot)
+        return service
+
+    def host_call(
         self,
-        device_key: str,
-        com_port: Optional[str] = None,
+        name: str,
+        action: Callable[[Any], Any],
         *,
-        baud: Optional[int] = None,
-        dtr: bool = False,
-        rts: bool = False,
-    ) -> Dict[str, Any]:
-        """Gate, then open a serial session, under the teardown lock.
+        exclusive: bool = False,
+    ) -> Any:
+        """Gate, then run ``action(service)`` under the teardown lock.
 
-        The gate alone is not enough: a release between the gate and the open
-        would let a COM port be opened on a testbed nobody owns, and the token
-        route (deliberately ungated so a released token answers 404) would keep
-        it reachable. Holding ``_usb_lock`` across both makes an open either
-        happen entirely before teardown -- and be closed by it -- or see the
-        released testbed and fail.
+        The gate alone would leave a window where a release acts between the
+        check and the command -- powers the board off, closes a session, stops
+        a capture. Holding the capability's lock across both makes an action
+        either happen entirely before teardown or see the released testbed and
+        fail.
+
+        The gate runs twice: once before the capability's lock, so a command
+        that arrives while the capability is being brought up is refused at
+        once instead of queueing behind the power-up, and again with the lock
+        held, because building and preparing the service happens outside it and
+        a release can slip in during that. The second check is what keeps the
+        action itself on a live claim.
+
+        The first gate also records which claim the command was issued under.
+        Waiting for ``_op_lock`` can outlast that claim -- a release and a new
+        allocation fit in the wait -- and the second gate alone would then pass
+        for the *new* owner. The generation snapshot makes that case a
+        ``not_allocated`` refusal instead of a command reaching someone else's
+        board.
+
+        ``exclusive`` makes the action wait for the board's operation lock
+        before anything else, once the fast gate has passed. A supply command
+        belongs there: it changes the power the board runs on, and a flash must
+        not overlap the supply dropping off -- the write would fail for a
+        reason the test cannot see. The order (``_op_lock``, then the
+        capability's lock) is the one :meth:`allocate` uses when it powers the
+        bench up, so the two cannot deadlock, and waiting is the same semantics
+        a console or flash request gets: it queues rather than being refused.
+        The gate runs before ``_op_lock`` too, so a supply command that arrives
+        while the allocation is still powering the bench answers
+        ``not_allocated`` at once instead of queueing behind the very power-up
+        that has not published the claim yet. ``status`` and ``measure/start``
+        are deliberately not exclusive -- measuring current through a flash is
+        a legitimate use, not a conflict.
         """
-        with self._usb_lock:
-            self._usb_gate_locked()
-            return self._usb_service_locked().open_serial(
-                device_key, com_port, baud=baud, dtr=dtr, rts=rts
-            )
+        slot = self._host_slot(name)
+        issued_under = self._host_gate_locked(slot)
+        if exclusive:
+            with self._op_lock:
+                return self._host_call_locked(slot, action, issued_under)
+        return self._host_call_locked(slot, action, issued_under)
 
-    def usb_host_close(self) -> None:
-        """Close every USB serial session.
+    def _host_call_locked(
+        self,
+        slot: _HostSlot,
+        action: Callable[[Any], Any],
+        issued_under: Tuple[int, bool],
+    ) -> Any:
+        # The first refusal already happened in ``host_call``, before the
+        # capability's lock: a command that arrives while the capability is
+        # being brought up (a power-up holds that lock for as long as the
+        # supply takes to enumerate) answers "not allocated" rather than
+        # queueing behind it. What remains here is the binding answer under the
+        # lock, so a release that slipped in while this call waited is refused.
+        service = self._host_service(slot)
+        try:
+            with slot.lock:
+                # Compare the claim before re-gating: a command that queued
+                # across a release and a new allocation passes the gate for the
+                # new owner, and must be told it lost its claim instead of the
+                # new owner's fixture list being reported as its own fault.
+                with self._lock:
+                    current = (self._claim_generation, self._holder is None)
+                if current != issued_under:
+                    raise slot.capability.not_allocated(
+                        f'testbed "{self.testbed.id}" allocation changed while '
+                        f'this "{slot.capability.name}" command waited; it '
+                        "belongs to the previous claim and is refused"
+                    )
+                self._host_gate_locked(slot)
+                return action(service)
+        finally:
+            if slot.capability.name == PPK2_FIXTURE:
+                self._register_ppk2_ports()
 
-        The service object is retained rather than dropped, because the session
-        registry is what turns a token from the released run into
-        ``token_not_found`` (404) instead of an allocation error -- the contract
-        the SDK-side client relies on. Teardown empties the registry, and it
-        holds ``_usb_lock`` so no open can register a session behind it.
+    def host_ports(self, name: str) -> Tuple[str, ...]:
+        """Ports on which this capability currently answers.
+
+        Read from the service's own ``status``, because a port declared as
+        ``auto`` exists only once the service has opened the device. It is the
+        generic accessor a ``prepare`` hook uses to read another capability
+        without calling that capability's ``host_service``. An unbuilt service
+        reports none, so building it is left to whoever needs it. A service
+        with no ``status`` (a stand-in injected by a test, or a capability that
+        has no port at all) reports none too: this is called from a prepare
+        hook, where raising would turn a ``capabilities`` 200 into a 500.
         """
-        with self._usb_lock:
-            service = self._usb_host_service
-            if service is not None:
-                service.close_all()
-
-    # -- PPK2 supply and current measurement ---------------------------------
-    #
-    # The capability is a testbed-level connection, not an instrument: it has
-    # no console, no line protocol and nothing to build. It is gated on the
-    # allocation like usb_host, but unlike usb_host its claim also powers the
-    # board on -- the PPK2 is usually the DUT's only supply.
-
-    def _ppk2_service_locked(self) -> Ppk2Service:
-        """Build the service on first use. Caller holds ``_ppk2_lock``."""
-        if self._ppk2_service is None:
-            self._ppk2_service = self._ppk2_factory(self.testbed)
-        return self._ppk2_service
-
-    def ppk2_service(self) -> Ppk2Service:
-        """The testbed's PPK2 service, built on first use.
-
-        Not gated: ``capabilities`` has to answer for a testbed nobody holds,
-        because that is how a client learns the bench has no supply.
-        """
-        with self._ppk2_lock:
-            return self._ppk2_service_locked()
-
-    def ppk2_capabilities(self) -> Dict[str, Any]:
-        return self.ppk2_service().capabilities()
-
-    def ppk2_for_request(self) -> Ppk2Service:
-        """The service for a route that needs an allocated, declared testbed."""
-        with self._ppk2_lock:
-            self._ppk2_gate_locked()
-            return self._ppk2_service_locked()
-
-    def ppk2_call(self, action):
-        """Run one gated command under the teardown lock.
-
-        The gate alone would leave a window where a release powers the board
-        off between the check and the command. Holding ``_ppk2_lock`` across
-        both makes a command either happen entirely before teardown or see the
-        released testbed and fail.
-        """
-        with self._ppk2_lock:
-            self._ppk2_gate_locked()
-            return action(self._ppk2_service_locked())
-
-    def _ppk2_gate_locked(self) -> None:
-        self._host_gate_locked(
-            _HostGate(
-                fixture=PPK2_FIXTURE,
-                wired=ppk2_connection(self.testbed) is not None,
-                not_allocated=Ppk2NotAllocated,
-                not_requested=Ppk2FixtureNotRequested,
-            )
-        )
-
-    def ppk2_claim(self) -> None:
-        """Power the DUT on for a new allocation, if the binding wires one."""
-        if ppk2_connection(self.testbed) is None:
-            return
-        with self._ppk2_lock:
-            self._ppk2_service_locked().claim()
-        # ``auto`` only resolves to a port once the device is open. If the
-        # usb_host service was already built -- its capabilities route is
-        # ungated -- add the resolved port there now. The two locks are taken
-        # one at a time, in the existing usb -> ppk2 order, so this cannot
-        # invert.
-        ports = self.ppk2_reserved_ports()
-        if ports:
-            with self._usb_lock:
-                service = self._usb_host_service
-                add = getattr(service, "add_forbidden_ports", None)
-                if add is not None:
-                    add(ports)
-
-    def ppk2_release(self) -> None:
-        """Power the DUT off, keeping the port open for the next allocation."""
-        with self._ppk2_lock:
-            service = self._ppk2_service
-            if service is not None:
-                service.release_claim()
-
-    def ppk2_shutdown(self) -> None:
-        """Power off and close the port, on agent shutdown."""
-        with self._ppk2_lock:
-            service = self._ppk2_service
-            if service is not None:
-                service.shutdown()
-
-    def ppk2_reserved_ports(self) -> Tuple[str, ...]:
-        """Ports usb_host must never open: the PPK2's own CDC interfaces."""
-        with self._ppk2_lock:
-            service = self._ppk2_service
+        slot = self._host_slot(name)
+        with slot.lock:
+            service = slot.existing()
             if service is None:
                 return ()
-            port = service.status().get("port")
-            return (str(port),) if port else ()
+            status = getattr(service, "status", None)
+            if status is None:
+                return ()
+            payload = status()
+        port = payload.get("port") if isinstance(payload, Mapping) else None
+        return (str(port),) if port else ()
 
-    # -- logic analyzer ------------------------------------------------------
-    #
-    # The analyzer is a testbed-level connection like usb_host. Captures are
-    # subprocesses; a claim's captures are stopped on release and their tokens
-    # dropped, so a released run's token answers 404 rather than 409.
+    def host_allocate(self) -> None:
+        """Bring every capability up for a new allocation.
 
-    def _la_service_locked(self) -> LogicAnalyzerService:
-        """Build the service on first use. Caller holds ``_la_lock``."""
-        if self._la_service is None:
-            self._la_service = self._la_factory(self.testbed)
-        return self._la_service
-
-    def la_service(self) -> LogicAnalyzerService:
-        """The testbed's analyzer service. Not gated, for capabilities."""
-        with self._la_lock:
-            return self._la_service_locked()
-
-    def la_capabilities(self) -> Dict[str, Any]:
-        return self.la_service().capabilities()
-
-    def _la_gate_locked(self) -> None:
-        self._host_gate_locked(
-            _HostGate(
-                fixture=LA_FIXTURE,
-                wired=la_connection(self.testbed) is not None,
-                not_allocated=LogicAnalyzerNotAllocated,
-                not_requested=LogicAnalyzerFixtureNotRequested,
-            )
-        )
-
-    def la_for_request(self) -> LogicAnalyzerService:
-        with self._la_lock:
-            self._la_gate_locked()
-            return self._la_service_locked()
-
-    def la_call(self, action):
-        """Run one gated analyzer command under the teardown lock."""
-        with self._la_lock:
-            self._la_gate_locked()
-            return action(self._la_service_locked())
-
-    def la_release(self) -> None:
-        """Stop this claim's captures and drop their tokens; keep artifacts."""
-        with self._la_lock:
-            service = self._la_service
+        A PPK2-powered bench is powered here, not on first use: the board has
+        no other supply, so a console or unity run needs it too. A capability
+        whose binding does not wire it is skipped rather than built, so a bench
+        without the instrument pays nothing. A failure propagates: the caller
+        rolls the claim back, because a run that cannot power the board cannot
+        do anything else either.
+        """
+        for capability in HOST_CAPABILITIES:
+            method = capability.on_allocate
+            if method is None or not _wires(self.testbed, capability.name):
+                continue
+            slot = self._host_slot(capability.name)
+            service = self._host_service(slot)
+            with slot.lock:
+                getattr(service, method)()
+        # A prepare hook may depend on state that only exists once the
+        # capability has been brought up (a port declared as ``auto``, for
+        # example), so the hooks are re-run after the allocation claimed what
+        # it wires. No capability lock is held while a hook runs; each hook
+        # reads at most one other capability's ports, one lock at a time.
+        for capability in HOST_CAPABILITIES:
+            if capability.prepare is None:
+                continue
+            slot = self._host_slot(capability.name)
+            with slot.lock:
+                service = slot.existing()
             if service is not None:
-                service.close_all()
+                self._host_prepare(slot, service, always=True)
+        self._register_ppk2_ports()
 
-    def la_shutdown(self) -> None:
-        with self._la_lock:
-            service = self._la_service
-            if service is not None:
-                service.shutdown()
+    def _register_ppk2_ports(self) -> None:
+        """Publish every interface of this testbed's PPK2 to the registry.
+
+        The dynamic entry is replaced per testbed, so a re-plugged device that
+        re-enumerates on new ports drops the old ones instead of reserving them
+        forever. A capability without the method (a stand-in in a test) simply
+        publishes nothing beyond its static binding ports.
+        """
+        slot = self._hosts.get(PPK2_FIXTURE)
+        if slot is None:
+            return
+        with slot.lock:
+            service = slot.existing()
+        ports: Tuple[str, ...] = ()
+        if service is not None:
+            getter = getattr(service, "ppk2_reserved_ports", None)
+            if getter is not None:
+                try:
+                    ports = tuple(getter())
+                except Exception:  # noqa: BLE001 - reservation is best effort
+                    logger.warning(
+                        'testbed "%s": reading the PPK2 ports failed',
+                        self.testbed.id,
+                        exc_info=True,
+                    )
+        ppk2_registry.reserve(self.testbed.id, ports)
+
+    def host_release(self, phase: int) -> None:
+        """Run the release hook of every capability in one teardown phase.
+
+        Split by phase rather than called once so that a serial session a claim
+        opened is closed *before* the fixture drivers go down, while power and
+        captures are dropped *after* them -- see :meth:`_teardown`.
+        """
+        for capability in HOST_CAPABILITIES:
+            if capability.teardown_phase != phase or capability.on_release is None:
+                continue
+            slot = self._host_slot(capability.name)
+            with slot.lock:
+                service = slot.existing()
+                if service is not None:
+                    getattr(service, capability.on_release)()
+
+    def host_shutdown(self) -> None:
+        """Stop every capability that needs it, in table order, on shutdown.
+
+        ``release`` has already dropped power and stopped captures; this is the
+        agent process exiting, so it closes what the next allocation would
+        otherwise keep open -- the PPK2's serial port in particular.
+
+        Each capability is stopped on its own: this is the last thing that
+        happens before the process ends, and one device refusing to close must
+        not leave the next one open. The failure is logged, because a silent
+        ``except`` here would be a port held with nothing to point at.
+        """
+        for capability in HOST_CAPABILITIES:
+            method = capability.on_shutdown
+            if method is None:
+                continue
+            slot = self._host_slot(capability.name)
+            try:
+                with slot.lock:
+                    service = slot.existing()
+                    if service is not None:
+                        getattr(service, method)()
+            except Exception:
+                logger.exception(
+                    'host capability "%s" failed to shut down', capability.name
+                )
+        ppk2_registry.clear(self.testbed.id)
+
+    def set_host_factory(
+        self, name: str, factory: Callable[[TestBed], Any]
+    ) -> None:
+        """Swap the factory behind one capability, for tests without hardware.
+
+        Only allowed before the service exists: replacing a built service would
+        leave the old one's ports and sessions unmanaged.
+        """
+        slot = self._host_slot(name)
+        with slot.lock:
+            if slot.existing() is not None:
+                raise TestbedError(
+                    f'testbed "{self.testbed.id}": the "{name}" service is '
+                    "already built; inject its factory before first use"
+                )
+            slot.factory = factory
 
     # -- reporting -----------------------------------------------------------
     def describe(self) -> Dict[str, Any]:
@@ -2505,10 +2675,8 @@ class LabManager:
         jlink_factory: Optional[Callable[[TestBed, RunnerSettings], JLinkTransport]] = None,
         firmware_root: Optional[str] = None,
         fixture_console_factory: Optional[Callable[[TestBed, Any], Any]] = None,
-        usb_host_factory: Optional[Callable[[TestBed], UsbHostService]] = None,
         named_console_factory: Optional[Callable[[TestBed, str], Any]] = None,
-        ppk2_factory: Optional[Callable[[TestBed], Ppk2Service]] = None,
-        la_factory: Optional[Callable[[TestBed], LogicAnalyzerService]] = None,
+        host_factories: Optional[Mapping[str, Callable[[TestBed], Any]]] = None,
     ) -> None:
         self.config = config
         self.sdk_root = sdk_root
@@ -2527,10 +2695,8 @@ class LabManager:
                 jlink_factory,
                 firmware_root,
                 fixture_console_factory,
-                usb_host_factory,
                 named_console_factory,
-                ppk2_factory,
-                la_factory,
+                host_factories,
             )
             for testbed in config.testbeds
         }
@@ -2544,6 +2710,13 @@ class LabManager:
         #: by. A single testbed's group is named after the testbed, which is what
         #: makes ``/release {group}`` the one call for both shapes.
         self._claims: Dict[str, _GroupClaim] = {}
+        #: Testbed ids a request has selected but not yet claimed. The claim
+        #: itself is made by the runtime outside this lock -- bringing a PPK2
+        #: bench up can wait up to 15 s for the supply to enumerate -- so this
+        #: marker is what keeps a second request from selecting the same board
+        #: while the first is still initialising it. It only covers the window
+        #: before the runtime publishes its holder; from then on ``busy`` does.
+        self._pending: set = set()
         self._lock = threading.Lock()
 
     # -- queries -------------------------------------------------------------
@@ -2575,21 +2748,33 @@ class LabManager:
     def acquire_debug_lease(
         self, testbed_id: str, holder: str, ttl: Any = None
     ) -> Dict[str, Any]:
-        """Take a debug lease under the allocation lock.
+        """Take a debug lease without holding the allocation lock across it.
 
-        Serialized with :meth:`allocate` so the two decisions -- "free for a
-        test" and "free for debug" -- cannot both say yes after each has read
-        the board as free. A per-testbed lock alone would leave exactly that
-        window between the two checks.
+        The free/busy decision is serialized with :meth:`allocate` by the
+        pending marker: the board is reserved under this lock, the runtime makes
+        the claim outside it, and the marker is dropped in either case. A
+        per-testbed lock alone would leave a window where both decisions read
+        the board as free; holding this bench-wide lock across the claim would
+        instead stall every other board behind one supply's enumeration.
 
-        The runtime is asked not to wait for an operation on the board: this
-        lock spans every testbed, and one board's flash or console read would
-        otherwise stall lease requests for the whole bench. A board mid-
-        operation is refused with "busy with an operation; retry".
+        The runtime is asked not to wait for an operation on the board: one
+        board's flash or console read must not stall lease requests for the
+        whole bench. A board mid-operation is refused with "busy with an
+        operation; retry".
         """
         runtime = self.debug_target(testbed_id)
         with self._lock:
+            if testbed_id in self._pending:
+                raise AllocationError(
+                    f'testbed "{testbed_id}" is being allocated by another '
+                    "request; retry"
+                )
+            self._pending.add(testbed_id)
+        try:
             return runtime.acquire_debug_lease(holder, ttl, block=False)
+        finally:
+            with self._lock:
+                self._pending.discard(testbed_id)
 
     def renew_debug_lease(
         self, testbed_id: str, holder: str, ttl: Any = None
@@ -2651,6 +2836,13 @@ class LabManager:
         are matched against a lab-declared pair and claimed all together:
         either every role gets its board or nothing is held, because a half
         pair is not a usable bench.
+
+        The decision has two phases. Under this lock a request only selects its
+        board(s) and marks them pending; the runtime claim -- which on a PPK2
+        bench waits for the supply to enumerate, up to 15 s -- runs outside it,
+        so one board's power-up cannot stall every other board's allocation. The
+        pending marker keeps a concurrent request from selecting the same board
+        in between; once the runtime publishes its holder, ``busy`` does.
         """
         if not request.roles:
             raise AllocationError('"roles" must name at least one role')
@@ -2663,27 +2855,40 @@ class LabManager:
                 "a pair is allocated as a group of its members"
             )
 
-        # One lock for the whole decision: the busy check, the pair matching
-        # and every member's claim happen in one critical section. Two requests
-        # therefore cannot each observe the same pair free and then take half
-        # of it, nor can a rollback release a board another request holds.
+        if len(request.roles) == 1:
+            return self._allocate_single(request)
+        return self._allocate_group(request)
+
+    def _reserve(self, runtime: "TestBedRuntime") -> None:
+        """Mark a selected board as initialising. Caller holds ``_lock``."""
+        self._pending.add(runtime.testbed.id)
+
+    def _unreserve(self, runtime: "TestBedRuntime") -> None:
         with self._lock:
-            if len(request.roles) == 1:
-                return self._allocate_single(request)
-            return self._allocate_group(request)
+            self._pending.discard(runtime.testbed.id)
 
     def _allocate_single(self, request: AllocationRequest) -> Allocation:
         role = request.roles[0]
-        reserved = self._reserved()
         if role.testbed_id:
             runtime = self.get(role.testbed_id)
-            if runtime.testbed.id in reserved and not runtime.busy:
-                # Free on the hardware, but a group release still owns it.
-                raise AllocationError(
-                    f'testbed "{runtime.testbed.id}" is still being released as '
-                    "part of its group; finish that release first"
-                )
-            runtime.allocate(request.holder, role.fixtures, block=False)
+            with self._lock:
+                reserved = self._reserved()
+                if runtime.testbed.id in reserved and not runtime.busy:
+                    # Free on the hardware, but a group release still owns it.
+                    raise AllocationError(
+                        f'testbed "{runtime.testbed.id}" is still being released as '
+                        "part of its group; finish that release first"
+                    )
+                if runtime.testbed.id in self._pending:
+                    raise AllocationError(
+                        f'testbed "{runtime.testbed.id}" is being allocated by '
+                        "another request; retry"
+                    )
+                self._reserve(runtime)
+            try:
+                runtime.allocate(request.holder, role.fixtures, block=False)
+            finally:
+                self._unreserve(runtime)
             return self._record_or_release(
                 runtime.testbed.id,
                 {role.role: runtime},
@@ -2691,29 +2896,37 @@ class LabManager:
                 holder=request.holder,
             )
 
-        candidates, instance = self._candidates(role)
-        free = [
-            testbed
-            for testbed in candidates
-            if not self._runtimes[testbed.id].busy
-            and not self._runtimes[testbed.id].operation_in_progress
-            and testbed.id not in reserved
-            and self._runtimes[testbed.id].debug_lease_info() is None
-        ]
-        if not free:
-            if not candidates:
-                all_testbeds = [runtime.testbed for runtime in self._runtimes.values()]
-                raise AllocationError(explain_no_match(instance, all_testbeds))
-            busy = ", ".join(
-                f"{testbed.id} ({self._blocked_state(testbed.id, reserved)})"
+        with self._lock:
+            candidates, instance = self._candidates(role)
+            reserved = self._reserved()
+            free = [
+                testbed
                 for testbed in candidates
-            )
-            raise AllocationError(
-                f"every testbed matching the request is busy: {busy}"
-            )
-
-        chosen = self._runtimes[free[0].id]
-        chosen.allocate(request.holder, role.fixtures, block=False)
+                if not self._runtimes[testbed.id].busy
+                and not self._runtimes[testbed.id].operation_in_progress
+                and testbed.id not in reserved
+                and testbed.id not in self._pending
+                and self._runtimes[testbed.id].debug_lease_info() is None
+            ]
+            if not free:
+                if not candidates:
+                    all_testbeds = [
+                        runtime.testbed for runtime in self._runtimes.values()
+                    ]
+                    raise AllocationError(explain_no_match(instance, all_testbeds))
+                busy = ", ".join(
+                    f"{testbed.id} ({self._blocked_state(testbed.id, reserved)})"
+                    for testbed in candidates
+                )
+                raise AllocationError(
+                    f"every testbed matching the request is busy: {busy}"
+                )
+            chosen = self._runtimes[free[0].id]
+            self._reserve(chosen)
+        try:
+            chosen.allocate(request.holder, role.fixtures, block=False)
+        finally:
+            self._unreserve(chosen)
         return self._record_or_release(
             chosen.testbed.id, {role.role: chosen}, pair=None, holder=request.holder
         )
@@ -2737,44 +2950,57 @@ class LabManager:
 
         unmatched: List[str] = []
         busy: List[str] = []
-        reserved = self._reserved()
-        for pair in candidates:
-            assignment = self._match_pair(pair, request.roles)
-            if assignment is None:
-                unmatched.append(self._pair_reason(pair, request.roles))
-                continue
-            held = [
-                (role, runtime)
-                for role, runtime in assignment.items()
-                if runtime.busy
-                or runtime.operation_in_progress
-                or runtime.testbed.id in reserved
-                or runtime.debug_lease_info() is not None
-            ]
-            if held:
-                busy.append(self._busy_reason(pair, held, reserved))
-                continue
-
-            try:
-                for role in request.roles:
-                    assignment[role.role].allocate(
-                        request.holder, role.fixtures, block=False
-                    )
-            except Exception:
-                # All-or-nothing: a member claimed before the failure is given
-                # back before the error leaves this method.
-                cleanup_failed = False
+        with self._lock:
+            reserved = self._reserved()
+            for pair in candidates:
+                assignment = self._match_pair(pair, request.roles)
+                if assignment is None:
+                    unmatched.append(self._pair_reason(pair, request.roles))
+                    continue
+                held = [
+                    (role, runtime)
+                    for role, runtime in assignment.items()
+                    if runtime.busy
+                    or runtime.operation_in_progress
+                    or runtime.testbed.id in reserved
+                    or runtime.testbed.id in self._pending
+                    or runtime.debug_lease_info() is not None
+                ]
+                if held:
+                    busy.append(self._busy_reason(pair, held, reserved))
+                    continue
                 for runtime in assignment.values():
-                    try:
-                        runtime.release(request.holder)
-                    except Exception:
-                        cleanup_failed = True
-                if cleanup_failed:
-                    # A board that could not be cleaned is not free, and with no
-                    # claim left the pair's name would no longer name it. Keep
-                    # the claim so releasing the pair can retry the cleanup.
-                    # Already under the manager lock: allocate() holds it for
-                    # the whole group decision.
+                    self._reserve(runtime)
+                break
+            else:
+                if busy:
+                    raise AllocationError("; ".join(busy))
+                raise AllocationError(
+                    "no pair satisfies the request:\n" + "\n".join(unmatched)
+                )
+
+        # Initialize one member at a time, outside the lock: each claim may
+        # bring a supply up, and the pending markers keep another request off
+        # these boards meanwhile.
+        cleanup_failed = False
+        try:
+            for role in request.roles:
+                assignment[role.role].allocate(
+                    request.holder, role.fixtures, block=False
+                )
+        except Exception:
+            # All-or-nothing: the members claimed before the failure are given
+            # back in reverse order before the error leaves this method.
+            for role in reversed(request.roles):
+                try:
+                    assignment[role.role].release(request.holder)
+                except Exception:
+                    cleanup_failed = True
+            if cleanup_failed:
+                # A board that could not be cleaned is not free, and with no
+                # claim left the pair's name would no longer name it. Keep the
+                # claim so releasing the pair can retry the cleanup.
+                with self._lock:
                     self._claims.setdefault(
                         pair.id,
                         _GroupClaim(
@@ -2786,15 +3012,13 @@ class LabManager:
                             },
                         ),
                     )
-                raise
-            return self._record_or_release(
-                pair.id, assignment, pair=pair.id, holder=request.holder
-            )
-
-        if busy:
-            raise AllocationError("; ".join(busy))
-        raise AllocationError(
-            "no pair satisfies the request:\n" + "\n".join(unmatched)
+            raise
+        finally:
+            with self._lock:
+                for runtime in assignment.values():
+                    self._pending.discard(runtime.testbed.id)
+        return self._record_or_release(
+            pair.id, assignment, pair=pair.id, holder=request.holder
         )
 
     def _match_pair(
@@ -2857,6 +3081,8 @@ class LabManager:
             return runtime.describe_state()
         if testbed_id in reserved:
             return "still being released as part of its group"
+        if testbed_id in self._pending:
+            return "being allocated by another request; retry"
         if runtime.operation_in_progress:
             return "busy with an operation; retry"
         lease = runtime.debug_lease_info()
@@ -2891,17 +3117,22 @@ class LabManager:
 
         The runtimes are already claimed here, so a collision must not leave
         them busy without a claim: nothing would ever name them again short of
-        shutting the agent down.
+        shutting the agent down. The give-back is a hardware teardown, so it
+        runs outside the lock -- it may close ports and cut power.
         """
-        try:
-            return self._record(group, duts, pair)
-        except Exception:
-            for runtime in duts.values():
-                try:
-                    runtime.release(holder)
-                except Exception:
-                    pass
-            raise
+        failure: Optional[BaseException] = None
+        with self._lock:
+            try:
+                return self._record(group, duts, pair)
+            except Exception as exc:  # noqa: BLE001 - re-raised below
+                failure = exc
+        assert failure is not None
+        for runtime in duts.values():
+            try:
+                runtime.release(holder)
+            except Exception:
+                pass
+        raise failure
 
     def _record(
         self,
@@ -3015,11 +3246,7 @@ class LabManager:
             try:
                 # release() powers the DUT off but keeps the PPK2 port; the
                 # process is exiting, so this is the one place that closes it.
-                runtime.ppk2_shutdown()
-            except Exception:
-                pass
-            try:
-                runtime.la_shutdown()
+                runtime.host_shutdown()
             except Exception:
                 pass
         with self._lock:

@@ -39,12 +39,8 @@ from sdk_test.platforms import REPOSITORY_ROOT
 from sdk_test.platforms import declared_features
 
 from .errors import ConfigError
-from .logic_analyzer.base import LA_FIXTURE
-from .logic_analyzer.base import parse_la_options
-from .ppk2.base import PPK2_FIXTURE
-from .ppk2.base import parse_ppk2_options
+from .host_capabilities import connection_options
 from .usb_host.base import USB_HOST_FIXTURE
-from .usb_host.base import parse_usb_options
 
 _JLINK_NAMES = ("JLinkExe", "jlink.exe", "JLink.exe", "jlink")
 
@@ -396,14 +392,14 @@ class RunnerConfig:
         return warnings
 
 
-#: Host-side capabilities, and the binding block each one owns. Adding one is a
-#: row here: the loader then validates its block and refuses it on the wrong
-#: connection without a second copy of that rule.
-HOST_CONNECTION_OPTIONS = (
-    (USB_HOST_FIXTURE, "usb", parse_usb_options),
-    (PPK2_FIXTURE, "ppk2", parse_ppk2_options),
-    (LA_FIXTURE, "la", parse_la_options),
-)
+#: Host-side capabilities, and the binding block each one owns, for code that
+#: wants to look one up. Derived from
+#: :func:`~lab_agent.host_capabilities.connection_options`, which reads the block
+#: name and parser off :data:`HOST_CAPABILITIES`: a new capability is one row
+#: there and its block is validated with no second edit here. The validator calls
+#: the function itself rather than reading this snapshot, so a table patched by a
+#: test is honoured too.
+HOST_CONNECTION_OPTIONS = connection_options()
 
 
 def validate_host_connections(testbeds: List[TestBed], source: str) -> None:
@@ -416,26 +412,90 @@ def validate_host_connections(testbeds: List[TestBed], source: str) -> None:
     another connection means the file and the reader disagree about which
     fixture provides it.
     """
+    options = connection_options()
     for testbed in testbeds:
-        for fixture, key, _parse in HOST_CONNECTION_OPTIONS:
+        for fixture, key, _parse in options:
             if key in testbed.raw:
                 raise ConfigError(
                     f'{source}: testbed "{testbed.id}": a "{key}" block belongs '
                     f'on a "{fixture}" connection, not on the testbed'
                 )
+        seen: Dict[str, int] = {}
         for connection in testbed.connections:
             where = (
                 f'{source}: testbed "{testbed.id}" fixture '
                 f'"{connection.fixture.spec}"'
             )
-            for fixture, key, parse in HOST_CONNECTION_OPTIONS:
+            for fixture, key, parse in options:
                 if connection.fixture.name == fixture:
+                    if connection.fixture.param or connection.fixture.instance:
+                        raise ConfigError(
+                            f'{where}: fixture "{fixture}" takes no capability '
+                            f'or instance parameter; write it as '
+                            f'"fixture: {fixture}"'
+                        )
+                    seen[fixture] = seen.get(fixture, 0) + 1
+                    if seen[fixture] > 1:
+                        raise ConfigError(
+                            f'{source}: testbed "{testbed.id}" declares fixture '
+                            f'"{fixture}" more than once; a testbed may have at '
+                            f"most one \"{fixture}\" connection"
+                        )
                     parse(connection.options.get(key), where=where)
                 elif key in connection.options:
                     raise ConfigError(
                         f'{where}: a "{key}" block belongs on a "{fixture}" '
                         "connection"
                     )
+
+
+def _check_ppk2_port_conflicts(testbeds: List[TestBed], source: str) -> None:
+    """Refuse a PPK2 port that a console or sftool download port already uses.
+
+    Runs after console and flash descriptors have been resolved, so a PPK2
+    written as ``COM8`` is compared with the concrete port a console descriptor
+    resolved to. ``auto`` names no port yet and is left to discovery.
+    """
+    from .ppk2.base import PPK2_FIXTURE
+
+    for testbed in testbeds:
+        for connection in testbed.connections:
+            if connection.fixture.name != PPK2_FIXTURE:
+                continue
+            block = connection.options.get("ppk2")
+            if not isinstance(block, dict):
+                continue
+            port = block.get("port")
+            if not isinstance(port, str):
+                continue
+            port = port.strip()
+            if not port or port.lower() == "auto":
+                continue
+            other: Optional[Tuple[str, str]] = None
+            if testbed.console is not None and _same_port(
+                testbed.console.port, port
+            ):
+                other = ("console.port", str(testbed.console.port).strip())
+            if other is None:
+                for name, console in testbed.consoles.items():
+                    if _same_port(console.port, port):
+                        other = (f"consoles[{name}].port", str(console.port).strip())
+                        break
+            if other is None:
+                flash = testbed.runner_option("flash")
+                if (
+                    isinstance(flash, dict)
+                    and str(flash.get("method", "jlink")).lower() == "sftool"
+                    and flash.get("port") is not None
+                    and _same_port(flash["port"], port)
+                ):
+                    other = ("flash.port", str(flash["port"]).strip())
+            if other is not None:
+                raise ConfigError(
+                    f'{source}: testbed "{testbed.id}" ppk2.port "{port}" and '
+                    f'{other[0]} "{other[1]}" are the same port; one physical '
+                    "port carries one device"
+                )
 
 
 def rule_out_contradictions(
@@ -631,6 +691,7 @@ def parse_runner_config(
     # in a ``usb:`` or ``ppk2:`` block is reported as itself rather than as a
     # fixture mismatch.
     validate_host_connections(testbeds, source)
+    _check_ppk2_port_conflicts(testbeds, source)
 
     # A connection that sets an option the fixture contract sources from params
     # has a credential committed in the binding. The testbed is taken out of

@@ -11,16 +11,20 @@ from __future__ import annotations
 
 import base64
 import json
+import socket
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from _support import CONFIG_YAML
 from _support import LabTestCase
 
 from lab_agent.server import LabAgentServer
+from lab_agent.server import MAX_JSON_BODY_BYTES
 from lab_agent.server import MAX_MEMORY_READ
 from lab_agent.server import _redact_tokens
+from lab_agent.usb_host.base import USB_HOST_FIXTURE
 from lab_agent.usb_host.service import UsbHostService
 from test_usb_host import CDC_DEVICE
 from test_usb_host import FakeBackend
@@ -811,6 +815,102 @@ class TestMalformedRequests(ServerTestCase):
         status, payload = self.request("GET", "/allocate")
         self.assertEqual(status, 405)
 
+    def raw_request(self, request: bytes):
+        parsed = urllib.parse.urlparse(self.base)
+        sock = socket.create_connection(
+            (parsed.hostname, parsed.port), timeout=2.0
+        )
+        self.addCleanup(sock.close)
+        sock.sendall(request)
+        reader = sock.makefile("rb")
+        status_line = reader.readline()
+        headers = {}
+        while True:
+            line = reader.readline()
+            if line in (b"\r\n", b"\n", b""):
+                break
+            name, _, value = line.decode("latin-1").partition(":")
+            headers[name.strip().lower()] = value.strip()
+        return sock, reader, status_line, headers
+
+    def assert_connection_closed(self, reader, headers):
+        length = int(headers.get("content-length", "0"))
+        if length:
+            reader.read(length)
+        self.assertEqual(reader.read(1), b"")
+
+    def test_a_malformed_content_length_closes_the_connection(self):
+        _, reader, status_line, headers = self.raw_request(
+            b"POST /allocate HTTP/1.1\r\n"
+            b"Host: localhost\r\n"
+            b"Content-Length: nonsense\r\n"
+            b"\r\n"
+        )
+        self.assertTrue(
+            status_line.startswith(b"HTTP/1.1 400"), status_line
+        )
+        self.assert_connection_closed(reader, headers)
+
+    def test_a_malformed_firmware_content_length_closes_the_connection(self):
+        _, reader, status_line, headers = self.raw_request(
+            b"POST /testbed/tb_01/firmware HTTP/1.1\r\n"
+            b"Host: localhost\r\n"
+            b"Content-Length: nonsense\r\n"
+            b"\r\n"
+        )
+        self.assertTrue(
+            status_line.startswith(b"HTTP/1.1 400"), status_line
+        )
+        self.assert_connection_closed(reader, headers)
+
+    def test_a_malformed_drained_content_length_closes_the_connection(self):
+        _, reader, status_line, headers = self.raw_request(
+            b"POST /testbed/tb_01/ppk2/off HTTP/1.1\r\n"
+            b"Host: localhost\r\n"
+            b"Content-Length: nonsense\r\n"
+            b"\r\n"
+        )
+        self.assertTrue(
+            status_line.startswith(b"HTTP/1.1 409"), status_line
+        )
+        self.assert_connection_closed(reader, headers)
+
+    def test_an_oversized_drained_body_closes_without_reading_it(self):
+        _, reader, status_line, headers = self.raw_request(
+            b"POST /testbed/tb_01/ppk2/off HTTP/1.1\r\n"
+            b"Host: localhost\r\n"
+            + f"Content-Length: {MAX_JSON_BODY_BYTES + 1}\r\n".encode("ascii")
+            + b"\r\n"
+        )
+        self.assertTrue(
+            status_line.startswith(b"HTTP/1.1 409"), status_line
+        )
+        self.assert_connection_closed(reader, headers)
+
+    def test_an_oversized_json_body_is_refused_and_closes(self):
+        _, reader, status_line, headers = self.raw_request(
+            b"POST /allocate HTTP/1.1\r\n"
+            b"Host: localhost\r\n"
+            + f"Content-Length: {MAX_JSON_BODY_BYTES + 1}\r\n".encode("ascii")
+            + b"\r\n"
+        )
+        self.assertTrue(
+            status_line.startswith(b"HTTP/1.1 400"), status_line
+        )
+        self.assert_connection_closed(reader, headers)
+
+    def test_a_negative_drained_content_length_closes_the_connection(self):
+        _, reader, status_line, headers = self.raw_request(
+            b"POST /testbed/tb_01/ppk2/off HTTP/1.1\r\n"
+            b"Host: localhost\r\n"
+            b"Content-Length: -1\r\n"
+            b"\r\n"
+        )
+        self.assertTrue(
+            status_line.startswith(b"HTTP/1.1 409"), status_line
+        )
+        self.assert_connection_closed(reader, headers)
+
 
 #: A lab whose board carries the USB host-observation capability.
 USB_CONFIG = """
@@ -849,7 +949,9 @@ class UsbServerTestCase(ServerTestCase):
             cache_ttl=0,
         )
         for runtime in self.manager._runtimes.values():
-            runtime._usb_host_factory = lambda testbed: self.usb_service
+            runtime.set_host_factory(
+                USB_HOST_FIXTURE, lambda testbed: self.usb_service
+            )
         self.addCleanup(self.usb_service.close_all)
 
     def allocate_usb(self):

@@ -16,6 +16,7 @@ import unittest
 import _support  # noqa: F401 - puts tools/ on sys.path
 
 from lab_agent.logic_analyzer import LogicAnalyzerService
+from lab_agent.logic_analyzer.base import LA_FIXTURE
 from test_logic_analyzer_service import FakeLaBackend
 from test_logic_analyzer_service import LA_CONFIG
 from test_logic_analyzer_service import OPTIONS
@@ -38,7 +39,7 @@ class LaServerTestCase(ServerTestCase):
         )
         self.addCleanup(self.service.shutdown)
         for runtime in self.manager._runtimes.values():
-            runtime._la_factory = lambda testbed: self.service
+            runtime.set_host_factory(LA_FIXTURE, lambda testbed: self.service)
 
     backend_class = FakeLaBackend
 

@@ -25,6 +25,7 @@ from lab_agent.usb_host import UnsupportedUsbHost
 from lab_agent.usb_host import winapi
 from lab_agent.usb_host.base import AudioEndpoint
 from lab_agent.usb_host.base import AudioEndpoints
+from lab_agent.usb_host.base import USB_HOST_FIXTURE
 from lab_agent.usb_host.base import ComPort
 from lab_agent.usb_host.base import HidInfo
 from lab_agent.usb_host.base import UsbDevice
@@ -972,8 +973,8 @@ class TestSerialSessions(LabTestCase):
 class BlockingBackend:
     """Stops inside ``enumerate()``, the window the USB lock must protect.
 
-    ``usb_host_open_serial`` gates and opens under the runtime's ``_usb_lock``;
-    the first slow step is the enumeration performed by ``service.device()``.
+    ``host_call`` gates and opens under the capability's lock; the first slow
+    step is the enumeration performed by ``service.device()``.
     Blocking there -- rather than inside the session registry, which is already
     behind its own lock -- is what makes the race test fail when the runtime
     lock is removed.
@@ -1024,7 +1025,8 @@ class TestOpenReleaseRace(LabTestCase):
             self.backend, serial_factory=self.serial_factory
         )
         self.runtime = TestBedRuntime(
-            testbed, usb_host_factory=lambda testbed: self.service
+            testbed,
+            host_factories={USB_HOST_FIXTURE: lambda testbed: self.service},
         )
         self.runtime.allocate("holder", ["usb_host"])
 
@@ -1045,8 +1047,9 @@ class TestOpenReleaseRace(LabTestCase):
 
         def opener():
             try:
-                result["payload"] = self.runtime.usb_host_open_serial(
-                    CDC_DEVICE.key, "COM12"
+                result["payload"] = self.runtime.host_call(
+                    USB_HOST_FIXTURE,
+                    lambda service: service.open_serial(CDC_DEVICE.key, "COM12"),
                 )
             except Exception as exc:  # noqa: BLE001 - asserted below
                 result["error"] = exc
@@ -1066,9 +1069,9 @@ class TestOpenReleaseRace(LabTestCase):
 
         blocked = close_ran = None
         try:
-            # Fix: the release is still blocked on `_usb_lock`, so teardown has
-            # not reached `close_all`. Defect (no lock on open or on close): the
-            # release finishes here and close_all has run.
+            # Fix: the release is still blocked on the usb_host lock, so
+            # teardown has not reached `close_all`. Defect (no lock on open or
+            # on close): the release finishes here and close_all has run.
             releaser.join(0.3)
             blocked = releaser.is_alive()
             close_ran = self.close_all_called.is_set()
@@ -1107,7 +1110,10 @@ class TestOpenReleaseRace(LabTestCase):
     def test_an_open_after_release_is_refused(self):
         self.runtime.release()
         with self.assertRaises(UsbHostNotAllocated):
-            self.runtime.usb_host_open_serial(CDC_DEVICE.key, "COM12")
+            self.runtime.host_call(
+                USB_HOST_FIXTURE,
+                lambda service: service.open_serial(CDC_DEVICE.key, "COM12"),
+            )
         self.assertEqual(self.service.sessions.tokens(), [])
 
 

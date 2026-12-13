@@ -105,13 +105,16 @@ from .errors import DebugNotFound
 from .errors import LabAgentError
 from .errors import TestbedError
 from .errors import TransportError
+from .logic_analyzer.base import LA_FIXTURE
 from .logic_analyzer.errors import LogicAnalyzerBadRequest
+from .ppk2.base import PPK2_FIXTURE
 from .ppk2.errors import Ppk2BadRequest
 from .testbed import LabManager
 from .testbed import allocate_request_from_mapping
 from .testbed import debug_console_stream
 from .transport.jlink import list_emulators
 from .transport.serial import list_ports
+from .usb_host.base import USB_HOST_FIXTURE
 from .usb_host.errors import UsbHostBadRequest
 from .usb_host.serial_sessions import MAX_WRITE_BYTES
 
@@ -125,6 +128,11 @@ MAX_READ_TIMEOUT = 60.0
 #: bounds what a caller can make the agent encode and send; a test that needs
 #: more can issue several reads.
 MAX_MEMORY_READ = 4 * 1024 * 1024
+
+#: Largest unread request body ``_drain_body`` will discard to keep an HTTP/1.1
+#: connection framed. A JSON control request is far smaller; a larger declared
+#: length closes the connection instead of being read on the client's word.
+MAX_JSON_BODY_BYTES = 4 * 1024 * 1024
 
 _ERROR_STATUS = {
     AllocationError: 409,
@@ -237,9 +245,24 @@ class _Handler(BaseHTTPRequestHandler):
         if not length:
             return {}
         try:
-            raw = self.rfile.read(int(length))
+            size = int(length)
+        except ValueError as exc:
+            self.close_connection = True
+            raise LabAgentError(f'Bad "Content-Length": {length!r}') from exc
+        if size < 0:
+            self.close_connection = True
+            raise LabAgentError(f'Bad "Content-Length": {length!r}')
+        if size > MAX_JSON_BODY_BYTES:
+            self.close_connection = True
+            raise LabAgentError(
+                f"Request body is {size} bytes; at most {MAX_JSON_BODY_BYTES} "
+                "are accepted"
+            )
+        try:
+            raw = self.rfile.read(size)
         except (ValueError, OSError) as exc:
             raise LabAgentError(f"Cannot read request body: {exc}") from exc
+        self._body_consumed = True
         if not raw:
             return {}
         try:
@@ -263,8 +286,12 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             size = int(length)
         except ValueError as exc:
+            self.close_connection = True
             raise LabAgentError(f'Bad "Content-Length": {length!r}') from exc
-        if size <= 0:
+        if size < 0:
+            self.close_connection = True
+            raise LabAgentError(f'Bad "Content-Length": {length!r}')
+        if size == 0:
             raise LabAgentError("A firmware upload cannot be empty")
         if size > MAX_TOTAL_BYTES:
             raise LabAgentError(
@@ -272,9 +299,43 @@ class _Handler(BaseHTTPRequestHandler):
                 "are accepted"
             )
         try:
-            return self.rfile.read(size)
+            raw = self.rfile.read(size)
         except OSError as exc:
             raise LabAgentError(f"Cannot read the firmware upload: {exc}") from exc
+        self._body_consumed = True
+        return raw
+
+    def _drain_body(self) -> None:
+        """Discard a POST body no route consumed, so keep-alive stays framed.
+
+        HTTP/1.1 reuses the connection; leftover bytes would be parsed as the
+        next request line. A declared length past :data:`MAX_JSON_BODY_BYTES`
+        is not worth reading just to preserve the connection: close it instead.
+        """
+        if self._body_consumed:
+            return
+        length = self.headers.get("Content-Length")
+        if not length:
+            return
+        try:
+            size = int(length)
+        except ValueError:
+            self.close_connection = True
+            return
+        if size < 0:
+            self.close_connection = True
+            return
+        if size == 0:
+            return
+        if size > MAX_JSON_BODY_BYTES:
+            self.close_connection = True
+            return
+        try:
+            self.rfile.read(size)
+        except (OSError, ValueError):
+            self.close_connection = True
+            return
+        self._body_consumed = True
 
     def _respond(self, status: int, payload: Any) -> None:
         body = json.dumps(payload, indent=2).encode("utf-8")
@@ -296,6 +357,7 @@ class _Handler(BaseHTTPRequestHandler):
         self._handle("POST")
 
     def _handle(self, method: str) -> None:
+        self._body_consumed = False
         parsed = urlparse(self.path)
         segments = [segment for segment in parsed.path.split("/") if segment]
         # Blank values are kept so `?stream=` is a visible mistake (a 400 below)
@@ -322,6 +384,7 @@ class _Handler(BaseHTTPRequestHandler):
                     "%s %s -> %s: %s", method, log_path, status, exc
                 )
 
+        self._drain_body()
         try:
             self._respond(status, payload)
         except (BrokenPipeError, ConnectionResetError):
@@ -886,7 +949,7 @@ class _Handler(BaseHTTPRequestHandler):
         if sub == "capabilities":
             if method != "GET":
                 return self._capability_error(405, "GET only", "method_not_allowed")
-            return 200, runtime.usb_host_capabilities()
+            return 200, runtime.host_capabilities(USB_HOST_FIXTURE)
 
         if sub == "serial":
             if action[1:] == ["open"]:
@@ -903,14 +966,14 @@ class _Handler(BaseHTTPRequestHandler):
                 # and the gate would answer ``not_allocated`` (409) first. The
                 # registry is emptied by teardown, so the token is the only
                 # thing that could still address anything, and it is gone.
-                # ``usb_host_service`` takes the teardown lock, so this either
+                # ``host_service`` takes the capability's lock, so this either
                 # runs before close_all or sees its empty result.
                 return self._dispatch_usb_serial(
-                    method, runtime.usb_host_service(), action[1:], query
+                    method, runtime.host_service(USB_HOST_FIXTURE), action[1:], query
                 )
             return self._capability_error(404, "No such usb serial action", "not_found")
 
-        service = runtime.usb_host_for_request()
+        service = runtime.host_for_request(USB_HOST_FIXTURE)
 
         if sub == "devices":
             if method != "GET":
@@ -986,12 +1049,15 @@ class _Handler(BaseHTTPRequestHandler):
                     '"dtr" and "rts" must be true or false',
                     "bad_request",
                 )
-            return 200, target.usb_host_open_serial(
-                str(device_key),
-                None if body.get("com_port") is None else str(body["com_port"]),
-                baud=baud,
-                dtr=dtr,
-                rts=rts,
+            return 200, target.host_call(
+                USB_HOST_FIXTURE,
+                lambda service: service.open_serial(
+                    str(device_key),
+                    None if body.get("com_port") is None else str(body["com_port"]),
+                    baud=baud,
+                    dtr=dtr,
+                    rts=rts,
+                ),
             )
 
         if len(action) != 2:
@@ -1076,36 +1142,47 @@ class _Handler(BaseHTTPRequestHandler):
         """
         sub = action[0]
 
+        if sub == "measure":
+            return self._dispatch_ppk2_capture(method, runtime, action[1:], query)
+
+        if len(action) != 1:
+            return self._capability_error(
+                404, f"No such ppk2 action: {'/'.join(action)}", "not_found"
+            )
+
         if sub == "capabilities":
             if method != "GET":
                 return self._capability_error(405, "GET only", "method_not_allowed")
-            return 200, runtime.ppk2_capabilities()
-
-        if sub == "measure":
-            return self._dispatch_ppk2_capture(method, runtime, action[1:], query)
+            return 200, runtime.host_capabilities(PPK2_FIXTURE)
 
         if sub == "status":
             if method != "GET":
                 return self._capability_error(405, "GET only", "method_not_allowed")
-            return 200, runtime.ppk2_call(lambda service: service.status())
+            return 200, runtime.host_call(
+                PPK2_FIXTURE, lambda service: service.status()
+            )
 
         if sub == "on":
             if method != "POST":
                 return self._capability_error(405, "POST only", "method_not_allowed")
-            return 200, runtime.ppk2_call(lambda service: service.power_on())
+            return 200, runtime.host_call(
+                PPK2_FIXTURE, lambda service: service.power_on(), exclusive=True
+            )
 
         if sub == "off":
             if method != "POST":
                 return self._capability_error(405, "POST only", "method_not_allowed")
-            return 200, runtime.ppk2_call(lambda service: service.power_off())
+            return 200, runtime.host_call(
+                PPK2_FIXTURE, lambda service: service.power_off(), exclusive=True
+            )
 
         if sub == "cycle":
             if method != "POST":
                 return self._capability_error(405, "POST only", "method_not_allowed")
             body = self._read_body()
             off_s = body.get("off_s", 1.0)
-            return 200, runtime.ppk2_call(
-                lambda service: service.cycle(off_s)
+            return 200, runtime.host_call(
+                PPK2_FIXTURE, lambda service: service.cycle(off_s), exclusive=True
             )
 
         if sub == "voltage":
@@ -1115,8 +1192,10 @@ class _Handler(BaseHTTPRequestHandler):
             if "voltage_mv" not in body:
                 raise Ppk2BadRequest('"voltage_mv" is required')
             voltage = body.get("voltage_mv")
-            return 200, runtime.ppk2_call(
-                lambda service: service.set_voltage(voltage)
+            return 200, runtime.host_call(
+                PPK2_FIXTURE,
+                lambda service: service.set_voltage(voltage),
+                exclusive=True,
             )
 
         return self._capability_error(
@@ -1135,8 +1214,9 @@ class _Handler(BaseHTTPRequestHandler):
                 raise Ppk2BadRequest('"retain_samples" must be true or false')
             name = body.get("name", "measure")
             seconds = body.get("seconds")
-            return 200, runtime.ppk2_call(
-                lambda service: service.start_capture(name, seconds, retain)
+            return 200, runtime.host_call(
+                PPK2_FIXTURE,
+                lambda service: service.start_capture(name, seconds, retain),
             )
 
         if len(action) != 2:
@@ -1147,7 +1227,7 @@ class _Handler(BaseHTTPRequestHandler):
         # Token routes deliberately skip the allocation gate: a token from a
         # released run must answer token_not_found, and release empties the
         # registry under the same lock the service uses.
-        service = runtime.ppk2_service()
+        service = runtime.host_service(PPK2_FIXTURE)
 
         if operation == "wait":
             if method != "GET":
@@ -1201,13 +1281,13 @@ class _Handler(BaseHTTPRequestHandler):
         if sub == "capabilities":
             if method != "GET":
                 return self._capability_error(405, "GET only", "method_not_allowed")
-            return 200, runtime.la_capabilities()
+            return 200, runtime.host_capabilities(LA_FIXTURE)
 
         if sub == "arm":
             if method != "POST":
                 return self._capability_error(405, "POST only", "method_not_allowed")
             body = self._read_body()
-            return 200, runtime.la_call(lambda service: service.arm(body))
+            return 200, runtime.host_call(LA_FIXTURE, lambda service: service.arm(body))
 
         if sub == "decode":
             if method != "POST":
@@ -1217,7 +1297,9 @@ class _Handler(BaseHTTPRequestHandler):
             if not token:
                 raise LogicAnalyzerBadRequest('"token" is required')
             stack = body.get("stack")
-            return 200, runtime.la_service().decode(str(token), stack)
+            return 200, runtime.host_service(LA_FIXTURE).decode(
+                str(token), stack
+            )
 
         if len(action) != 2:
             return self._capability_error(
@@ -1226,7 +1308,7 @@ class _Handler(BaseHTTPRequestHandler):
         token, operation = action
         # Token routes skip the allocation gate: a token from a released run
         # must answer 404, and release empties the registry.
-        service = runtime.la_service()
+        service = runtime.host_service(LA_FIXTURE)
 
         if operation == "wait":
             if method != "GET":
@@ -1466,6 +1548,11 @@ class LabAgentServer:
             (settings.host, settings.port), _Handler, manager, self.logger
         )
         self._thread: Optional[threading.Thread] = None
+        #: Serializes the manager's shutdown so the serving thread and a
+        #: caller's ``stop`` cannot both run it; the bench must be released
+        #: exactly once, and whichever path runs last must still find it done.
+        self._shutdown_lock = threading.Lock()
+        self._shutdown_done = False
 
     @property
     def address(self) -> Tuple[str, int]:
@@ -1476,6 +1563,29 @@ class LabAgentServer:
         host, port = self.address
         return f"http://{host}:{port}"
 
+    def _serve(self) -> None:
+        """Serve until stopped, then release the bench exactly once.
+
+        Shared by the foreground and the background entry points: whichever
+        way the loop ends -- ``stop``, an exception, the process taking the
+        server down -- the manager's shutdown runs, so a PPK2's port is closed
+        rather than left to the OS when the process exits.
+        """
+        try:
+            self._server.serve_forever()
+        finally:
+            self._shutdown_manager()
+
+    def _shutdown_manager(self) -> None:
+        """Run the manager's idempotent shutdown once, whichever path asks."""
+        with self._shutdown_lock:
+            if self._shutdown_done:
+                return
+            try:
+                self.manager.shutdown()
+            finally:
+                self._shutdown_done = True
+
     def serve_forever(self) -> None:
         """Block, serving requests until :meth:`stop` is called."""
         self.logger.info(
@@ -1483,17 +1593,14 @@ class LabAgentServer:
             len(self.manager.ids()),
             self.url,
         )
-        try:
-            self._server.serve_forever()
-        finally:
-            self.manager.shutdown()
+        self._serve()
 
     def start_background(self) -> None:
         """Serve on a daemon thread (used by tests and embedding)."""
         if self._thread is not None:
             return
         self._thread = threading.Thread(
-            target=self._server.serve_forever, name="lab-agent", daemon=True
+            target=self._serve, name="lab-agent", daemon=True
         )
         self._thread.start()
 
@@ -1503,3 +1610,7 @@ class LabAgentServer:
         if self._thread is not None:
             self._thread.join(timeout=5.0)
             self._thread = None
+        # The serving thread's ``finally`` normally did this already. Running
+        # it here too covers a stop that races the thread's exit, and is a
+        # no-op when the shutdown has happened: the flag is under a lock.
+        self._shutdown_manager()
