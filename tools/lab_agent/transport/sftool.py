@@ -343,6 +343,7 @@ class SftoolTransport:
 
     def flash(self, build_dir: str, verify: Optional[bool] = None) -> str:
         """Program every image named in the build's ``sftool_param.json``."""
+        build_dir = os.path.abspath(build_dir)
         config = read_sftool_param(build_dir)
         chip = config.get("chip")
         memory = str(config.get("memory", "NOR")).lower()
@@ -430,6 +431,8 @@ class SftoolTransport:
                 command,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=timeout,
                 cwd=cwd,
                 check=False,
