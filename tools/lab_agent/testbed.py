@@ -58,6 +58,12 @@ from .errors import TestbedError
 from .errors import TransportError
 from .fixture_drivers import driver_for
 from .firmware import FirmwareStore
+from .logic_analyzer import LogicAnalyzerService
+from .logic_analyzer import create_service as create_la_service
+from .logic_analyzer.base import LA_FIXTURE
+from .logic_analyzer.base import la_connection
+from .logic_analyzer.errors import LogicAnalyzerFixtureNotRequested
+from .logic_analyzer.errors import LogicAnalyzerNotAllocated
 from .ppk2 import Ppk2Service
 from .ppk2 import create_service as create_ppk2_service
 from .ppk2.base import PPK2_FIXTURE
@@ -456,6 +462,7 @@ class TestBedRuntime:
         usb_host_factory: Optional[Callable[[TestBed], UsbHostService]] = None,
         named_console_factory: Optional[Callable[[TestBed, str], Any]] = None,
         ppk2_factory: Optional[Callable[[TestBed], Ppk2Service]] = None,
+        la_factory: Optional[Callable[[TestBed], LogicAnalyzerService]] = None,
     ) -> None:
         self.testbed = testbed
         self.settings = settings or RunnerSettings()
@@ -554,6 +561,11 @@ class TestBedRuntime:
         self._ppk2_lock = threading.Lock()
         self._ppk2_service: Optional[Ppk2Service] = None
         self._ppk2_factory = ppk2_factory or create_ppk2_service
+        #: Serializes creation of the analyzer service and every capture
+        #: command. A capture is a subprocess; teardown must not race it.
+        self._la_lock = threading.Lock()
+        self._la_service: Optional[LogicAnalyzerService] = None
+        self._la_factory = la_factory or create_la_service
         #: Firmware uploaded for this board. Keyed by the package's own digest,
         #: and told which platform it serves so it can refuse an image built for
         #: a different board -- a wrong-platform image flashes perfectly well.
@@ -1254,6 +1266,7 @@ class TestBedRuntime:
         # it makes the device reappear on USB a few seconds later, so the next
         # allocation would wait for it every run.
         self.ppk2_release()
+        self.la_release()
         # Firmware goes with the claim that brought it: the next run uploads its
         # own, and keeping a finished run's images unpacked is how a lab PC
         # fills up. It also means "uploaded" can never be confused with
@@ -2315,8 +2328,61 @@ class TestBedRuntime:
             port = service.status().get("port")
             return (str(port),) if port else ()
 
-    # -- reporting -----------------------------------------------------------
+    # -- logic analyzer ------------------------------------------------------
+    #
+    # The analyzer is a testbed-level connection like usb_host. Captures are
+    # subprocesses; a claim's captures are stopped on release and their tokens
+    # dropped, so a released run's token answers 404 rather than 409.
 
+    def _la_service_locked(self) -> LogicAnalyzerService:
+        """Build the service on first use. Caller holds ``_la_lock``."""
+        if self._la_service is None:
+            self._la_service = self._la_factory(self.testbed)
+        return self._la_service
+
+    def la_service(self) -> LogicAnalyzerService:
+        """The testbed's analyzer service. Not gated, for capabilities."""
+        with self._la_lock:
+            return self._la_service_locked()
+
+    def la_capabilities(self) -> Dict[str, Any]:
+        return self.la_service().capabilities()
+
+    def _la_gate_locked(self) -> None:
+        self._host_gate_locked(
+            _HostGate(
+                fixture=LA_FIXTURE,
+                wired=la_connection(self.testbed) is not None,
+                not_allocated=LogicAnalyzerNotAllocated,
+                not_requested=LogicAnalyzerFixtureNotRequested,
+            )
+        )
+
+    def la_for_request(self) -> LogicAnalyzerService:
+        with self._la_lock:
+            self._la_gate_locked()
+            return self._la_service_locked()
+
+    def la_call(self, action):
+        """Run one gated analyzer command under the teardown lock."""
+        with self._la_lock:
+            self._la_gate_locked()
+            return action(self._la_service_locked())
+
+    def la_release(self) -> None:
+        """Stop this claim's captures and drop their tokens; keep artifacts."""
+        with self._la_lock:
+            service = self._la_service
+            if service is not None:
+                service.close_all()
+
+    def la_shutdown(self) -> None:
+        with self._la_lock:
+            service = self._la_service
+            if service is not None:
+                service.shutdown()
+
+    # -- reporting -----------------------------------------------------------
     def describe(self) -> Dict[str, Any]:
         testbed = self.testbed
         # Read leniently on purpose: a malformed "reset" block is
@@ -2442,6 +2508,7 @@ class LabManager:
         usb_host_factory: Optional[Callable[[TestBed], UsbHostService]] = None,
         named_console_factory: Optional[Callable[[TestBed, str], Any]] = None,
         ppk2_factory: Optional[Callable[[TestBed], Ppk2Service]] = None,
+        la_factory: Optional[Callable[[TestBed], LogicAnalyzerService]] = None,
     ) -> None:
         self.config = config
         self.sdk_root = sdk_root
@@ -2463,6 +2530,7 @@ class LabManager:
                 usb_host_factory,
                 named_console_factory,
                 ppk2_factory,
+                la_factory,
             )
             for testbed in config.testbeds
         }
@@ -2948,6 +3016,10 @@ class LabManager:
                 # release() powers the DUT off but keeps the PPK2 port; the
                 # process is exiting, so this is the one place that closes it.
                 runtime.ppk2_shutdown()
+            except Exception:
+                pass
+            try:
+                runtime.la_shutdown()
             except Exception:
                 pass
         with self._lock:

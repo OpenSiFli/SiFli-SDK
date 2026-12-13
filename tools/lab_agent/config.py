@@ -39,6 +39,8 @@ from sdk_test.platforms import REPOSITORY_ROOT
 from sdk_test.platforms import declared_features
 
 from .errors import ConfigError
+from .logic_analyzer.base import LA_FIXTURE
+from .logic_analyzer.base import parse_la_options
 from .ppk2.base import PPK2_FIXTURE
 from .ppk2.base import parse_ppk2_options
 from .usb_host.base import USB_HOST_FIXTURE
@@ -400,6 +402,7 @@ class RunnerConfig:
 HOST_CONNECTION_OPTIONS = (
     (USB_HOST_FIXTURE, "usb", parse_usb_options),
     (PPK2_FIXTURE, "ppk2", parse_ppk2_options),
+    (LA_FIXTURE, "la", parse_la_options),
 )
 
 

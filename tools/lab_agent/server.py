@@ -48,6 +48,13 @@ Routes::
     POST /testbed/{id}/ppk2/measure/{token}/stop
     GET  /testbed/{id}/ppk2/measure/{token}/artifact?name=raw&offset=N&length=M
     POST /testbed/{id}/ppk2/measure/{token}/close
+    GET  /testbed/{id}/la/capabilities
+    POST /testbed/{id}/la/arm                  {channels, samplerate, time_s|samples, trigger, decode}
+    GET  /testbed/{id}/la/{token}/wait?timeout=S
+    POST /testbed/{id}/la/{token}/stop
+    GET  /testbed/{id}/la/{token}/artifact?name=sr&offset=N&length=M
+    POST /testbed/{id}/la/decode               {token, stack}
+    POST /testbed/{id}/la/{token}/close
 
 Debug routes (``sdk.py debug --agent-url``)::
 
@@ -98,6 +105,7 @@ from .errors import DebugNotFound
 from .errors import LabAgentError
 from .errors import TestbedError
 from .errors import TransportError
+from .logic_analyzer.errors import LogicAnalyzerBadRequest
 from .ppk2.errors import Ppk2BadRequest
 from .testbed import LabManager
 from .testbed import allocate_request_from_mapping
@@ -157,7 +165,9 @@ def _status_for(error: Exception) -> int:
 #: leaving a usable secret in a log file the lab may ship with a run report.
 #: ``measure/start`` is a literal route, not a token, so it stays readable.
 _SERIAL_TOKEN_PATH = re.compile(
-    r"(/usb/serial/|/ppk2/measure/)(?!start(?:/|$))([^/?#\s]+)"
+    r"(/usb/serial/|/ppk2/measure/|/la/)"
+    r"(?!start(?:/|$)|capabilities(?:/|$)|arm(?:/|$)|decode(?:/|$))"
+    r"([^/?#\s]+)"
 )
 
 
@@ -842,6 +852,9 @@ class _Handler(BaseHTTPRequestHandler):
         if name == "ppk2" and action[1:]:
             return self._dispatch_ppk2(method, runtime, action[1:], query)
 
+        if name == "la" and action[1:]:
+            return self._dispatch_la(method, runtime, action[1:], query)
+
         if name == "console" and action[1:]:
             return self._dispatch_console(method, runtime, testbed_id, action[1], query)
 
@@ -1174,6 +1187,83 @@ class _Handler(BaseHTTPRequestHandler):
             404, f"No such ppk2 measure action: {operation}", "not_found"
         )
 
+    def _dispatch_la(
+        self, method: str, runtime, action: list, query: Dict[str, list]
+    ) -> Tuple[int, Any]:
+        """Logic-analyzer captures for one testbed.
+
+        ``capabilities`` and the token-addressed routes (including ``decode``)
+        are ungated so a released token answers 404; ``arm`` goes through the
+        allocation gate under the teardown lock.
+        """
+        sub = action[0]
+
+        if sub == "capabilities":
+            if method != "GET":
+                return self._capability_error(405, "GET only", "method_not_allowed")
+            return 200, runtime.la_capabilities()
+
+        if sub == "arm":
+            if method != "POST":
+                return self._capability_error(405, "POST only", "method_not_allowed")
+            body = self._read_body()
+            return 200, runtime.la_call(lambda service: service.arm(body))
+
+        if sub == "decode":
+            if method != "POST":
+                return self._capability_error(405, "POST only", "method_not_allowed")
+            body = self._read_body()
+            token = body.get("token")
+            if not token:
+                raise LogicAnalyzerBadRequest('"token" is required')
+            stack = body.get("stack")
+            return 200, runtime.la_service().decode(str(token), stack)
+
+        if len(action) != 2:
+            return self._capability_error(
+                404, "No such la action", "not_found"
+            )
+        token, operation = action
+        # Token routes skip the allocation gate: a token from a released run
+        # must answer 404, and release empties the registry.
+        service = runtime.la_service()
+
+        if operation == "wait":
+            if method != "GET":
+                return self._capability_error(405, "GET only", "method_not_allowed")
+            timeout = self._la_query_float(query, "timeout", 5.0)
+            if timeout < 0:
+                raise LogicAnalyzerBadRequest('"timeout" must not be negative')
+            return 200, service.wait(token, timeout)
+
+        if operation == "stop":
+            if method != "POST":
+                return self._capability_error(405, "POST only", "method_not_allowed")
+            return 200, service.stop(token)
+
+        if operation == "artifact":
+            if method != "GET":
+                return self._capability_error(405, "GET only", "method_not_allowed")
+            name = (query.get("name") or ["sr"])[0]
+            offset = self._la_query_int(query, "offset", 0)
+            length = None
+            if "length" in query:
+                length = self._la_query_int(query, "length", 0)
+                if length <= 0:
+                    raise LogicAnalyzerBadRequest('"length" must be positive')
+            result = service.read_artifact(token, name, offset, length)
+            result["data"] = base64.b64encode(result["data"]).decode("ascii")
+            return 200, result
+
+        if operation == "close":
+            if method != "POST":
+                return self._capability_error(405, "POST only", "method_not_allowed")
+            return 200, service.close_capture(token)
+
+        return self._capability_error(
+            404, f"No such la action: {operation}", "not_found"
+        )
+
     def _required_query(self, query: Dict[str, list], key: str) -> str:
         values = query.get(key)
         if not values or not values[0].strip():
@@ -1215,6 +1305,22 @@ class _Handler(BaseHTTPRequestHandler):
             return self._query_float(query, key, default)
         except LabAgentError as exc:
             raise Ppk2BadRequest(str(exc)) from exc
+
+    def _la_query_int(
+        self, query: Dict[str, list], key: str, default: int
+    ) -> int:
+        try:
+            return self._query_int(query, key, default)
+        except LabAgentError as exc:
+            raise LogicAnalyzerBadRequest(str(exc)) from exc
+
+    def _la_query_float(
+        self, query: Dict[str, list], key: str, default: float
+    ) -> float:
+        try:
+            return self._query_float(query, key, default)
+        except LabAgentError as exc:
+            raise LogicAnalyzerBadRequest(str(exc)) from exc
 
     def _dispatch_console(
         self, method: str, runtime, testbed_id: str, action: str, query: Dict[str, list]
