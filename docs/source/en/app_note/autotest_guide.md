@@ -1163,6 +1163,81 @@ Beyond tapping a button and taking a screenshot, the helper covers the other eve
 - **Crashes fail on the spot**: As soon as an assertion failure, hardware fault, or watchdog reset appears on the console, the test fails immediately instead of waiting out the full timeout.
 - **Release the wake lock when testing sleep**: To prevent idle sleep from shutting down the UART and timing out subsequent test commands, turning on the test switch blocks deep sleep by default. If a test case specifically verifies sleep behaviour, run `lvgl.run_cmd("ui_input pm 0")` first to release it. (Paired two-board runs have no single `lvgl` fixture; import `LvglSession` from `sdk_test.suite_helpers.lvgl` and wrap the target role with `LvglSession(dut["<role>"])` instead.)
 
+### Logic analyzer (`logic_analyzer`) {#logic-analyzer}
+
+A logic analyzer wired to the DUT is another testbed-level host capability: the agent owns
+the analyzer and runs `sigrok-cli`, and the suite only asks for a capture. The suite never
+starts `sigrok-cli` itself, so the runner may sit on another machine.
+
+**Bench wiring.** Connect the probe to the signal under test. For the Kingst LA2016, keep
+KingstVIS closed while the agent uses the device: a running vendor tool makes `arm` answer
+`409 busy` unless `allow_kingstvis` is set. The agent needs `sigrok-cli` 0.8.0-git or newer
+(0.7.x has no `kingst-la2016` driver) and libsigrok 0.6.0-git.
+
+**Firmware.** libsigrok loads the device's FX2LP firmware and FPGA bitstream from a directory.
+The agent searches, in order:
+
+1. `firmware_dir` in the `la:` block;
+2. the `SIGROK_FIRMWARE_DIR` environment variable;
+3. `%LOCALAPPDATA%\sigrok-firmware`, then `%APPDATA%\sigrok-firmware` (Windows).
+
+For the LA2016 it needs `kingst-la-01a2.fw` and `kingst-la2016-fpga.bitstream`. Extract them
+once from a Linux KingstVIS package with sigrok-util's `sigrok-fwextract-kingst-la2016`, and
+put them in a directory the agent can read.
+
+*Windows note:* a tool launched from the Claude desktop app sees a private `%LOCALAPPDATA%`,
+so a folder it creates under `AppData` is invisible in Explorer and disappears with the app.
+Put the firmware in a normal path (for example `C:\Users\<you>\sigrok-firmware`) and point
+the binding at it with `firmware_dir`; do not rely on the `AppData` fallback.
+
+**The binding.** Declare it as a connection on the DUT's testbed:
+
+```yaml
+connections:
+  - fixture: logic_analyzer     # bare, no :capability
+    la:
+      driver: kingst-la2016
+      conn: "2.5"               # the bus/address sigrok-cli --scan reports
+      firmware_dir: C:\Users\me\sigrok-firmware
+      samplerate: 48000000      # default; a capture may override it
+```
+
+An `la:` block at testbed level, an unknown key, or a channel name that is not an identifier
+is refused when the binding loads. `conn` pins one analyzer when several are attached.
+
+**The suite.** Declare the fixture and arm a capture around the action; the result is read
+after the block:
+
+```python
+def test_pwm_output(logic_analyzer):
+    with logic_analyzer.capture(channels=["CH0"], samplerate=1_000_000,
+                                trigger={"CH0": "rising"}, time_s=0.01) as cap:
+        pass
+    assert cap.channels["CH0"].edges > 10, cap.summary
+```
+
+`capture()` arms on entry and waits on exit; an exception inside the block stops the capture
+and is re-raised unchanged. `arm()` / `wait()` / `stop()` are available when the action must
+happen outside the block. `decode=` (or `logic_analyzer.decode(capture, stack)`) runs sigrok
+protocol decoders, and `cap.read_artifact("npz")` / `cap.save_artifact(name, path)` fetch the
+stored capture without materializing samples in the runner.
+
+**Trigger semantics.** `trigger={"CH0": "rising"}` is passed to the analyzer, but
+`cap.trigger_armed` only says the request carried a trigger: sigrok-cli and the Kingst driver
+produce the same output whether the trigger fires or never fires. A suite that needs to know
+the event happened must check the captured waveform itself.
+
+**Failure semantics.** The fixture raises, never skips. No device, missing firmware or an
+older agent is `LogicAnalyzerUnavailable`; a channel or rate the device lacks is
+`LogicAnalyzerCapability`; a second capture while one is armed is `LogicAnalyzerBusy`; an
+expired wait is `LogicAnalyzerTimeout`. The agent keeps artifacts for `retention_days`
+(default 7).
+
+**Full contract.** The routes, error codes, client API and backend boundary are in the
+logic-analyzer design record kept with the implementation,
+`docs/design/wip/logic-analyzer-fixture.md` (a working document, not part of the published
+docs).
+
 ### Negative verification: do it before submitting
 
 An over-permissive test case also passes on a working device, so "it is green on

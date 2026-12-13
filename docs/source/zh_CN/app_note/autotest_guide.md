@@ -1091,6 +1091,71 @@ def test_button_switches_page(lvgl):
 - **固件一崩当场停**：运行中串口只要打出断言失败、硬件异常或看门狗复位，用例立刻判败退出，不用等满超时再去翻日志。
 - **专测休眠的用例要先松开唤醒锁**：为了防止板子空闲睡着后关掉串口、导致后续测试命令发不进去，开启测试开关后默认会挡住深睡；如果用例本身就是要测休眠，先发一句 `lvgl.run_cmd("ui_input pm 0")` 放开即可。（两块板成对测试时没有单一的 `lvgl` fixture，从 `sdk_test.suite_helpers.lvgl` 导入 `LvglSession`，对目标角色单独构造 `LvglSession(dut["<role>"])` 即可。）
 
+### 逻辑分析仪（`logic_analyzer`） {#logic-analyzer}
+
+接在 DUT 上的逻辑分析仪也是 testbed 级的主机侧能力：分析仪归 agent 所有，由 agent 调
+`sigrok-cli`，套件只发采集请求。套件自己绝不启动 `sigrok-cli`，因此 runner 可以在另一台机器上。
+
+**接线。** 把探针接到待测信号。使用 Kingst LA2016 时，agent 占用设备期间要关掉 KingstVIS：
+厂商工具在运行时，`arm` 会返回 `409 busy`（除非设了 `allow_kingstvis`）。agent 需要
+`sigrok-cli` 0.8.0-git 或更新版本（0.7.x 没有 `kingst-la2016` 驱动）与 libsigrok 0.6.0-git。
+
+**固件。** libsigrok 从目录加载设备的 FX2LP 固件与 FPGA 位流。agent 按以下顺序查找：
+
+1. `la:` 块里的 `firmware_dir`；
+2. 环境变量 `SIGROK_FIRMWARE_DIR`；
+3. `%LOCALAPPDATA%\sigrok-firmware`，再 `%APPDATA%\sigrok-firmware`（Windows）。
+
+LA2016 需要 `kingst-la-01a2.fw` 与 `kingst-la2016-fpga.bitstream`。用 sigrok-util 的
+`sigrok-fwextract-kingst-la2016` 从 Linux 版 KingstVIS 包里一次性提取，放到 agent 可读的目录。
+
+*Windows 注意：* 从 Claude 桌面应用启动的工具看到的是私有的 `%LOCALAPPDATA%`，它在
+`AppData` 下创建的目录在资源管理器里不可见，且会随应用卸载消失。把固件放在普通路径
+（例如 `C:\Users\<你>\sigrok-firmware`），并用 `firmware_dir` 指向它；不要依赖 `AppData` 兜底。
+
+**binding。** 作为 DUT testbed 的一条连接声明：
+
+```yaml
+connections:
+  - fixture: logic_analyzer     # 裸写，不带 :能力
+    la:
+      driver: kingst-la2016
+      conn: "2.5"               # sigrok-cli --scan 报告的 bus/address
+      firmware_dir: C:\Users\me\sigrok-firmware
+      samplerate: 48000000      # 默认值；采集可以覆盖
+```
+
+`la:` 块写在 testbed 上、出现未知键、或通道名不是标识符，都会在加载 binding 时被拒绝。
+接了多台分析仪时用 `conn` 指定一台。
+
+**套件。** 先声明 fixture，再把要测的动作包在一次采集里；结果在块结束后读：
+
+```python
+def test_pwm_output(logic_analyzer):
+    with logic_analyzer.capture(channels=["CH0"], samplerate=1_000_000,
+                                trigger={"CH0": "rising"}, time_s=0.01) as cap:
+        pass
+    assert cap.channels["CH0"].edges > 10, cap.summary
+```
+
+`capture()` 在进入时武装、退出时等待；块内抛异常会先停止采集再原样抛出。动作需要在块外
+发生时可改用 `arm()` / `wait()` / `stop()`。`decode=`（或
+`logic_analyzer.decode(capture, stack)`）跑 sigrok 协议解码；
+`cap.read_artifact("npz")` / `cap.save_artifact(name, path)` 取回保存的采集，runner 侧不物化
+采样数组。
+
+**触发语义。** `trigger={"CH0": "rising"}` 会传给分析仪，但 `cap.trigger_armed` 只表示
+请求里带了触发：无论触发是否真的发生，sigrok-cli 与 Kingst 驱动的输出都一样。需要确认事件
+真的发生的套件，必须自己检查采集到的波形。
+
+**失败语义。** fixture 会 raise，不会 skip。没有设备、缺固件或 agent 版本过旧是
+`LogicAnalyzerUnavailable`；设备不支持的通道或采样率是 `LogicAnalyzerCapability`；已有采集
+武装时再武装是 `LogicAnalyzerBusy`；等待超时是 `LogicAnalyzerTimeout`。agent 按
+`retention_days`（默认 7 天）保留产物。
+
+**完整契约。** 路由、错误码、客户端 API 与后端边界见随实现保留的逻辑分析仪设计记录
+`docs/design/wip/logic-analyzer-fixture.md`（工作文档，不随文档站发布）。
+
 ### 负向验证：提交前必做
 
 一个过于宽松的用例，在正常设备上同样会 PASS，所以“上板跑绿”不能证明断言是对的。
