@@ -25,6 +25,27 @@ writes `PATH` in Windows form (backslashes, `;`), so no entry resolves in a POSI
 `tail` are not found. A PowerShell started from Git Bash inherits `MSYSTEM`, which `sdk.py` rejects;
 clear it with `Remove-Item Env:MSYSTEM` before running it.
 
+### Windows: running from a Bash tool (Git Bash)
+
+This section is Windows-only. On Linux/macOS, use `source ./export.sh` below.
+
+When the shell is Git Bash but the command must run in the SDK environment, start PowerShell from
+Bash and dot-source `export.ps1` in the same invocation. Do **not** `source ./export.sh` in Git Bash:
+as above, the generated `PATH` is Windows-form, so `python` and `tail` disappear. Do **not** call
+`tools/locks/default/.venv/Scripts/python.exe` either: that project environment is not part of the
+SDK setup, and it bypasses the environment the profile lock selects
+(`~/.sifli/envs/<profile>/<hash>`) plus the `SIFLI_SDK` and toolchain `PATH` that `export.ps1`
+exports.
+
+```bash
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "cd 'E:\path\to\SiFli-SDK'; . .\export.ps1 > \$null; python -m unittest discover -s tools/lab_agent/tests -p 'test_*.py'"
+```
+
+`\$null` is escaped because the outer shell is Bash. Keep the SDK path in single quotes so
+PowerShell does not expand `$` inside it; Bash still expands `$` inside the outer double quotes, so
+escape it for Bash (`\$`) as well. If the command runs `sdk.py`, clear the inherited `MSYSTEM`
+first (`Remove-Item Env:MSYSTEM -ErrorAction SilentlyContinue`), as noted above.
+
 ### Linux/macOS
 
 ```bash
