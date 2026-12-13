@@ -34,6 +34,7 @@ RESERVED_NAMES = frozenset(
         "usb_host",
         "lvgl",
         "ppk2",
+        "logic_analyzer",
         "request",
         "tmp_path",
         "tmp_path_factory",

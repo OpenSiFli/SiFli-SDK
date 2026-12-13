@@ -49,6 +49,9 @@ bt_peer:
 ppk2:
   description: A Nordic Power Profiler Kit II supplying the DUT and measuring its current.
 
+logic_analyzer:
+  description: A logic analyzer wired to the DUT, driven through the Lab Agent.
+
 spi_nor_flash:
   description: A NOR flash chip wired to an SPI bus.
 

@@ -580,6 +580,106 @@ class LabAgentClient:
                 f"the Lab Agent returned an undecodable artifact: {exc}"
             ) from exc
 
+    # -- logic analyzer ------------------------------------------------------
+    #
+    # The analyzer is wired to the DUT on the agent's machine, so arming a
+    # capture and pulling its artifacts are agent calls too. These are the raw
+    # routes; `sdk_test.logic_analyzer` shapes them for a suite.
+
+    @staticmethod
+    def _la_path(testbed_id: str, suffix: str) -> str:
+        return f"/testbed/{_quote(testbed_id)}/la/{suffix}"
+
+    def la_capabilities(self, testbed_id: str) -> Dict[str, Any]:
+        return self._request(
+            "GET",
+            self._la_path(testbed_id, "capabilities"),
+            # A cold agent loads the analyzer's firmware and enumerates the
+            # device on the first call; measured at 10.3 s, so the general
+            # 10 s request deadline is too tight.
+            timeout=max(self.timeout, 30.0),
+        )
+
+    def la_arm(self, testbed_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+        return self._request(
+            "POST",
+            self._la_path(testbed_id, "arm"),
+            dict(body),
+            # `arm` probes capabilities before it starts the process and pays
+            # the same cold-start cost.
+            timeout=max(self.timeout, 30.0),
+        )
+
+    def la_wait(
+        self, testbed_id: str, token: str, timeout: float = 5.0
+    ) -> Dict[str, Any]:
+        query = urllib.parse.urlencode({"timeout": float(timeout)})
+        return self._request(
+            "GET",
+            self._la_path(testbed_id, f"{_quote(token)}/wait") + "?" + query,
+            # The agent blocks for `timeout` and may run an armed decoder
+            # stack synchronously before answering; one decoder per invocation
+            # makes that cost proportional to the stack length.
+            timeout=max(self.timeout, float(timeout) + 60.0),
+        )
+
+    def la_stop(self, testbed_id: str, token: str) -> Dict[str, Any]:
+        return self._request(
+            "POST", self._la_path(testbed_id, f"{_quote(token)}/stop")
+        )
+
+    def la_decode(
+        self, testbed_id: str, token: str, stack: List[Dict[str, Any]]
+    ) -> Dict[str, Any]:
+        return self._request(
+            "POST",
+            self._la_path(testbed_id, "decode"),
+            {"token": str(token), "stack": list(stack)},
+        )
+
+    def la_close(self, testbed_id: str, token: str) -> Dict[str, Any]:
+        return self._request(
+            "POST", self._la_path(testbed_id, f"{_quote(token)}/close")
+        )
+
+    def la_artifact(
+        self,
+        testbed_id: str,
+        token: str,
+        name: str,
+        offset: int,
+        length: int,
+    ) -> Dict[str, Any]:
+        """Return one artifact chunk: the agent's payload with ``data`` decoded.
+
+        The size the agent reports stays in the payload because the artifact
+        map only names files, so the caller would otherwise have to probe for
+        the end of the artifact and step past it on an exact chunk boundary.
+        """
+        query = urllib.parse.urlencode(
+            {"name": str(name), "offset": int(offset), "length": int(length)}
+        )
+        payload = self._request(
+            "GET",
+            self._la_path(testbed_id, f"{_quote(token)}/artifact") + "?" + query,
+            # A 4 MiB chunk over a slow link is still one request.
+            timeout=max(self.timeout, 60.0),
+        )
+        encoded = payload.get("data")
+        if not isinstance(encoded, str):
+            raise LabAgentError(
+                "the Lab Agent returned an artifact that is not base64 text"
+            )
+        try:
+            data = base64.b64decode(encoded, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise LabAgentError(
+                f"the Lab Agent returned an undecodable artifact: {exc}"
+            ) from exc
+        result = dict(payload)
+        result["data"] = data
+        return result
+
     # -- convenience ---------------------------------------------------------
 
     def console_for(self, testbed_id: str, stream: str = "dut") -> "RemoteConsole":

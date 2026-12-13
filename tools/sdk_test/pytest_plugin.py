@@ -59,6 +59,9 @@ from .usb_host import UsbHostUnavailable
 from .ppk2 import Ppk2
 from .ppk2 import Ppk2Error
 from .ppk2 import Ppk2Unavailable
+from .logic_analyzer import LogicAnalyzer
+from .logic_analyzer import LogicAnalyzerError
+from .logic_analyzer import LogicAnalyzerUnavailable
 
 #: Default budget for a single `expect`, in seconds.
 DEFAULT_EXPECT_TIMEOUT = 10.0
@@ -743,6 +746,22 @@ def _host_connection(
         )
     return LabAgentClient(agent_url), testbed_id
 
+
+@pytest.fixture(scope="session")
+def logic_analyzer() -> LogicAnalyzer:
+    """The logic-analyzer view of this bench.
+
+    Same contract as ``usb_host`` and ``ppk2``: the fixture raises, never
+    skips, and the declaration must be plain ``fixture: logic_analyzer`` --
+    channels, rate and trigger belong to the test, not to the binding's name.
+    """
+    yield from _host_session(
+        "logic_analyzer",
+        LogicAnalyzer,
+        unavailable_cls=LogicAnalyzerUnavailable,
+        error_cls=LogicAnalyzerError,
+        view="logic analyzer",
+    )
 
 
 def _host_session(
