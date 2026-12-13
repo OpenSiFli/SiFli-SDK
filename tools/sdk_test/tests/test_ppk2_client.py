@@ -716,9 +716,13 @@ class TestErrorTranslation(SdkTestCase):
 
 class TestFixtureNameIsReserved(SdkTestCase):
     def test_an_instrument_may_not_take_the_ppk2_name(self):
-        self.assertIn("ppk2", registry.RESERVED_NAMES)
-        with self.assertRaises(ValueError):
-            registry.register_instrument("ppk2", object)
+        class _Dummy:
+            def __init__(self, console, *, capability=""):
+                self.capability = capability
+
+        with self.assertRaises(ValueError) as caught:
+            registry.register_instrument("ppk2", _Dummy)
+        self.assertIn("host capability", str(caught.exception))
 
 
 class _Ppk2Stub(BaseHTTPRequestHandler):

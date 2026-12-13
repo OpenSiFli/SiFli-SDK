@@ -36,6 +36,9 @@ import pytest
 
 from .agent_client import LabAgentClient
 from .agent_client import RemoteConsole
+from .host_instruments import HOST_INSTRUMENTS
+from .host_instruments import HOST_FIXTURE_NAMES
+from .host_instruments import HostInstrument
 from .instruments import INSTRUMENTS
 from .instruments import InstrumentConsole
 from .instruments.registry import RESERVED_NAMES
@@ -53,15 +56,6 @@ from .harness.unity import DEFAULT_CMD
 from .harness.unity import UnityResult
 from .harness.unity import is_complete
 from .harness.unity import parse_unity_output
-from .usb_host import UsbHost
-from .usb_host import UsbHostError
-from .usb_host import UsbHostUnavailable
-from .ppk2 import Ppk2
-from .ppk2 import Ppk2Error
-from .ppk2 import Ppk2Unavailable
-from .logic_analyzer import LogicAnalyzer
-from .logic_analyzer import LogicAnalyzerError
-from .logic_analyzer import LogicAnalyzerUnavailable
 
 #: Default budget for a single `expect`, in seconds.
 DEFAULT_EXPECT_TIMEOUT = 10.0
@@ -674,45 +668,6 @@ def params() -> Dict[str, Any]:
     return dict(_resolved_data().get("params") or {})
 
 
-@pytest.fixture(scope="session")
-def usb_host() -> UsbHost:
-    """The host-side USB view of this bench.
-
-    Deliberately raises rather than skips in every "not available" case -- the
-    case did not declare the fixture, the binding does not offer it, the
-    agent's backend cannot observe USB, or the agent predates the routes. The
-    framework records pytest's exit code as the verdict, so a skip here would
-    be a false pass; the global fix for that is a TODO, and this fixture does
-    not wait for it (see ``docs/design/usb-host-observation.md``).
-    """
-    yield from _host_session(
-        "usb_host",
-        UsbHost,
-        unavailable_cls=UsbHostUnavailable,
-        error_cls=UsbHostError,
-        view="USB",
-    )
-
-
-@pytest.fixture(scope="session")
-def ppk2() -> Ppk2:
-    """The PPK2 supply and current-measurement view of this bench.
-
-    Same contract as ``usb_host``: the fixture raises, never skips, and a case
-    that did not declare ``fixture: ppk2`` is a mistake rather than a reason to
-    drop the test. Supplying the board is not this fixture's job -- the agent
-    powers the DUT on at allocation, so console and unity runs need no
-    declaration either.
-    """
-    yield from _host_session(
-        "ppk2",
-        Ppk2,
-        unavailable_cls=Ppk2Unavailable,
-        error_cls=Ppk2Error,
-        view="PPK2",
-    )
-
-
 def _host_connection(
     name: str, unavailable_cls
 ) -> Tuple[LabAgentClient, str]:
@@ -747,32 +702,15 @@ def _host_connection(
     return LabAgentClient(agent_url), testbed_id
 
 
-@pytest.fixture(scope="session")
-def logic_analyzer() -> LogicAnalyzer:
-    """The logic-analyzer view of this bench.
-
-    Same contract as ``usb_host`` and ``ppk2``: the fixture raises, never
-    skips, and the declaration must be plain ``fixture: logic_analyzer`` --
-    channels, rate and trigger belong to the test, not to the binding's name.
-    """
-    yield from _host_session(
-        "logic_analyzer",
-        LogicAnalyzer,
-        unavailable_cls=LogicAnalyzerUnavailable,
-        error_cls=LogicAnalyzerError,
-        view="logic analyzer",
-    )
-
-
 def _host_session(
     name: str, factory, *, unavailable_cls, error_cls, view: str = None
 ):
     """Open one testbed-level host capability for a suite.
 
-    ``usb_host`` and ``ppk2`` (and the logic analyzer after them) share the
-    same declaration checks and teardown; only the class opened and its own
-    error family differ. The fixture functions stay thin so pytest sees one
-    fixture per name.
+    Every host capability shares these declaration checks and this teardown;
+    only the client opened and its error family differ, and both come from
+    :class:`~sdk_test.host_instruments.HostInstrument`. The generated fixtures
+    stay thin so pytest sees one fixture per name.
     """
     declared = [
         spec
@@ -806,6 +744,28 @@ def _host_session(
         yield session
     finally:
         session.close()
+
+
+def _make_host_fixture(entry: HostInstrument):
+    """Build the session fixture that opens one host capability.
+
+    The body is :func:`_host_session` and nothing else, so the declaration
+    checks, the ``require_supported`` call and the close stay in one place: a
+    capability named in ``HOST_INSTRUMENTS`` needs no code of its own here.
+    """
+
+    def _fixture():
+        yield from _host_session(
+            entry.name,
+            entry.client,
+            unavailable_cls=entry.unavailable,
+            error_cls=entry.error,
+            view=entry.view,
+        )
+
+    _fixture.__name__ = entry.name
+    _fixture.__doc__ = entry.doc
+    return pytest.fixture(scope="session", name=entry.name)(_fixture)
 
 
 def _declared_fixtures() -> List[str]:
@@ -932,11 +892,33 @@ _configured = False
 
 
 def pytest_configure(config) -> None:
-    """Install a fixture for every instrument registered so far."""
+    """Install a fixture for every host capability and instrument."""
     global _configured
     _configured = True
+    # Host capabilities first: their names are the framework's own, and the
+    # instrument loop below installs arbitrary registrations.
+    for _entry in HOST_INSTRUMENTS.values():
+        _install_host_fixture(_entry)
     for _name, _factory in INSTRUMENTS.items():
         _install_fixture(_name, _factory)
+
+
+def _check_host_fixture_name(name: str) -> None:
+    """Refuse a host capability name that cannot be installed.
+
+    The names in ``HOST_FIXTURE_NAMES`` are exactly what this loop installs, so
+    they are the one group :func:`_refuse_fixture_name` does not refuse here.
+    Everything else is the same rule as for an instrument: an identifier, and
+    no collision with a framework fixture, a pytest built-in or a name this
+    module imports.
+    """
+    _refuse_fixture_name(name, own_names=HOST_FIXTURE_NAMES)
+
+
+def _install_host_fixture(entry: HostInstrument) -> None:
+    """Bind one host capability's fixture into this plugin module."""
+    _check_host_fixture_name(entry.name)
+    globals()[entry.name] = _make_host_fixture(entry)
 
 
 def register_instrument_fixture(name: str, factory) -> None:
@@ -952,20 +934,46 @@ def register_instrument_fixture(name: str, factory) -> None:
 _MODULE_NAMES = frozenset(globals())
 
 
-def _check_fixture_name(name: str) -> None:
-    if (
-        name in RESERVED_NAMES
-        or name in _MODULE_NAMES
-        or not name.isidentifier()
-    ):
+def _refuse_fixture_name(name: str, *, own_names: frozenset = frozenset()) -> None:
+    """Refuse a name that cannot be installed as a fixture in this module.
+
+    One rule for both loops: a name must be a Python identifier, and must not
+    shadow a framework fixture or a pytest built-in (``RESERVED_NAMES``), a
+    name this plugin imports (``_MODULE_NAMES``), or a host capability the
+    plugin installs itself (``HOST_FIXTURE_NAMES``) -- the last of these is
+    what keeps a registered instrument from taking a host fixture's name, and
+    would otherwise be a suite silently driving a different object.
+
+    ``own_names`` is the group the calling loop installs itself; those it may
+    bind. It is passed explicitly so the two loops differ in one argument
+    rather than in what they check.
+    """
+    taken = RESERVED_NAMES | _MODULE_NAMES | (HOST_FIXTURE_NAMES - own_names)
+    if not name.isidentifier():
         raise RuntimeError(
-            f"instrument fixture {name!r} cannot be registered: it must be a "
-            "Python identifier and must not shadow a framework fixture, a "
-            "pytest built-in, or a name this plugin imports"
+            f"fixture name {name!r} cannot be installed: it is not a Python "
+            "identifier"
         )
+    if name in taken:
+        raise RuntimeError(
+            f"fixture name {name!r} cannot be installed: it must not shadow a "
+            f"framework fixture, a pytest built-in, a host capability or a "
+            f"name this plugin imports ({sorted(taken)})"
+        )
+
+
+def _check_fixture_name(name: str) -> None:
+    """Refuse an instrument name another table already owns.
+
+    No ``own_names``: an instrument owns nothing, so a host capability's name
+    is always a collision.
+    """
+    _refuse_fixture_name(name)
 
 
 for _name in INSTRUMENTS:
     _check_fixture_name(_name)
+for _name in HOST_FIXTURE_NAMES:
+    _check_host_fixture_name(_name)
 # The fixtures themselves are installed by `pytest_configure`, so a
 # registration made after this module loaded still gets one.

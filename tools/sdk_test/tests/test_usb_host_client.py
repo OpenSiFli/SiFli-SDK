@@ -805,9 +805,13 @@ class TestErrorMapping(ClientTestCase):
 
 class TestFixtureNameIsReserved(SdkTestCase):
     def test_an_instrument_may_not_take_the_usb_host_name(self):
-        self.assertIn("usb_host", registry.RESERVED_NAMES)
-        with self.assertRaises(ValueError):
-            registry.register_instrument("usb_host", object)
+        class _Dummy:
+            def __init__(self, console, *, capability=""):
+                self.capability = capability
+
+        with self.assertRaises(ValueError) as caught:
+            registry.register_instrument("usb_host", _Dummy)
+        self.assertIn("host capability", str(caught.exception))
 
 
 @unittest.skipUnless(HAVE_PYTEST, "pytest is not installed in this interpreter")

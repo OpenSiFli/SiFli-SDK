@@ -20,21 +20,21 @@ import inspect
 from typing import Dict
 from typing import Type
 
+from ..host_instruments import HOST_FIXTURE_NAMES
 from .bt_peer import BtPeer
 from .wifi_peer import WifiPeer
 
-#: Fixture names an instrument may not take over. `dut`/`console`/`usb_host`
-#: are the framework's own; the rest are pytest built-ins whose shadowing would
-#: break suites in ways that are hard to trace back to a registration.
+#: Fixture names an instrument may not take over: the framework's own
+#: ``dut``/``console`` and the pytest built-ins whose shadowing would break
+#: suites in ways that are hard to trace back to a registration. The host
+#: capabilities are refused separately, from ``HOST_FIXTURE_NAMES``, because
+#: that table is where they are defined.
 RESERVED_NAMES = frozenset(
     {
         "dut",
         "console",
         "params",
-        "usb_host",
         "lvgl",
-        "ppk2",
-        "logic_analyzer",
         "request",
         "tmp_path",
         "tmp_path_factory",
@@ -78,6 +78,11 @@ def register_instrument(name: str, factory: Type) -> None:
         raise ValueError(
             f"instrument fixture name {candidate!r} collides with a framework "
             f"fixture ({sorted(RESERVED_NAMES)})"
+        )
+    if candidate in HOST_FIXTURE_NAMES:
+        raise ValueError(
+            f"instrument fixture name {candidate!r} collides with a host "
+            f"capability fixture ({sorted(HOST_FIXTURE_NAMES)})"
         )
     if not callable(factory):
         raise TypeError(f"instrument factory for {candidate!r} is not callable")
