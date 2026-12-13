@@ -138,11 +138,15 @@ class TestStart(SdkTestCase):
             peer.ap.start("sifli_test", "12345678")
 
     def test_an_ssid_with_a_space_survives_the_round_trip(self):
+        # `count=1` promises one `ap_start` event, so the scripted peer must
+        # emit it before the terminal answer, as the firmware does. An answer
+        # without its event would leave the host waiting for it.
         peer, console = peer_for(
             {
                 "ap.start": lines(
+                    f"@evt 1 ap_start ssid_hex={_hex('Lab AP')} ch=6 mac={BSSID}",
                     f"@ok 1 active=1 already=0 ssid_hex={_hex('Lab AP')} ch=6 "
-                    f"mac={BSSID} count=1 first_seq=0"
+                    f"mac={BSSID} count=1 first_seq=0",
                 )
             }
         )
@@ -194,12 +198,15 @@ class TestStart(SdkTestCase):
 
 
 class TestReset(SdkTestCase):
+    # `reset` is the first request of its own console, so the host numbers it 1;
+    # the firmware keeps request ids per console, and an answer carrying another
+    # id is dropped as stray and never wakes the waiter.
     def test_reset_stops_the_ap_and_consumes_its_event(self):
         peer, _ = peer_for(
             {
                 "state.reset": lines(
                     f"@evt 7 ap_stop mac={BSSID}",
-                    "@ok 3 reset=1 active=0 count=1 first_seq=6",
+                    "@ok 1 reset=1 active=0 count=1 first_seq=6",
                 )
             }
         )
@@ -208,7 +215,7 @@ class TestReset(SdkTestCase):
 
     def test_reset_that_leaves_the_ap_up_is_an_error(self):
         peer, _ = peer_for(
-            {"state.reset": lines("@ok 3 reset=1 active=1 count=0 first_seq=6")}
+            {"state.reset": lines("@ok 1 reset=1 active=1 count=0 first_seq=6")}
         )
 
         with self.assertRaises(InstrumentProtocolError):
