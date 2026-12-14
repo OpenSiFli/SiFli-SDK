@@ -733,7 +733,8 @@ its back canvas when LVGL is not running.
   run `camera init` first;
 - `chip id 0x0000`: I2C cannot read ARK7128; check module power and I2C1
   (`PA22`/`PA23`);
-- `signal: no lock`: verify the source is on VIN2 and the standard matches
+- `signal: no lock`: verify the source is on the channel selected by Kconfig
+  `ARK7128_INPUT_SEL` (default VIN2) and the standard matches
   `Video input format`;
 - continuous capture timeout: the driver prints
   `no frame in N ms, restart capture` or

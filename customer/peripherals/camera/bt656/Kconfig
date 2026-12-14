@@ -38,6 +38,21 @@ config ARK7128_I2C_BUS_NAME
       must be enabled separately under Board Peripherals -> I2C. The default
       matches the dpi-hdk-lb57e wiring (I2C1, SCL PA23 / SDA PA22).
 
+config ARK7128_INPUT_SEL
+    int "Default analog input channel (0=VIN1 1=VIN2 2=VIN3 3=VIN4)"
+    range 0 3
+    default 1
+    help
+      Analog input channel the driver selects after downloading the register
+      table. 0~3 map to VIN1~VIN4; the vendor encoding written to page 0x10 /
+      reg 0x0B is 0x10 * channel + channel (0x00/0x11/0x22/0x33).
+
+      Default 1 (VIN2) matches the dpi-hdk-lb57e module wiring. Change it per
+      board or per project in board.conf / proj.conf instead of editing the
+      source. An application that needs to switch at run time can still call
+      bt656_set_source(); the driver re-applies the last selected channel
+      after every register table download.
+
 choice
     prompt "Video input format"
     default ARK7128_VIDEO_CVBS_NTSC

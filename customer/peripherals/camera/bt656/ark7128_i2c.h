@@ -11,7 +11,9 @@
  * customer/boards/sf32lb57-dpi-hdk_base/bsp_pinmux.c):
  *   - I2C bus name from Kconfig ARK7128_I2C_BUS_NAME (default "i2c1");
  *   - slave address 0x58;
- *   - camera analog input is VIN2, control register page 0x10 / reg 0x0B = 0x11;
+ *   - default analog input channel from Kconfig ARK7128_INPUT_SEL (default 1,
+ *     i.e. VIN2, control register page 0x10 / reg 0x0B = 0x11); an application
+ *     can still override it at run time with bt656_set_source();
  *   - the module has its own RC power-on reset and no MCU reset pin.
  */
 
@@ -24,8 +26,15 @@
 #ifndef ARK7128_I2C_BUS_NAME
     #define ARK7128_I2C_BUS_NAME        "i2c1"
 #endif
-/** @brief Default input channel: 0=VIN1 1=VIN2 2=VIN3 3=VIN4 */
-#define ARK7128_INPUT_SEL           1U
+/** @brief Default input channel, overridden by Kconfig ARK7128_INPUT_SEL:
+ *         0=VIN1 1=VIN2 2=VIN3 3=VIN4 */
+#ifndef ARK7128_INPUT_SEL
+    #define ARK7128_INPUT_SEL           1U
+#endif
+
+#if (ARK7128_INPUT_SEL > 3)
+    #error "ARK7128_INPUT_SEL must be 0~3 (VIN1~VIN4); set it in menuconfig"
+#endif
 
 #ifdef __cplusplus
 extern "C" {

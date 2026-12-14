@@ -1322,7 +1322,6 @@ int bt656_video_open(void)
         LOG_E("bt656_init failed: %d", ret);
         return ret;
     }
-    bt656_set_source(0);
 
     ret = bt656_start();
     if (ret != RT_EOK)

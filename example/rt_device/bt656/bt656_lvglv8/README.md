@@ -181,7 +181,8 @@ bt656_get() 借一帧
 ### 4.2 硬件
 
 - ARK7128 视频解码模块，接本板 I2C1（SCL `PA23` / SDA `PA22`）和 DCMI PINMAP0；
-- 模拟视频源：CVBS（NTSC/PAL）或 AHD 720P（25/30 fps），接模块 VIN2；
+- 模拟视频源：CVBS（NTSC/PAL）或 AHD 720P（25/30 fps），接模块 VIN2
+  （其它通道用 Kconfig `ARK7128_INPUT_SEL` 选，默认 1 = VIN2）；
 - 1024×600 DPI 屏（本板自带）。
 
 ### 4.3 软件
@@ -196,6 +197,7 @@ bt656_get() 借一帧
 | 项 | 位置 |
 |---|---|
 | 视频输入格式 | `Board Peripherals` → `Camera` → `BT.656 Camera` → `Decoder chip` → `ARK7128` → `Video input format` |
+| 默认输入通道 | 同上菜单的 `Default analog input channel (0=VIN1 1=VIN2 2=VIN3 3=VIN4)` |
 | LVGL 预览 | 顶层 `BT.656 + LVGL preview demo` |
 | LCD / 背光 | `project/proj.conf` |
 | I2C / DCMI 引脚 | 板级 `bsp_pinmux.c` 的 `BSP_USING_BT656` 块 |
@@ -435,7 +437,8 @@ PSRAM2 只放两块全屏画布，共约 2.4 MB；不启用 `LV_FB_TWO_*`，不�
 - `camera info` 打印 `format not configured`：还没有成功执行 `bt656_init()`，
   先 `camera init`；
 - `chip id 0x0000`：I2C 读不到 ARK7128，检查模块供电和 I2C1（`PA22`/`PA23`）；
-- `signal: no lock`：确认模拟源接 VIN2，制式与 `Video input format` 一致；
+- `signal: no lock`：确认模拟源接在 Kconfig `ARK7128_INPUT_SEL` 指定的通道
+  （默认 VIN2），制式与 `Video input format` 一致；
 - 连续取帧超时：驱动会按信号状态打印 `no frame in N ms, restart capture` 或
   `no frame in N ms, no signal, waiting for source`；
 - 预览线程连续 50 次失败会打印 `[camera] 50 captures failed (ret=-2), check signal`，
