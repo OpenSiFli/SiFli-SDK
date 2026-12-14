@@ -385,6 +385,14 @@ static void img_draw_core(lv_draw_task_t *draw_task, const lv_draw_image_dsc_t *
     lv_color_format_t cf = decoded->header.cf;
     uint32_t img_total_width;
 
+#ifndef EPIC_SUPPORT_A8
+    if (cf == LV_COLOR_FORMAT_A8)
+    {
+        LV_LOG_WARN("EPIC: A8 image input is unsupported on this chip");
+        return;
+    }
+#endif
+
 #ifndef EPIC_SUPPORT_JPEGD
     if (decoded->header.flags & LV_IMAGE_FLAGS_JPEG)
     {
@@ -476,6 +484,7 @@ static void img_draw_core(lv_draw_task_t *draw_task, const lv_draw_image_dsc_t *
 
         if (EPIC_INPUT_A8 == op->desc.blend.layer.color_mode)
         {
+            /* A8 coverage colors the visible pixels through EPIC's RGB fill. */
             op->desc.blend.layer.color_en = true;
             op->desc.blend.layer.color_r = draw_dsc->recolor.red;
             op->desc.blend.layer.color_g = draw_dsc->recolor.green;
