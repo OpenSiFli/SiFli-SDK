@@ -15,15 +15,40 @@
 #include "../../misc/lv_area_private.h"
 #include "../../stdlib/lv_string.h"
 
+void lv_epic_mask_rect(lv_layer_t *layer, const lv_draw_mask_rect_dsc_t *dsc)
+{
+    if (lv_color_format_has_alpha(layer->color_format))
+    {
+        lv_draw_mask_rect(layer, dsc);
+        return;
+    }
+    if (layer->color_format != LV_COLOR_FORMAT_RGB565 && layer->color_format != LV_COLOR_FORMAT_RGB888 &&
+        layer->color_format != LV_COLOR_FORMAT_XRGB8888) return;
+    lv_draw_task_t *task = lv_draw_add_task(layer, &layer->buf_area, LV_DRAW_TASK_TYPE_MASK_RECTANGLE);
+    lv_draw_mask_rect_dsc_t *copy = task->draw_dsc;
+    *copy = *dsc;
+    copy->base.layer = layer;
+    lv_draw_finalize_task_creation(layer, task);
+}
+
 void lv_draw_epic_mask_rect(lv_draw_task_t *draw_task, const lv_draw_mask_rect_dsc_t *dsc)
 {
 #ifdef EPIC_SUPPORT_MASK
     lv_layer_t *layer = draw_task->target_layer;
-    if (layer->draw_buf == NULL || layer->color_format != LV_COLOR_FORMAT_ARGB8888)
+    if (!layer->draw_buf) return;
+    lv_color_format_t cf = layer->color_format;
+    bool opaque = cf == LV_COLOR_FORMAT_RGB565 || cf == LV_COLOR_FORMAT_RGB888 || cf == LV_COLOR_FORMAT_XRGB8888;
+    if (!opaque && cf != LV_COLOR_FORMAT_ARGB8888 && cf != LV_COLOR_FORMAT_ARGB8565
+#ifdef EPIC_SUPPORT_OUTPUT_A8
+        && cf != LV_COLOR_FORMAT_A8
+#endif
+       )
     {
-        LV_LOG_WARN("EPIC: Rectangle masks require an ARGB8888 layer");
+        LV_LOG_WARN("EPIC: Unsupported rectangle mask destination %d", cf);
         return;
     }
+    uint32_t pixel_size = lv_color_format_get_size(cf);
+    if (layer->draw_buf->header.stride % pixel_size) return;
     lv_area_t clip;
     if (!lv_area_intersect(&clip, &draw_task->clip_area, &layer->buf_area)) return;
     drv_epic_render_buf *render_buf = render_list_get_current_buf();
@@ -85,13 +110,19 @@ void lv_draw_epic_mask_rect(lv_draw_task_t *draw_task, const lv_draw_mask_rect_d
     HAL_EPIC_LayerConfigInit(source);
     source->data = layer->draw_buf->data;
     source->data_size = layer->draw_buf->data_size;
-    source->color_mode = EPIC_INPUT_ARGB8888;
+    source->color_mode = lv_img_2_epic_cf(cf);
+    if (cf == LV_COLOR_FORMAT_A8)
+    {
+        source->color_en = true;
+        source->color_r = source->color_g = source->color_b = 255;
+    }
     source->width = lv_area_get_width(&layer->buf_area);
     source->height = lv_area_get_height(&layer->buf_area);
-    source->total_width = layer->draw_buf->header.stride / 4;
+    source->total_width = layer->draw_buf->header.stride / pixel_size;
     source->x_offset = layer->buf_area.x1 - offset_x;
     source->y_offset = layer->buf_area.y1 - offset_y;
-    op->desc.blend.use_dest_as_bg = EPIC_BLEND_MODE_OVERWRITE;
+    op->desc.blend.use_dest_as_bg = opaque ? EPIC_BLEND_MODE_FIXED_BG : EPIC_BLEND_MODE_OVERWRITE;
+    op->desc.blend.r = op->desc.blend.g = op->desc.blend.b = 0;
     HAL_EPIC_LayerConfigInit(&op->mask);
     op->mask.data = coverage;
     op->mask.data_size = (size_t)width * height;
