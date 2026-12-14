@@ -1,0 +1,87 @@
+# The USB device path for the mtp_cdc example. The DUT's USB data port is
+# wired to the Lab Agent's host, so the identity, the two function interfaces,
+# the class of each and the CDC echo are observed from the host side
+# (`usb_host`), while the greeting, the configure event and the contents of the
+# MTP backing filesystem come from the DUT console (`dut`). The runner may sit
+# on another machine: every host-side check goes through the Lab Agent's HTTP
+# API.
+#
+# MTP gives the host no drive letter and this suite does not browse it: WPD/MTP
+# file browsing is out of scope by the same decision that leaves the standalone
+# `device/mtp` example without a case (docs/design/usb-host-observation.md,
+# "Scope"). The MTP half is checked from the two sides that need no WPD client
+# -- the Still Image interface triplet from the configuration descriptor, and
+# `lsmatch` / `dirsize` on the device console for the file MTP serves.
+#
+# Bench constraint: the board must make a host-visible disconnect before this
+# case runs. A flash or reset that leaves D+ up keeps Windows on the previous
+# address and configuration, so the device is still listed and the COM port can
+# be opened while `SetCommState` fails; the working sequence is to unplug the
+# DUT's USB data cable, start the run, and plug it back during the enumeration
+# wait (see docs/design/usb-host-observation.md, "Board baseline").
+#
+# Configure the lab testbed to reset the DUT after opening its UART console.
+# On a probe-less bench, set `reset: manual` in the lab's testbed configuration
+# and run from an interactive terminal. Start with the USB data cable unplugged.
+# At the manual reset prompt, reset the board with the console already open,
+# then reconnect the USB data cable and continue. `reset: auto` does not issue
+# a reset after flash and can miss the greeting and configuration log.
+#
+# Historical baseline on 2026-12-14: `6 passed in 2.61s` on the supported board,
+# with the console on COM16 (1 Mbaud) and a reboot after opening the console.
+# This confirmed the initial mount and root-file check, not mount retries or
+# the rejection of paths through MTP. It predates the MS OS 2.0 descriptor
+# and the full-packet CDC checks.
+#
+# What the baseline run confirmed --
+#   * `src/main.c`: `USB MTP + CDC ACM composite demo!`;
+#   * `src/mtp_cdc.c`: VID/PID and iSerial ("2026121400"; iProduct not asserted),
+#     `bNumInterfaces = 3`, CDC at interfaces 0-1 via `CDC_ACM_DESCRIPTOR_INIT`,
+#     `MTP_DESCRIPTOR_INIT(0x02, ...)` (class 6 / subclass 1 / protocol 1),
+#     and `USB configured: MTP + CDC ACM ready` on `USBD_EVENT_CONFIGURED`;
+#   * Windows listed the composite parent as `USB\VID_38F4&PID_FFFF\2026121400`,
+#     with MI_00 as COM18 and MI_02 bound to the WPD driver -- so the serial is
+#     what `_wait_for_device` matches on, as intended;
+#   * `src/mtp_simfs.c`: `lsmatch / cherryusb.txt` reported
+#     `Match file: /cherryusb.txt ... size 25`, `dirsize /` reported
+#     `used_size 25`, and `df(/)` reported `cap 65024` (64 KiB pool less ramfs
+#     overhead). The file count is deliberately not asserted: dfs_file.c:982
+#     formats that summary as `"... file_num\n"`, with no conversion for the
+#     count, so the number never reaches the console -- found on this run, and
+#     the byte total carries the claim instead;
+#   * the `mtp: create/mount ram fs failed` lines stayed absent.
+#
+# No sabotage session yet: the negative verification the sibling suites record
+# (inject one wrong value, watch the expected test go red) has not been run for
+# this case, so the assertions are known to pass on a good device but not yet
+# known to fail on a bad one.
+#
+# Not covered by this case (recorded rather than skipped):
+#   * MTP object listing, put/get of files and the device properties MTP would
+#     report: no WPD/MTP client in the fixture, see "Scope" above;
+#   * the CDC line coding and handshake lines other than DTR: the echo path
+#     only reads DTR;
+#   * the MTP-side refusals: folder creation, multi-segment paths and over-long
+#     names are rejected by usbd_mtp_mkdir()/usbd_mtp_rmdir() and by the
+#     leaf-name check in front of open()/unlink(). Only the filesystem half is
+#     reachable here, and only from the console: `mkdir /d1` on the msh prompt
+#     left `ls /` showing the demo file alone, which confirms ramfs refuses a
+#     folder but not the line the MTP callback prints. That line needs a WPD
+#     client to send the request, and the suite has none;
+#   * recovery from RAM filesystem mount or sample-file creation failures.
+#
+# CDC additionally checks a single full-speed bulk packet followed by a read
+# before the next write, and a write spanning more than two packets.
+tests:
+  - id: mtp_cdc.composite
+    description: The DUT enumerates as an MTP + CDC ACM composite device, its MTP interface declares Still Image with a RAM filesystem behind it, and the CDC port echoes what it is sent.
+    harness: pytest
+    tags: [pytest, cherryusb, usb, device]
+    timeout: 300
+    project_dir: project
+    integration_platforms: [sf32lb58-lcd_a128r32n1_qspi]
+    platform_allow: [sf32lb58-lcd_a128r32n1_qspi]
+    harness_config:
+      autorun: true
+      fixture: usb_host
+      pytest_root: pytest
