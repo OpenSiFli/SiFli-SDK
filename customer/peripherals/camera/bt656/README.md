@@ -3,11 +3,11 @@
 本目录提供两层：
 
 - **通用 BT.656 层**（`bt656.c` / `bt656.h`）：DCMI 配置、DMA、多缓冲借还、
-  cache 维护、超时恢复。**应用只依赖这一层**，不出现任何解码芯片名字。
+  cache 维护、超时恢复。常规采集只需包含 `bt656.h`。
 - **ARK7128 芯片适配层**（`ark7128.c` / `ark7128_cfg.c` / `ark7128_i2c.c`）：
   I2C 分页寄存器、寄存器表、格式几何、模拟输入通道、引脚，通过
   `bt656_decoder_ops` 注册到通用层。以后换一颗 BT.656 解码芯片，只需要
-  新写一个 ops 实现，应用与 `bt656.c` 都不用改。
+  新写一个 ops 实现，通用采集代码与 `bt656.c` 都不用改。
 
 驱动只输出原始 YUV422(UYVY)，不做像素格式转换：显示侧由 EPIC 硬件完成
 YUV422 → RGB565，**没有 CPU 回退**（EPIC 不可用或失败时保留上一帧并报错）；
@@ -21,7 +21,8 @@ YUV422 → RGB565，**没有 CPU 回退**（EPIC 不可用或失败时保留上�
 | `bt656.h` | **应用头文件**：`bt656_init/start/get/release/stop/stats` 等 |
 | `bt656_decoder.h` | 驱动内部头：`bt656_decoder_ops`、注册函数，应用不要包含 |
 | `bt656.c` | 通用层：HAL_DCMI/HAL_DMA、缓冲池、借还、cache、恢复、IRQ |
-| `ark7128.h` | 芯片适配层内部头（`ark7128_mode_t`、注册函数） |
+| `ark7128_config.h` | 可选应用头文件：`ark7128_mode_t`、寄存器操作、配置描述符和定制函数 |
+| `ark7128.h` | 芯片适配层内部头（芯片地址、ID、注册函数） |
 | `ark7128.c` | 芯片适配：I2C、引脚、软复位/锁定、ops 注册 |
 | `ark7128_cfg.c/.h` | 各输入格式的寄存器表、几何、传输模式（`xfer`）与缓冲池规格 |
 | `ark7128_i2c.c/.h` | 分页寄存器读写、芯片 ID、锁定检测 |
@@ -30,7 +31,7 @@ YUV422 → RGB565，**没有 CPU 回退**（EPIC 不可用或失败时保留上�
 ## 板级连接（由板级 pinmux 配置）
 
 引脚在板级 `customer/boards/sf32lb57-dpi-hdk_base/bsp_pinmux.c` 的
-`BSP_USING_BT656` 块中配置；驱动不再调用 `HAL_PIN_Set`。I2C 总线名由
+`BSP_USING_BT656` 块中配置；驱动不调用 `HAL_PIN_Set`。I2C 总线名由
 Kconfig `ARK7128_I2C_BUS_NAME` 选择（默认 `"i2c1"`）。
 
 | 功能 | 引脚 / 参数 |
@@ -58,7 +59,7 @@ Kconfig `ARK7128_I2C_BUS_NAME` 选择（默认 `"i2c1"`）。
 | AHD 720P 30fps | `ARK7128_VIDEO_AHD_720P_30` | 1280×720 整帧 | 循环 DMA 的 HT/TC，各表示一帧 |
 
 驱动在 `bt656_init()` 时按格式的 `xfer` 字段和缓冲池（块数 / `buffer_stride`）
-确定传输模式；运行期只按该模式走统一流程，不再区分摄像头型号。
+确定传输模式；运行期只按该模式走统一流程，与摄像头型号无关。
 
 `proj.conf`：
 
@@ -85,6 +86,186 @@ I2C 控制总线由 `ARK7128_I2C_BUS_NAME`（string，默认 `"i2c1"`）选择�
 > 通用层自己提供 `DCMI_IRQHandler`，因此 `CONFIG_BSP_USING_DCMI` 必须关闭
 > （Kconfig 已做成互斥）。DCMI 由 HAL 直接驱动，不经过 RT-Thread 的
 > `"dcmi"` 设备。
+
+## ARK7128 寄存器定制（可选）
+
+### 应用接入
+
+1. 在 `menuconfig` 中启用 BT.656、ARK7128 和板上连接的 I2C 总线，选择视频制式。
+   以下示例使用 CVBS NTSC。编译后可在工程构建目录的 `rtconfig.h` 中检查 `ARK7128_VIDEO_CVBS_NTSC`。
+2. 需要定制寄存器时，在应用工程中创建 `app_ark7128_config.c`，包含 [ark7128_config.h](ark7128_config.h)。
+   从下文选用一个完整示例，将该源文件加入应用的 `SConscript`。工程中只提供一个 `ark7128_customize_config()` 强定义。
+3. 编译并检查链接 map 中 `ark7128_customize_config` 的地址和所属目标文件。使用应用配置时，符号应来自应用目标文件。
+   如果符号来自 `ark7128_cfg.o`，请检查源文件是否参与链接。静态库中的目标文件可能因 SDK 已提供弱定义而未被提取。
+4. 在应用中依次调用 `bt656_init()` 和 `bt656_start()`，检查两次调用的返回值。驱动自动调用定制函数，应用无需注册或手动调用。
+
+### 配置下发流程
+
+链接器优先选用应用的同名强函数。没有应用实现时，SDK 的 `RT_WEAK` 函数直接返回 `RT_EOK`，使用所选制式的[默认配置](ark7128_cfg.c)。
+
+首次 `bt656_init()` 会下发一次配置。每次 `bt656_start()` 开始新采集会话时，驱动先复位解码器、等待 20 ms，再下发一次配置。
+因此首次初始化后紧接着启动，定制函数会执行两次。采集期间重复调用 `bt656_start()` 会直接返回。
+
+每次下发都在 I2C 事务锁保护下执行以下步骤。
+
+1. 检查芯片 ID，为本次下发准备 `cfg`。`reg_tbl` 和 `extra` 指向所选制式的默认表，`patch` 为空。
+2. 调用 `ark7128_customize_config(fmt->mode, &cfg)`。应用根据 `mode` 设置各段的指针和数量。未设置的字段沿用本次默认值。
+3. 检查配置，依次执行 **主表 `reg_tbl` → 附加表 `extra` → 追加操作 `patch`**。空的可选段直接跳过。
+4. 恢复应用通过 `bt656_set_source()` 选择的输入通道。页 `0x10` 的 `0x0B` 最终由驱动选源操作决定。
+
+### 按写入位置选择配置字段
+
+| 写入需求 | 在回调中设置的字段 | NTSC 执行顺序 |
+|---|---|---|
+| 使用默认配置 | 无 | `ark7128_tbl_cvbs_ntsc` → `ark7128_extra_ntsc` |
+| 两张表都执行完后补写 | `patch`、`patch_cnt` | 默认主表 → 默认附加表 → 应用追加操作 |
+| 指定附加操作及其顺序 | `extra`、`extra_cnt` | 默认主表 → 应用附加表 |
+| 指定主表中的寄存器对及其顺序 | `reg_tbl`、`reg_pairs` | 应用主表 → 默认附加表 |
+| 主表结束和附加表结束时各写一次 | `extra`、`extra_cnt`、`patch`、`patch_cnt` | 默认主表 → 应用附加表首项 → 其余附加操作 → 应用追加操作 |
+
+`reg_tbl` 和 `extra` 分别指定整张表。驱动逐项执行，不按寄存器地址查找、合并或去重。
+重复写同一地址会产生多次总线写入。如果某个默认值不能写入，请在应用中提供该段的完整序列。
+
+| 数据格式 | 数量单位 | 选页规则 |
+|---|---|---|
+| `reg_tbl` 使用 `{reg, val}` | `reg_pairs` 为寄存器对数，含选页操作 | `{0xE8, 0x08}` 显式选择页 `0x08` |
+| `extra` 和 `patch` 使用 `{page, reg, val, op}` | `extra_cnt` 和 `patch_cnt` 分别为操作数 | 每段首项和页号变化时由驱动自动选页 |
+
+不要在 `extra` 或 `patch` 中写 `{0xE8, 0x10}`。C 会将缺少的字段补零，驱动会向页 `0xE8` 的寄存器 `0x10` 写入 `0x00`。
+要在页 `0x10` 向寄存器 `0x06` 写入 `0x24`，使用 `{0x10, 0x06, 0x24, ARK7128_OP_WRITE}`。
+
+以下示例以页 `0x08` 的 `0xD2` 写入 `0x56` 为例。寄存器值及显示效果需在目标板上确认。
+
+### 示例一：在两张默认表之后追加写入
+
+```c
+#include "ark7128_config.h"
+
+int ark7128_customize_config(ark7128_mode_t mode, struct ark7128_reg_config *cfg)
+{
+    static const struct ark7128_reg_op ntsc_patch[] =
+    {
+        {0x08, 0xD2, 0x56, ARK7128_OP_WRITE},
+    };
+    if (mode == ARK7128_MODE_CVBS_NTSC)
+    {
+        cfg->patch = ntsc_patch;
+        cfg->patch_cnt = sizeof(ntsc_patch) / sizeof(ntsc_patch[0]);
+    }
+    return RT_EOK;
+}
+```
+
+### 示例二：指定附加表（对应 `ark7128_extra_ntsc`）
+
+下面保留当前默认附加表的操作，在 `0xF5` 和 `0xD4` 之间插入 `0xD2`。驱动根据 `page` 自动选页。
+如果应用表只写一行 `0xD2`，原附加表中的其他操作（包括 `0xE4` 读改写）也会被跳过。
+
+```c
+#include "ark7128_config.h"
+
+int ark7128_customize_config(ark7128_mode_t mode, struct ark7128_reg_config *cfg)
+{
+    static const struct ark7128_reg_op app_extra[] =
+    {
+        {0x10, 0x02, 0x4B, ARK7128_OP_WRITE},
+        {0x08, 0xF5, 0x00, ARK7128_OP_WRITE},
+        {0x08, 0xD2, 0x56, ARK7128_OP_WRITE},
+        {0x08, 0xD4, 0x77, ARK7128_OP_WRITE},
+        {0x00, 0x19, 0xD2, ARK7128_OP_WRITE},
+        {0x00, 0xE4, 0x00, ARK7128_OP_RMW_E4},
+        {0x00, 0xD1, 0x82, ARK7128_OP_WRITE},
+    };
+    if (mode == ARK7128_MODE_CVBS_NTSC)
+    {
+        cfg->extra = app_extra;
+        cfg->extra_cnt = sizeof(app_extra) / sizeof(app_extra[0]);
+    }
+    return RT_EOK;
+}
+```
+
+### 示例三：指定主表（对应 `ark7128_tbl_cvbs_ntsc`）
+
+主表每项为 `[寄存器, 值]`，必须显式写 `0xE8` 选页。下面复制当前 NTSC 主表的写入顺序，
+在应用主表末尾加两对数据，先选页 `0x08`，再写 `0xD2`。随后驱动仍会执行默认附加表。
+原表中的 `{0x19, 0xD2}` 是向 `0x19` 写值 `0xD2`，应保留这笔写入。
+
+```c
+#include "ark7128_config.h"
+
+int ark7128_customize_config(ark7128_mode_t mode, struct ark7128_reg_config *cfg)
+{
+    static const rt_uint8_t app_main[][2] =
+    {
+        {0xE8, 0x10}, {0x06, 0x24}, {0x0A, 0x0C}, {0x0C, 0x37},
+        {0x0F, 0x60}, {0x12, 0x80}, {0x20, 0x4D}, {0x38, 0x00},
+        {0x39, 0x10}, {0x54, 0x98}, {0x20, 0x55}, {0x21, 0x55},
+        {0x22, 0x55}, {0xEE, 0xFF}, {0xEF, 0xFF}, {0x24, 0xA0},
+        {0x25, 0xAA}, {0x26, 0x0A}, {0x27, 0x20}, {0xE8, 0x00},
+        {0x21, 0xC5}, {0x22, 0x04}, {0x19, 0x02}, {0x60, 0x04},
+        {0xE8, 0x00}, {0x60, 0x03}, {0xA1, 0xE6}, {0x17, 0x86},
+        {0x18, 0x20}, {0x19, 0xD2}, {0x1A, 0x16}, {0x1B, 0x10},
+        {0x1C, 0xE0},
+        {0xE8, 0x08}, {0xD2, 0x56},
+    };
+    if (mode == ARK7128_MODE_CVBS_NTSC)
+    {
+        cfg->reg_tbl = app_main;
+        cfg->reg_pairs = sizeof(app_main) / sizeof(app_main[0]);
+    }
+    return RT_EOK;
+}
+```
+
+### 示例四：主表结束和附加表结束时分别写入
+
+要在默认主表之后、默认附加操作之前写入 `0xD2`，将这笔操作放在应用 `extra` 的首项，
+随后列出 NTSC 所需的全部附加操作。最后通过 `patch` 在页 `0x08` 向 `0xF5` 写入 `0xC0`。
+这个示例保留默认主表，附加操作由应用完整提供。`0xF5` 会先收到 `0x00`，再收到 `0xC0`。
+请根据目标板的时钟相位要求选择数值。
+
+```c
+#include "ark7128_config.h"
+
+int ark7128_customize_config(ark7128_mode_t mode, struct ark7128_reg_config *cfg)
+{
+    static const struct ark7128_reg_op app_extra[] =
+    {
+        {0x08, 0xD2, 0x56, ARK7128_OP_WRITE},
+        {0x10, 0x02, 0x4B, ARK7128_OP_WRITE},
+        {0x08, 0xF5, 0x00, ARK7128_OP_WRITE},
+        {0x08, 0xD4, 0x77, ARK7128_OP_WRITE},
+        {0x00, 0x19, 0xD2, ARK7128_OP_WRITE},
+        {0x00, 0xE4, 0x00, ARK7128_OP_RMW_E4},
+        {0x00, 0xD1, 0x82, ARK7128_OP_WRITE},
+    };
+    static const struct ark7128_reg_op app_patch[] =
+    {
+        {0x08, 0xF5, 0xC0, ARK7128_OP_WRITE},
+    };
+    if (mode == ARK7128_MODE_CVBS_NTSC)
+    {
+        cfg->extra = app_extra;
+        cfg->extra_cnt = sizeof(app_extra) / sizeof(app_extra[0]);
+        cfg->patch = app_patch;
+        cfg->patch_cnt = sizeof(app_patch) / sizeof(app_patch[0]);
+    }
+    return RT_EOK;
+}
+```
+
+### 参数约束与错误处理
+
+- **主表**：`reg_tbl` 必须非空，`reg_pairs` 必须大于零。应用提供的序列须符合所选制式的几何、同步码、像素格式和时序。
+- **清空可选段**：无需附加操作时设置 `cfg->extra = RT_NULL` 和 `cfg->extra_cnt = 0`。
+  `patch` 和 `patch_cnt` 同理。两段均由驱动在首项和换页时选页，禁止直接写 `0xE8`。
+  仅支持 `ARK7128_OP_WRITE` 和 `ARK7128_OP_RMW_E4`。后者只用于页 0 的 `0xE4`，
+  忽略 `val`，写回 `(原值 & 0xCF) | 0x20`。
+- **生命周期**：回调期间驱动持有 I2C 锁。仅设置描述符中的指针和数量，使用 `static const` 数组并保证数量与实际长度一致。
+  驱动在回调返回后同步读取数组。不要保存 `cfg`、使用栈上数组、阻塞、操作 I2C 或重入驱动。
+- **错误**：回调返回非 `RT_EOK` 或配置校验失败（`-RT_EINVAL`）时不下发表。
+  下发中途失败立即停止，不回退到默认表，也不保证回滚。适配层返回 `-RT_EIO`，可从日志查看失败阶段和原始错误码。
 
 ## 应用 API
 
@@ -180,7 +361,7 @@ bt656_start()
   TC 中断 -> 发布当前场，HAL_DCMI_Start_DMA(下一块)，CAPTURE 保持常开
 ```
 
-循环 DMA 格式不再在帧末停 DMA、不再清 `CR.CAPTURE`：帧边界由固定的 HT/TC 字节
+循环 DMA 在帧末保持运行，`CR.CAPTURE` 保持置位：帧边界由固定的 HT/TC 字节
 位置决定，DMA 从不停，因此不存在“每帧重新对齐”造成的上下滚动。启动时在
 FRAME 中断里把 CAPTURE 放到 VBI 里重启一次，保证第一行有效数据就是帧首行
 （否则 `stop`→`start` 后画面会随机上下偏移）；启动后的第一个边界由驱动丢弃。
@@ -247,7 +428,7 @@ HT/TC 边界落到了恢复后码流的任意偏移上，画面从此固定错�
   但 arm 没拿到 FRAME 事件（`no DCMI frame event, capture phase may be misaligned`）
   仍会记入 `s_align_pending`，并按上面的退避一直重试，直到某次 arm 真正对齐。
 
-另外，“有信号但收不到帧”的超时恢复也限到最多每秒一次：短 timeout 下不再每次调用都
+另外，“有信号但收不到帧”的超时恢复也限到最多每秒一次：短 timeout 下不会每次调用都
 复位 DCMI，也不会把同一次 `bt656_get()` 里刚完成的重新 arm 再打断一次。
 
 代价是每次掉信号/热插拔多一次重同步：丢弃一个边界（约一帧）；阻塞取帧的调用可能
@@ -273,9 +454,9 @@ BT.656 的 SAV/EAV 码字由协议规定，内置在 `bt656.c`：
 
 | 格式 | `.xfer` | 缓冲池 | 说明 |
 |---|---|---|---|
-| CVBS NTSC（当前） | `BT656_XFER_RING` | 2 × 345,600 B | 循环 DMA，HT/TC 各一场 |
-| CVBS PAL（当前） | `BT656_XFER_PER_FRAME` | 3 × 414,720 B | 每场一次 DMA，TC 重装 |
-| AHD 720P（当前） | `BT656_XFER_RING` | 2 × 1,843,200 B | 循环 DMA，HT/TC 各一帧 |
+| CVBS NTSC（默认） | `BT656_XFER_RING` | 2 × 345,600 B | 循环 DMA，HT/TC 各一场 |
+| CVBS PAL（默认） | `BT656_XFER_PER_FRAME` | 3 × 414,720 B | 每场一次 DMA，TC 重装 |
+| AHD 720P（默认） | `BT656_XFER_RING` | 2 × 1,843,200 B | 循环 DMA，HT/TC 各一帧 |
 
 模型约束（见 `bt656_select_capture()`）：
 
@@ -285,30 +466,19 @@ BT.656 的 SAV/EAV 码字由协议规定，内置在 `bt656.c`：
 - PER_FRAME：`buffer_stride >= frame_bytes`，槽数等于 `buffer_count`
   （2~32），DMA_NORMAL，每个 TC 中断重装下一块。
 
-### 切换示例
+### 传输模式与缓冲池配置示例
 
-**CVBS NTSC 改回逐场（PER_FRAME）**：
+在 `ark7128_cfg.c` 中配置对应制式的 `.info.xfer`，在 `ark7128_cfg.h` 中配置同一制式的
+`ARK7128_CFG_STREAM_SLOTS` 和 `ARK7128_CFG_STREAM_STRIDE`。以下为可选组合。
 
-1. 把 `ark7128_cfg.c` 里 `ark7128_fmt_ntsc.info.xfer` 改成
-   `BT656_XFER_PER_FRAME`；
-2. 只想保持 2 块时 `ark7128_cfg.h` 不用改：2 × 345,600 B 满足
-   `stride >= frame_bytes`，`bt656_init()` 会接受；
-3. 想要原来 3 块的缓冲余量，把 NTSC 分支的 `ARK7128_CFG_STREAM_SLOTS`
-   改成 3。`STRIDE` 可以继续保持 `1440 * 240`（3 × 345,600 B），不必恢复
-   `1440 * 288`，PER_FRAME 只要求 `>=`。
+| 制式 | `.info.xfer` | 槽数 | 每槽字节数 |
+|---|---|---|---|
+| CVBS NTSC | `BT656_XFER_PER_FRAME` | 2 或 3 | `1440 * 240` |
+| CVBS PAL | `BT656_XFER_RING` | 2 | `1440 * 288` |
+| AHD 720P | `BT656_XFER_PER_FRAME` | 2 | `1280 * 720 * 2` |
 
-**CVBS PAL 改成循环（RING）**：
-
-1. 把 `ark7128_fmt_pal.info.xfer` 改成 `BT656_XFER_RING`；
-2. PAL 分支的 `SLOTS` 改成 2，`STRIDE` 保持 `1440 * 288`（必须等于 PAL 的
-   `frame_bytes`），否则 `bt656_init()` 返回 `-RT_EINVAL`。
-
-**AHD 改成逐场（PER_FRAME）**：只改 `.xfer` 也能启动
-（2 × 1,843,200 B 满足 `>=`），但会退化成 2 块 PER_FRAME，且每帧都要在
-中断里重装一次 1.84 MB 的 DMA，一般不建议。
-
-> 只改 `.xfer` 不改池，只有在目标模型恰好接受现有池时才合法。改完记得同步
-> 格式表/池旁边的注释和本文档，重新编译并上板确认；Kconfig 不需要改。
+AHD 720P 使用 PER_FRAME 时，每帧都需要在中断中重装 1,843,200 B 的 DMA 传输，建议优先使用 RING。
+编译后在目标板上检查 `bt656_init()` 的返回值、帧大小及连续采集时的丢帧计数。
 
 ## 内存
 
@@ -322,26 +492,26 @@ BT.656 的 SAV/EAV 码字由协议规定，内置在 `bt656.c`：
 LCD 显示缓冲（原生 `show_fb` 和 LVGL 整屏 framebuffer）。PSRAM1 用约 3.7 MB，
 PSRAM2 用约 2.4 MB。
 
-## 新增一颗 BT.656 解码芯片
+## 接入其他 BT.656 解码芯片
 
 1. 新建 `<chip>.c`，实现 `struct bt656_decoder_ops`（`init/deinit/configure/`
    `wait_ready/set_source/detect/signal_locked/format`，以及缓冲池地址/块数/stride）；
 2. 在 `INIT_BOARD_EXPORT` 阶段调用 `bt656_register_decoder(&ops)`；
-3. 应用无需修改。
+3. 通用采集代码无需修改。若应用定制了 ARK7128 寄存器，换芯片时移除该定制。
 
 同一时刻只支持一颗芯片（`bt656_register_decoder()` 重复注册返回 `-RT_EBUSY`）。
 
-## 修改指引
+## 配置速查
 
-| 想改什么 | 改哪里 |
+| 配置项 | 配置入口 |
 |---|---|
 | 换输入格式 | `ark7128_cfg.c` 的 `ark7128_fmt_*`（含 `.xfer`）+ `ark7128_cfg.h` 的池规格 + `Kconfig` |
-| 换解码器寄存器 | `ark7128_tbl_*`（主表）/ `ark7128_extra_*`（附加） |
-| 换输入通道 | Kconfig 的 `ARK7128_INPUT_SEL`（默认 1 = VIN2） |
+| 换解码器寄存器 | 在应用的 `ark7128_customize_config()` 中追加操作或换表 |
+| 换输入通道 | 默认通道由 Kconfig 的 `ARK7128_INPUT_SEL` 指定（默认 1 = VIN2），运行时调用 `bt656_set_source()` 切换 |
 | 换 DCMI 引脚 | 板级 `customer/boards/sf32lb57-dpi-hdk_base/bsp_pinmux.c` |
 | 换 I2C 引脚 | 板级 `customer/boards/sf32lb57-dpi-hdk_base/bsp_pinmux.c` |
 | 换 I2C 总线 | Kconfig 的 `ARK7128_I2C_BUS_NAME` |
-| 调 ITU 输出相位 | `ark7128_cfg.c` 的 `0x08/0xF5` 附加寄存器 |
+| 调 ITU 输出相位 | 按示例二调整页 `0x08` 的 `0xF5`，无需测试图时去掉 `0xD2` 操作 |
 | 调显示位置/尺寸 | 例程的 `bt656_show.c` |
 | 换缓冲块数/位置 | `ark7128_cfg.h` 的 `ARK7128_CFG_STREAM_SLOTS` / `ARK7128_CFG_STREAM_STRIDE` / `ARK7128_CFG_STREAM_IN_PSRAM2`；循环 DMA 格式的 `STRIDE` 必须等于 `frame_bytes` |
 
@@ -359,4 +529,4 @@ PSRAM2 用约 2.4 MB。
   看固定上下偏移、场序和 `dropped` 计数。
 - **连续采集若出现固定横向/纵向偏移**：先核对 `ESCR`/`ESUR` 的码值与掩码（帧定界错
   就是固定偏移），不要用 `CWSTRT.VST`/`HOFFCNT` 补偿。
-- 驱动不再包含 bring-up 调试接口。
+- 驱动不包含 bring-up 调试接口。
