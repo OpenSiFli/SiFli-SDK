@@ -175,10 +175,12 @@ static int bt_app_interface_event_handle(uint16_t type, uint16_t event_id, uint8
         break;
         case BT_NOTIFY_AVRCP_ABSOLUTE_VOLUME:
         {
-            uint8_t *volume = (uint8_t *)data;
+            bt_volume_set_t *volume_info = (bt_volume_set_t *)data;
 #ifdef AUDIO_USING_MANAGER
-            uint8_t local_vol = bt_interface_avrcp_abs_vol_2_local_vol(*volume, audio_server_get_max_volume());
-            audio_server_set_private_volume(AUDIO_TYPE_BT_MUSIC, local_vol);
+            if (volume_info->mode == BT_VOLUME_MEDIA)
+            {
+                audio_server_set_private_volume(AUDIO_TYPE_BT_MUSIC, volume_info->volume.media_volume);
+            }
 #endif
         }
         break;
