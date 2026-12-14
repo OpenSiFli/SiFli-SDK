@@ -1026,6 +1026,12 @@ def test_advertising_current(dut, ppk2):
 `ppk2.cycle()` 给 DUT 断电再上电。`m.load_samples()` 取回原始 float32 微安序列，
 `m.save_csv(path)` 写出 1 ms 均值。
 
+`m.save_ppk2(path)` 把全速采样写成 Nordic Power Profiler 的 `.ppk2` 会话文件，可直接在
+App 里打开波形。本 SDK 尚未解码 PPK2 的数字输入，所以这些通道一律写低电平。已经存成 CSV
+的采集可以用 `sdk_test.ppk2_file` 里的 `convert_csv_to_ppk2(src, dst)` 转成会话文件；由于
+`save_csv` 写的是 1 ms 均值，转出的会话是 1 kS/s，而不是全速波形。CSV 的采样周期必须对应
+App 支持的采样率（1/10/100/1k/10k/100k S/s）；`save_csv` 默认的 1 ms 得到 1 kS/s。
+
 **生命周期。** allocation 时重新设定 `voltage_mv` 并上电；release 时断电。agent 在两次 run 之间
 保留 PPK2 的串口（关掉会让设备重新枚举），所以要在 Nordic Power Profiler 里手动测之前先停 agent。
 采集武装期间改电压或开关电会被拒绝（`409 busy`）。

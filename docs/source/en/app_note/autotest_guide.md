@@ -1094,6 +1094,14 @@ def test_advertising_current(dut, ppk2):
 the block and restores it; `ppk2.cycle()` power-cycles the DUT. `m.load_samples()` pulls the
 raw float32 microamp series and `m.save_csv(path)` writes the 1 ms means.
 
+`m.save_ppk2(path)` writes the full-rate capture as a Nordic Power Profiler session file
+(the app's `.ppk2` format), so the waveform opens in the app directly. This SDK does not
+decode the PPK2's digital inputs yet, so those channels are all written low. A capture
+already saved as CSV can be rewritten with `convert_csv_to_ppk2(src, dst)` from
+`sdk_test.ppk2_file`; because `save_csv` stores 1 ms means, that session is a 1 kS/s
+capture, not the full-rate waveform. The CSV's period must map to a rate the app can
+replay (1/10/100/1k/10k/100k S/s); `save_csv`'s default 1 ms gives 1 kS/s.
+
 **Lifecycle.** Allocation re-asserts `voltage_mv` and powers the DUT on; release powers it
 off. The agent keeps the PPK2's serial port open between runs (closing it makes the device
 re-enumerate), so stop the agent before opening the PPK2 in Nordic's Power Profiler.
