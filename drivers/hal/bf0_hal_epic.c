@@ -2080,6 +2080,10 @@ static HAL_StatusTypeDef EPIC_ContConfigLayer(EPIC_HandleTypeDef *hepic, uint32_
                         | MAKE_REG_VAL(config->color_r, EPIC_L0_FILL_BG_R_Msk, EPIC_L0_FILL_BG_R_Pos)
                         | MAKE_REG_VAL(config->color_g, EPIC_L0_FILL_BG_G_Msk, EPIC_L0_FILL_BG_G_Pos)
                         | MAKE_REG_VAL(config->color_b, EPIC_L0_FILL_BG_B_Msk, EPIC_L0_FILL_BG_B_Pos);
+#ifdef EPIC_L0_FILL_PIXEL_ORDER
+        if (IS_SWAPPED_COLOR_MODE(config->color_mode))
+            layer_x->FILL |= EPIC_L0_FILL_PIXEL_ORDER | EPIC_L0_FILL_ENDIAN;
+#endif
 #endif /* SF32LB55X */
     }
 
