@@ -8,7 +8,7 @@ cwd = GetCurrentDir()
 src = []
 inc = []
 
-if GetDepend('USING_JPEG_DEC'):
+if GetDepend(['USING_JPEG_DEC', 'SOC_SF32LB58X']):
     src += ['jpeg_dec_rtt.c']
 
 # add group to IDE project

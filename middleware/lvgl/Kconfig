@@ -111,13 +111,17 @@ menu "SiFli extend"
         endchoice
 
         config LV_USE_SIFLI_JPEGD
-            bool "Use SiFli hardware JPEG decoder"
+            bool "Use SiFli hardware JPEG decoder (LVGL V9)"
             default y
-            depends on SOC_SF32LB57X || SOC_SF32LB58X
+            depends on LVGL_V9 && (SOC_SF32LB57X || SOC_SF32LB58X)
             select USING_JPEG_DEC if SOC_SF32LB58X
             help
+                Registers the V9 image decoder in lv_drivers_v9/lvsf_jpeg_decoder.c.
                 SF32LB57X passes compressed images to the EPIC JPEGD path.
                 SF32LB58X decodes images to an RGB buffer with the JPEG codec.
+
+                LVGL V8 JPEG support is provided by LVSF_USING_SJPG instead, so
+                this option is hidden when V9 is not selected.
 
         choice
             prompt "LVGL V9 JPEG decoder allocation pool"
@@ -139,10 +143,25 @@ menu "SiFli extend"
         config LVSF_USING_SJPG
             bool "Use LVSF JPEG/SJPEG decoder"
             default n
+            select USING_JPEG_DEC if SOC_SF32LB57X || SOC_SF32LB58X
+            help
+                Registers the image decoder in lvsf/lvsf_sjpg.c. It handles
+                .sjpg split images and plain .jpg/.jpeg files for LVGL V8,
+                from both memory and files.
+                This is the only JPEG decoder for LVGL V8.
+
+                On SF32LB57X and SF32LB58X USING_JPEG_DEC is selected so JPEG
+                is decoded by hardware instead of tjpgd. The engine follows
+                the SoC: SF32LB57X hands the compressed stream to EPIC and
+                decodes it while blending, SF32LB58X decodes it with the JPEG
+                codec into an RGB buffer. .sjpg containers keep using the
+                split tjpgd decoder on every SoC, because a container is not a
+                plain JPEG stream.
 
         config LVSF_SJPG_OUTPUT_YUV420
             bool "Use YUV420 planar output for LVSF JPEG/SJPEG decoder"
-            depends on LVSF_USING_SJPG && !SOC_SF32LB55X && !SOC_SF32LB58X
+            depends on LVSF_USING_SJPG && !SOC_SF32LB55X && !SOC_SF32LB58X && \
+                     !SOC_SF32LB57X
             default y
 
         config LV_USING_EXT_RESOURCE_MANAGER

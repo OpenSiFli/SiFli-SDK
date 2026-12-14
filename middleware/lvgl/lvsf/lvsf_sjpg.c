@@ -64,9 +64,47 @@
 #include "tjpgd.h"
 #include "lvsf_sjpg_algo.h"
 
+/* EPIC_SUPPORT_JPEGD lives in bf0_hal_epic.h, pulled in through bf0_hal.h.
+ * Host builds have no HAL, so probe the header the same way the image
+ * decoder does. */
+#if defined(__has_include)
+#if __has_include("bf0_hal.h")
+#include "bf0_hal.h"
+#endif
+#endif
+
 #ifndef LV_IMG_CF_JPG
 #define LV_IMG_CF_JPG LV_IMG_CF_RAW
 #endif
+
+/*
+ * USING_JPEG_DEC selects hardware JPEG decoding for this decoder.  The SoC
+ * decides which engine runs behind it:
+ *
+ *   SF32LB57X  EPIC JPEGD.  The compressed stream is handed to EPIC, which
+ *              decodes it while blending, so no decoded frame buffer is
+ *              allocated.  This SoC has no standalone JPEG codec.
+ *   SF32LB58X  standalone JPEG codec (external/jpeg_codec), decoded into an
+ *              RGB buffer that EPIC then draws.
+ *
+ * The engine is picked from EPIC_SUPPORT_JPEGD, which is a SoC provided macro
+ * (defined for 57X only), so there is no extra configuration to keep in sync.
+ */
+#if defined(USING_JPEG_DEC) && defined(EPIC_SUPPORT_JPEGD)
+#if defined(DRV_EPIC_NEW_API)
+#define SJPG_HW_JPG_CF      LV_IMG_CF_JPG
+#else
+#define SJPG_HW_JPG_CF      LVSF_IMG_CF_JPEG
+#endif
+#endif /* USING_JPEG_DEC && EPIC_SUPPORT_JPEGD */
+
+/* The v8 image header stores width and height in 11 bits each. */
+#define SJPG_LVGL_MAX_DIMENSION  ((1U << 11) - 1U)
+
+static bool sjpg_dimensions_valid(uint32_t w, uint32_t h)
+{
+    return w > 0 && h > 0 && w <= SJPG_LVGL_MAX_DIMENSION && h <= SJPG_LVGL_MAX_DIMENSION;
+}
 
 static void *sjpg_alloc_wrap(size_t size)
 {
@@ -90,10 +128,10 @@ static void *sjpg_calloc_wrap(size_t count, size_t size)
     ((reuse_anim_buf) ? app_anim_alloc(size) : sjpg_alloc(size))
 #define sjpg_frame_free(data)       app_anim_free(data)
 
-#ifdef USING_JPEG_DEC
+#if defined(USING_JPEG_DEC) && !defined(EPIC_SUPPORT_JPEGD)
     #include "jpeg_dec.h"
     #include "mem_map.h"
-#endif /* USING_JPEG_DEC */
+#endif /* USING_JPEG_DEC && !EPIC_SUPPORT_JPEGD */
 
 /**
  * Return with the extension of the filename
@@ -158,9 +196,9 @@ typedef struct
 {
     lvsf_sjpg_io_source_t algo;
     enum io_source_type type;
-#ifndef USING_JPEG_DEC
+    /* -1 when the source is memory backed.  Kept unconditionally because the
+     * hardware paths keep the descriptor around for decoder_close(). */
     int lv_file;
-#endif
     uint8_t *raw_sjpg_data;               //Used when type==SJPEG_IO_SOURCE_C_ARRAY.
     uint32_t raw_sjpg_data_size;          //Num bytes pointed to by raw_sjpg_data.
     uint32_t raw_sjpg_data_next_read_pos; //Used for all types.
@@ -181,6 +219,14 @@ typedef struct
     uint8_t *frame_cache;
     uint8_t *workb;                     //JPG work buffer for jpeg library
     JDEC *tjpeg_jd;
+    /* Set when the decoder itself allocated sjpeg_data (a container read from
+     * a file); sjpeg_data is only borrowed otherwise. */
+    void *sjpeg_data_alloc;
+#if defined(USING_JPEG_DEC) && defined(EPIC_SUPPORT_JPEGD)
+    /* Only decoder-owned JPEG streams are released on close. */
+    uint8_t *epic_stream;
+    void *epic_alloc;
+#endif
     io_source_t io;
 } SJPEG;
 
@@ -230,6 +276,102 @@ int lvsf_split_jpeg_init(void)
  *   STATIC FUNCTIONS
  **********************/
 
+#if defined(USING_JPEG_DEC) && defined(EPIC_SUPPORT_JPEGD)
+/**
+ * Read directly into the word-aligned cache allocation. Keep its address
+ * unchanged so asynchronous EPIC references pin the correct heap block.
+ * @param fn file name
+ * @param alloc receives the raw allocation used to free the buffer
+ * @param size receives the file size in bytes
+ * @return aligned buffer, or NULL on failure
+ */
+static uint8_t *sjpeg_epic_read_file(const char *fn, void **alloc, uint32_t *size)
+{
+    int fd = open(fn, 0);
+    uint8_t *raw;
+    int file_size;
+    int rd;
+
+    if (fd < 0) return NULL;
+
+    file_size = lseek(fd, 0, SEEK_END);
+    if (file_size <= 0)
+    {
+        close(fd);
+        return NULL;
+    }
+    if (lseek(fd, 0, SEEK_SET) != 0)
+    {
+        close(fd);
+        return NULL;
+    }
+
+    raw = (uint8_t *)sjpg_alloc((size_t)file_size + 64U);
+    if (!raw)
+    {
+        close(fd);
+        return NULL;
+    }
+
+    rd = read(fd, raw, file_size);
+    close(fd);
+    if (rd != file_size)
+    {
+        sjpg_free(raw);
+        return NULL;
+    }
+
+    memset(raw + file_size, 0, 64U);
+    *alloc = raw;
+    *size = (uint32_t)file_size;
+    return raw;
+}
+
+/**
+ * Point the descriptor at the compressed JPEG so EPIC can decode it.
+ * @param dsc pointer to a descriptor which describes this decoding session
+ * @param data compressed JPEG data, already aligned
+ * @param size size of the compressed data
+ * @param alloc raw allocation backing `data`, freed on close, or NULL
+ * @return LV_RES_OK on success
+ */
+static lv_res_t sjpeg_epic_open_stream(lv_img_decoder_dsc_t *dsc, uint8_t *data,
+                                       uint32_t size, void *alloc)
+{
+    SJPEG *sjpeg = (SJPEG *)dsc->user_data;
+
+    if (!sjpeg)
+    {
+        sjpeg = sjpg_calloc(1, sizeof(SJPEG));
+        if (!sjpeg)
+        {
+            if (alloc) sjpg_free(alloc);
+            return LV_RES_INV;
+        }
+        dsc->user_data = sjpeg;
+    }
+    else if (sjpeg->epic_alloc && sjpeg->epic_alloc != alloc)
+    {
+        sjpg_free(sjpeg->epic_alloc);
+        sjpeg->epic_alloc = NULL;
+        sjpeg->epic_stream = NULL;
+    }
+
+    sjpeg->epic_stream = data;
+    sjpeg->epic_alloc = alloc;
+    /* No file is open for this session, and decoder_close treats any fd >= 0
+     * as one it owns, so keep it at -1 to avoid closing the console. */
+    sjpeg->io.lv_file = -1;
+
+    dsc->img_data = data;
+    dsc->img_data_size = size;
+    dsc->header.cf = SJPG_HW_JPG_CF;
+    dsc->header.always_zero = 0;
+
+    return LV_RES_OK;
+}
+#endif /* USING_JPEG_DEC && EPIC_SUPPORT_JPEGD */
+
 /**
  * Get info about an SJPG / JPG image
  * @param decoder pointer to the decoder where this function belongs
@@ -251,7 +393,7 @@ static lv_res_t decoder_info(lv_img_decoder_t *decoder, const void *src, lv_img_
 
     if (src_type == LV_IMG_SRC_VARIABLE)
     {
-        lv_img_dsc_t *dsc = (lv_img_dsc_t *)src;
+        const lv_img_dsc_t *dsc = (const lv_img_dsc_t *)src;
         uint16_t w;
         uint16_t h;
 
@@ -259,12 +401,10 @@ static lv_res_t decoder_info(lv_img_decoder_t *decoder, const void *src, lv_img_
 
         if (0 == dsc->header.w || 0 == dsc->header.h)
         {
-            if (0 != get_sjpg_size_from_data((uint8_t *)dsc->data, dsc->data_size, &w, &h))
+            if (0 != get_sjpg_size_from_data(dsc->data, dsc->data_size, &w, &h))
             {
                 return LV_RES_INV;
             }
-            dsc->header.w = w;
-            dsc->header.h = h;
         }
         else
         {
@@ -272,6 +412,42 @@ static lv_res_t decoder_info(lv_img_decoder_t *decoder, const void *src, lv_img_
             h = dsc->header.h;
         }
 
+        if (!sjpg_dimensions_valid(w, h))
+        {
+            return LV_RES_INV;
+        }
+
+#if defined(USING_JPEG_DEC) && defined(EPIC_SUPPORT_JPEGD)
+        /* EPIC decodes the compressed stream itself, so the decoded size is
+         * the JPEG size and no frame buffer is needed.  The SJPG container is
+         * not a JPEG stream, so it still goes through the split decoder. */
+        if (0 == strncmp((char *)dsc->data, "_SJPG__", strlen("_SJPG__")))
+        {
+            int out_w;
+            int out_h;
+            header->cf = SJEPG_OUTPUT_EPIC_FORMAT;
+#if (3 == JD_FORMAT)
+            w = JD_ALIGN(w, 2);
+            h = JD_ALIGN(h, 2);
+#endif
+            header->w = w;
+            header->h = h;
+#if (3 == JD_FORMAT)
+            if (!g_algo_ops->calc_decode_size_yuv((int)header->w, (int)header->h, &out_w, &out_h)) return LV_RES_INV;
+#else
+            if (!g_algo_ops->calc_decode_size_rgb((int)header->w, (int)header->h, &out_w, &out_h)) return LV_RES_INV;
+#endif
+            header->w = (lv_coord_t)out_w;
+            header->h = (lv_coord_t)out_h;
+            return LV_RES_OK;
+        }
+
+        header->always_zero = 0;
+        header->cf = SJPG_HW_JPG_CF;
+        header->w = w;
+        header->h = h;
+        return LV_RES_OK;
+#else
         {
             int out_w;
             int out_h;
@@ -291,6 +467,7 @@ static lv_res_t decoder_info(lv_img_decoder_t *decoder, const void *src, lv_img_
             header->h = (lv_coord_t)out_h;
             return ret;
         }
+#endif /* USING_JPEG_DEC && EPIC_SUPPORT_JPEGD */
     }
     else if (src_type == LV_IMG_SRC_FILE)
     {
@@ -389,9 +566,20 @@ static lv_res_t decoder_info(lv_img_decoder_t *decoder, const void *src, lv_img_
 
             if (0 == get_sjpg_size_from_file(file, 0, &w, &h))
             {
+                close(file);
+                if (!sjpg_dimensions_valid(w, h))
+                {
+                    return LV_RES_INV;
+                }
+#if defined(USING_JPEG_DEC) && defined(EPIC_SUPPORT_JPEGD)
+                header->always_zero = 0;
+                header->cf = SJPG_HW_JPG_CF;
+                header->w = w;
+                header->h = h;
+                return LV_RES_OK;
+#else
                 int out_w;
                 int out_h;
-                close(file);
                 header->always_zero = 0;
                 header->cf = SJEPG_OUTPUT_EPIC_FORMAT;
                 header->w = w;
@@ -406,6 +594,7 @@ static lv_res_t decoder_info(lv_img_decoder_t *decoder, const void *src, lv_img_
                 header->w = (lv_coord_t)out_w;
                 header->h = (lv_coord_t)out_h;
                 return LV_RES_OK;
+#endif /* USING_JPEG_DEC && EPIC_SUPPORT_JPEGD */
             }
             close(file);
         }
@@ -413,7 +602,9 @@ static lv_res_t decoder_info(lv_img_decoder_t *decoder, const void *src, lv_img_
     return LV_RES_INV;
 }
 
-#ifndef USING_JPEG_DEC
+/* Split-frame (tjpgd) support. Needed wherever an .sjpg container can be
+ * decoded, which includes the hardware SoCs, because the container is not a
+ * plain JPEG stream and can not be handed to the hardware engine. */
 
 #if (3 == JD_FORMAT)
 #if (JD_FORMAT == 3)
@@ -763,9 +954,8 @@ static JRESULT jd_decode_frame(lv_img_decoder_dsc_t *dsc, int sjpeg_req_frame_in
 
 }
 
-#endif /* !USING_JPEG_DEC */
 
-#ifdef USING_JPEG_DEC
+#if defined(USING_JPEG_DEC) && !defined(EPIC_SUPPORT_JPEGD)
 
 /**
  * @brief  Allocate memory.
@@ -888,7 +1078,7 @@ static lv_res_t lv_jpeg_decode(lv_img_decoder_dsc_t *dsc, uint8_t *jpeg_data, ui
     jpeg_decode_init();
 
     ret = jpeg_decode_get_dimension(jpeg_data, jpeg_data_len, &width, &height);
-    if (0 != ret || width == 0U || height == 0U)
+    if (0 != ret || !sjpg_dimensions_valid(width, height))
     {
         jpeg_decode_deinit();
         return LV_RES_INV;
@@ -1042,7 +1232,22 @@ static lv_res_t decoder_open(lv_img_decoder_t *decoder, lv_img_decoder_dsc_t *ds
             }
             if (strcmp((char *)buff, "_SJPG__") == 0)
             {
-                uint8_t *file_data = (uint8_t *)jpeg_aligned_malloc(dsc, file_size);
+                /* The container is not a plain JPEG stream, so the hardware
+                 * codec can not take it.  Decode the split frames with tjpgd
+                 * instead, exactly as the software path does. */
+                SJPEG *sjpeg = (SJPEG *) dsc->user_data;
+                uint8_t *file_data;
+                uint8_t *data;
+                uint8_t *raw;
+                uint32_t total;
+
+                if (file_size <= (int)sizeof(lv_img_header_t))
+                {
+                    close(lv_file);
+                    return LV_RES_INV;
+                }
+
+                file_data = (uint8_t *)jpeg_aligned_malloc(dsc, (size_t)file_size);
                 if (!file_data)
                 {
                     close(lv_file);
@@ -1058,11 +1263,138 @@ static lv_res_t decoder_open(lv_img_decoder_t *decoder, lv_img_decoder_dsc_t *ds
                     return LV_RES_INV;
                 }
 
-                lv_ret = lv_jpeg_decode(dsc, file_data, file_size);
+                /* Frames are addressed inside this buffer, so it has to stay
+                 * alive until decoder_close(). */
+                if (!sjpeg)
+                {
+                    sjpeg = sjpg_calloc(1, sizeof(SJPEG));
+                    if (!sjpeg)
+                    {
+                        jpeg_aligned_free(file_data);
+                        return LV_RES_INV;
+                    }
+                    memset(sjpeg, 0, sizeof(SJPEG));
+                    dsc->user_data = sjpeg;
+                }
 
-                jpeg_aligned_free(file_data);
+                /* Hand ownership to the session so decoder_close() releases
+                 * it; the previous one is dropped first. */
+                if (sjpeg->sjpeg_data_alloc)
+                {
+                    jpeg_aligned_free(sjpeg->sjpeg_data_alloc);
+                }
+                sjpeg->sjpeg_data = file_data;
+                sjpeg->sjpeg_data_alloc = file_data;
+                sjpeg->sjpeg_data_size = (uint32_t)file_size;
+                sjpeg->io.type = SJPEG_IO_SOURCE_C_ARRAY;
+                sjpeg->io.lv_file = -1;
 
-                return lv_ret;
+                data = file_data + 14;
+                sjpeg->sjpeg_x_res = *data++;
+                sjpeg->sjpeg_x_res |= *data++ << 8;
+                sjpeg->sjpeg_y_res = *data++;
+                sjpeg->sjpeg_y_res |= *data++ << 8;
+                sjpeg->sjpeg_total_frames = *data++;
+                sjpeg->sjpeg_total_frames |= *data++ << 8;
+                sjpeg->sjpeg_single_frame_height = *data++;
+                sjpeg->sjpeg_single_frame_height |= *data++ << 8;
+
+                if (sjpeg->sjpeg_total_frames <= 0 ||
+                        sjpeg->sjpeg_total_frames > 4096 ||
+                        sjpeg->sjpeg_x_res <= 0 || sjpeg->sjpeg_single_frame_height <= 0)
+                {
+                    lv_sjpg_cleanup(sjpeg);
+                    dsc->user_data = NULL;
+                    return LV_RES_INV;
+                }
+
+                raw = data; /* frame length table, still inside file_data */
+                sjpeg->frame_base_array = sjpg_calloc(1, sizeof(uint8_t *)
+                                                      * sjpeg->sjpeg_total_frames);
+                if (!sjpeg->frame_base_array)
+                {
+                    lv_sjpg_cleanup(sjpeg);
+                    dsc->user_data = NULL;
+                    return LV_RES_INV;
+                }
+
+                total = (uint32_t)(SJPEG_FRAME_INFO_ARRAY_OFFSET + sjpeg->sjpeg_total_frames * 2);
+                if (total > (uint32_t)file_size)
+                {
+                    lv_sjpg_cleanup(sjpeg);
+                    dsc->user_data = NULL;
+                    return LV_RES_INV;
+                }
+                sjpeg->frame_base_array[0] = file_data + total;
+                for (int i = 1; i < sjpeg->sjpeg_total_frames; i++)
+                {
+                    uint32_t offset = (uint32_t)raw[0] | ((uint32_t)raw[1] << 8);
+                    raw += 2;
+                    if ((uint32_t)(sjpeg->frame_base_array[i - 1] - file_data) + offset
+                            > (uint32_t)file_size)
+                    {
+                        lv_sjpg_cleanup(sjpeg);
+                        dsc->user_data = NULL;
+                        return LV_RES_INV;
+                    }
+                    sjpeg->frame_base_array[i] = sjpeg->frame_base_array[i - 1] + offset;
+                }
+
+                sjpeg->sjpeg_cache_frame_index = -1;
+                sjpeg->frame_cache = (void *)sjpg_frame_alloc(dsc->reuse_anim_buf,
+                                                              single_frame_size(sjpeg));
+                if (!sjpeg->frame_cache)
+                {
+                    lv_sjpg_cleanup(sjpeg);
+                    dsc->user_data = NULL;
+                    return LV_RES_INV;
+                }
+
+                dsc->img_data = sjpeg->frame_cache;
+                dsc->img_data_size = single_frame_size(sjpeg);
+                sjpeg->io.algo.img_cache_buff = sjpeg->frame_cache;
+#if (3 == JD_FORMAT)
+                if (!g_algo_ops->calc_decode_size_yuv(sjpeg->sjpeg_x_res, sjpeg->sjpeg_single_frame_height,
+                                                      &sjpeg->io.algo.img_cache_x_res, &sjpeg->io.algo.img_cache_y_res))
+#else
+                if (!g_algo_ops->calc_decode_size_rgb(sjpeg->sjpeg_x_res, sjpeg->sjpeg_single_frame_height,
+                                                      &sjpeg->io.algo.img_cache_x_res, &sjpeg->io.algo.img_cache_y_res))
+#endif
+                {
+                    lv_sjpg_cleanup(sjpeg);
+                    dsc->user_data = NULL;
+                    return LV_RES_INV;
+                }
+                sjpeg->io.algo.img_src_x_res = sjpeg->sjpeg_x_res;
+                sjpeg->io.algo.img_src_y_res = sjpeg->sjpeg_single_frame_height;
+                if (!g_algo_ops->prepare_scale_maps(&sjpeg->io.algo))
+                {
+                    lv_sjpg_cleanup(sjpeg);
+                    dsc->user_data = NULL;
+                    return LV_RES_INV;
+                }
+
+                dsc->header.w = sjpeg->io.algo.img_cache_x_res;
+                dsc->header.h = sjpeg->io.algo.img_cache_y_res;
+                dsc->header.cf = SJEPG_OUTPUT_EPIC_FORMAT;
+
+                sjpeg->workb = sjpg_alloc(TJPGD_WORKBUFF_SIZE);
+                sjpeg->tjpeg_jd = sjpg_alloc(sizeof(JDEC));
+                if (!sjpeg->workb || !sjpeg->tjpeg_jd)
+                {
+                    lv_sjpg_cleanup(sjpeg);
+                    dsc->user_data = NULL;
+                    return LV_RES_INV;
+                }
+
+                if (jd_decode_frame(dsc, 0) != JDR_OK)
+                {
+                    lv_sjpg_cleanup(sjpeg);
+                    dsc->user_data = NULL;
+                    return LV_RES_INV;
+                }
+
+                return LV_RES_OK;
             }
         }
         else if (strcmp(ext, "jpg") == 0 || strcmp(ext, "jpeg") == 0 || strcmp(ext, "bin") == 0)
@@ -1121,6 +1453,33 @@ static lv_res_t decoder_open(lv_img_decoder_t *decoder, lv_img_decoder_dsc_t *ds
 
         lv_img_dsc_t *img_dsc = (lv_img_dsc_t *)dsc->src;
         if (!img_dsc->data || 0 == img_dsc->data_size)  return LV_RES_INV;
+
+#if defined(USING_JPEG_DEC) && defined(EPIC_SUPPORT_JPEGD)
+        /* A plain JPEG array goes to EPIC unchanged; only the SJPG container
+         * needs the split-frame decoder below. */
+        if (0 != strncmp((char *)img_dsc->data, "_SJPG__", strlen("_SJPG__")))
+        {
+            const uintptr_t src = (uintptr_t)img_dsc->data;
+
+            if (!is_jpg(img_dsc->data, img_dsc->data_size)) return LV_RES_INV;
+
+            /* JPEGD requires a word-aligned input. Borrow aligned arrays;
+             * keep the original cache pointer for any owned copy. */
+            if ((src & 3U) == 0U)
+            {
+                return sjpeg_epic_open_stream(dsc, (uint8_t *)img_dsc->data,
+                                              img_dsc->data_size, NULL);
+            }
+            else
+            {
+                uint8_t *raw = (uint8_t *)sjpg_alloc((size_t)img_dsc->data_size + 64U);
+                if (!raw) return LV_RES_INV;
+                memcpy(raw, img_dsc->data, img_dsc->data_size);
+                memset(raw + img_dsc->data_size, 0, 64U);
+                return sjpeg_epic_open_stream(dsc, raw, img_dsc->data_size, raw);
+            }
+        }
+#endif /* USING_JPEG_DEC && EPIC_SUPPORT_JPEGD */
 
         uint8_t *data;
         SJPEG *sjpeg = (SJPEG *) dsc->user_data;
@@ -1501,6 +1860,26 @@ static lv_res_t decoder_open(lv_img_decoder_t *decoder, lv_img_decoder_dsc_t *ds
         }
         else if (strcmp(ext, "jpg") == 0 || strcmp(ext, "jpeg") == 0 || strcmp(ext, "bin") == 0)
         {
+#if defined(USING_JPEG_DEC) && defined(EPIC_SUPPORT_JPEGD)
+            /* EPIC decodes the compressed file itself; no frame buffer and no
+             * tjpgd work buffer are needed on 57X. */
+            if (strcmp(ext, "bin") != 0)
+            {
+                void *alloc = NULL;
+                uint32_t stream_size = 0;
+                uint8_t *stream;
+
+                close(lv_file);
+                stream = sjpeg_epic_read_file(fn, &alloc, &stream_size);
+                if (!stream) return LV_RES_INV;
+                if (!is_jpg(stream, stream_size))
+                {
+                    sjpg_free(alloc);
+                    return LV_RES_INV;
+                }
+                return sjpeg_epic_open_stream(dsc, stream, stream_size, alloc);
+            }
+#endif /* USING_JPEG_DEC && EPIC_SUPPORT_JPEGD */
             SJPEG *sjpeg = (SJPEG *) dsc->user_data;
             if (! sjpeg)
             {
@@ -1675,7 +2054,7 @@ static void decoder_close(lv_img_decoder_t *decoder, lv_img_decoder_dsc_t *dsc)
         {
             close(sjpeg->io.lv_file);
         }
-#endif
+#endif /* !USING_JPEG_DEC */
         lv_sjpg_cleanup(sjpeg);
         break;
 
@@ -1746,12 +2125,26 @@ static void lv_sjpg_free_ctrl(SJPEG *sjpeg)
 static void lv_sjpg_free(SJPEG *sjpeg)
 {
     //rt_kprintf("%s: %p %p %p %p %p\n", __func__, sjpeg->frame_cache, sjpeg->frame_base_array, sjpeg->frame_base_offset, sjpeg->tjpeg_jd, sjpeg->workb);
-#ifdef USING_JPEG_DEC
+#if defined(USING_JPEG_DEC) && !defined(EPIC_SUPPORT_JPEGD)
     if (sjpeg->frame_cache) jpeg_aligned_free(sjpeg->frame_cache);
 #else
     if (sjpeg->frame_cache) sjpg_frame_free(sjpeg->frame_cache);
 #endif
     sjpeg->frame_cache = NULL;
+#if defined(USING_JPEG_DEC) && !defined(EPIC_SUPPORT_JPEGD)
+    /* Only present when the decoder allocated the container itself. */
+    if (sjpeg->sjpeg_data_alloc)
+    {
+        jpeg_aligned_free(sjpeg->sjpeg_data_alloc);
+        sjpeg->sjpeg_data_alloc = NULL;
+        sjpeg->sjpeg_data = NULL;
+        sjpeg->sjpeg_data_size = 0;
+    }
+#elif defined(USING_JPEG_DEC) && defined(EPIC_SUPPORT_JPEGD)
+    if (sjpeg->epic_alloc) sjpg_free(sjpeg->epic_alloc);
+    sjpeg->epic_alloc = NULL;
+    sjpeg->epic_stream = NULL;
+#endif
     lv_sjpg_free_ctrl(sjpeg);
 }
 
@@ -1942,14 +2335,12 @@ lv_res_t lvsf_sjpg_decoder_info(const void *src, lv_img_header_t *header)
     /* Note src can't be builtin_res*/
     if (src_type == LV_IMG_SRC_VARIABLE)
     {
-        lv_img_dsc_t *dsc = (lv_img_dsc_t *)src;
+        const lv_img_dsc_t *dsc = (const lv_img_dsc_t *)src;
 
-        if (0 != get_sjpg_size_from_data((uint8_t *) dsc->data, dsc->data_size, &w, &h))
+        if (0 != get_sjpg_size_from_data(dsc->data, dsc->data_size, &w, &h) ||
+                !sjpg_dimensions_valid(w, h))
             return LV_RES_INV;
 
-        dsc->header.w = w;
-        dsc->header.h = h;
-        dsc->header.cf = LV_IMG_CF_JPG;
         header->w = w;
         header->h = h;
         ret = LV_RES_OK;
@@ -1959,6 +2350,38 @@ lv_res_t lvsf_sjpg_decoder_info(const void *src, lv_img_header_t *header)
         ret = decoder_info(NULL, src, header);
     }
 
+#if defined(USING_JPEG_DEC) && defined(EPIC_SUPPORT_JPEGD)
+    /* EPIC keeps the compressed stream, so the decoded size is the JPEG size
+     * and the scale helper below must not run.  The SJPG container is not a
+     * JPEG stream and still needs the same scaling as before. */
+    if (ret == LV_RES_OK && src_type == LV_IMG_SRC_VARIABLE &&
+            0 == strncmp((char *)((const lv_img_dsc_t *)src)->data,
+                         "_SJPG__", strlen("_SJPG__")))
+    {
+        int out_w;
+        int out_h;
+#if (3 == JD_FORMAT)
+        if (!g_algo_ops->calc_decode_size_yuv((int)header->w, (int)header->h, &out_w, &out_h))
+#else
+        if (!g_algo_ops->calc_decode_size_rgb((int)header->w, (int)header->h, &out_w, &out_h))
+#endif
+        {
+            rt_kprintf("%s: calc decode size fail!\n", __func__);
+            return LV_RES_INV;
+        }
+        header->w = (lv_coord_t)out_w;
+        header->h = (lv_coord_t)out_h;
+        header->cf = SJEPG_OUTPUT_EPIC_FORMAT;
+        return ret;
+    }
+
+    if (ret == LV_RES_OK)
+    {
+        header->always_zero = 0;
+        header->cf = SJPG_HW_JPG_CF;
+    }
+    return ret;
+#else
     if (ret == LV_RES_OK)
     {
         int out_w;
@@ -1982,6 +2405,7 @@ lv_res_t lvsf_sjpg_decoder_info(const void *src, lv_img_header_t *header)
     }
 
     return ret;
+#endif /* USING_JPEG_DEC && EPIC_SUPPORT_JPEGD */
 }
 
 lv_res_t lvsf_sjpg_decoder_open(lv_img_decoder_t *decoder, lv_img_decoder_dsc_t *dsc)

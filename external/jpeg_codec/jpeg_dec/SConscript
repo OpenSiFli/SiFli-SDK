@@ -19,7 +19,12 @@ src = src + Glob('./adaptor/*.c')
 lib = [GroupLibName("JpegDec")]
 libpath = [cwd + '/lib']
 
+# This codec drives the SF32LB58X JPEGDEC block (hwp_jpeg_dec / jpegdec.h) and
+# its prebuilt library targets that block, so it can not be built for other
+# SoCs even when USING_JPEG_DEC is requested there for another engine.
+depend = ['USING_JPEG_DEC', 'SOC_SF32LB58X']
+
 # add group to IDE project
-objs = DefineGroup('JpegDec', src, depend = ['USING_JPEG_DEC'], CPPPATH = inc, LIBS=lib, LIBPATH=libpath)
+objs = DefineGroup('JpegDec', src, depend = depend, CPPPATH = inc, LIBS=lib, LIBPATH=libpath)
 
 Return('objs')
