@@ -8,10 +8,11 @@ questions for that machine. The suite therefore never opens a serial port: it
 asks this client, which asks the agent.
 
 The wire contract lives in ``tools/lab_agent/server.py`` and
-``tools/lab_agent/ppk2/service.py``. Only
-:meth:`Measurement.load_samples`, :meth:`Measurement.save_csv` and
-:meth:`Measurement.save_ppk2` need numpy, and it is imported there rather than
-at module import, so the client itself stays usable from a minimal runner.
+``tools/lab_agent/ppk2/service.py``. The methods
+that read, analyse or export a capture (``load_samples``, ``load_logic``,
+``channel_bits``, ``digital_edges``, ``current_crossings``, ``save_csv``,
+``save_ppk2``) import numpy inside themselves rather than at module import, so
+the client itself stays usable from a minimal runner.
 """
 
 from __future__ import annotations
@@ -141,6 +142,9 @@ class Ppk2Capabilities:
     voltage_range_mv: Tuple[int, int] = (800, 5000)
     sample_rate_hz: int = 100000
     sample_bytes: int = 4
+    #: An agent that predates the decoder reports none; so does a direct
+    #: construction that leaves this out. See ``from_json``.
+    digital_channels: int = 0
     calibrated: Optional[bool] = None
     max_capture_s: Optional[int] = None
     artifact_retention_days: Optional[int] = None
@@ -164,6 +168,10 @@ class Ppk2Capabilities:
             voltage_range_mv=(low, high),
             sample_rate_hz=_int(payload.get("sample_rate_hz"), 100000),
             sample_bytes=_int(payload.get("sample_bytes"), 4),
+            # A payload without the field comes from an agent that predates
+            # the decoder; counting its channels as present would make the
+            # client louder than the capture, which reports none.
+            digital_channels=_int(payload.get("digital_channels"), 0),
             # The agent reports a bool when the device's text is unambiguous;
             # any other text (an unfamiliar firmware string) is not silently
             # turned into True, which is the answer that hides a broken
@@ -232,6 +240,8 @@ class Measurement:
             if isinstance(entry, Mapping)
         }
         self._samples = None
+        self._logic = None
+        self._logic_loaded = False
 
         summary = payload.get("summary")
         if not isinstance(summary, Mapping):
@@ -314,18 +324,28 @@ class Measurement:
         self._samples = np.frombuffer(data, dtype="<f4").copy()
         return self._samples
 
-    def save_csv(self, path: str, *, period_s: float = 0.001) -> None:
+    def save_csv(self, path: str, *, period_s: float = 0.001,
+                 include_logic: bool = False) -> None:
         """Write the 1 ms (by default) mean current, one row per period.
 
-        The columns match the PebbleOS power logs: ``time_s,current_ua``.
-        A trailing window shorter than one period is kept and averaged over
-        the samples it actually holds.
+        The columns are ``time_s,current_ua``, matching the PebbleOS power
+        logs. A trailing window shorter than one period is kept and averaged
+        over the samples it actually holds. With ``include_logic`` the eight
+        digital channels follow as ``D0``..``D7``, holding the level of the
+        last sample of each period: a level is a state, so averaging it would
+        produce a value that never occurred.
         """
         import numpy as np
 
         samples = self.load_samples()
         if period_s <= 0:
             raise ValueError("period_s must be positive")
+        logic = self.load_logic() if include_logic else None
+        if include_logic and logic is None:
+            raise Ppk2Capability(
+                "this capture has no digital channels; the agent did not "
+                "retain them"
+            )
         step = max(1, int(round(period_s * self.sample_rate_hz)))
         total = samples.size
         full = (total // step) * step
@@ -334,25 +354,202 @@ class Measurement:
         )
         if full < total:
             rows.append(float(samples[full:].mean(dtype=np.float64)))
+        headers = ["time_s", "current_ua"] + [
+            f"D{channel}" for channel in range(8)
+        ]
         with open(path, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write("time_s,current_ua\n")
+            handle.write(",".join(headers if logic is not None else headers[:2]))
+            handle.write("\n")
             for index, value in enumerate(rows):
                 start = index * step
+                end = min(start + step, total)
                 handle.write(
-                    f"{start / self.sample_rate_hz:.6f},{value:.3f}\n"
+                    f"{start / self.sample_rate_hz:.6f},{value:.3f}"
                 )
+                if logic is not None:
+                    levels = int(logic[end - 1])
+                    for channel in range(8):
+                        handle.write(f",{(levels >> channel) & 1}")
+                handle.write("\n")
+
+    # -- digital channels ----------------------------------------------------
+
+    @property
+    def digital_channels(self) -> int:
+        """Number of digital inputs this capture carries; 0 when it has none."""
+        entry = self._artifacts.get("logic")
+        if entry is None:
+            return 0
+        # The agent always writes the count with the artifact; a payload
+        # without it is not evidence of channels, so it counts as none.
+        return int(entry.get("channels", 0))
+
+    def load_logic(self):
+        """Return the capture's digital inputs as a uint8 array, or ``None``.
+
+        Bit n of each element is channel Dn. Returns ``None`` when the agent
+        did not retain digital channels: that is a different answer from a
+        capture whose channels stayed low, and a suite must be able to tell.
+
+        The result is cached like :meth:`load_samples`, and only once it has
+        been fetched whole: a transient transport failure leaves this call
+        retryable instead of turning the next one into a false "no channels".
+        """
+        if self._logic_loaded:
+            return self._logic
+        entry = self._artifacts.get("logic")
+        if entry is None:
+            self._logic_loaded = True
+            return None
+        import numpy as np
+
+        size = _int(entry.get("size"))
+        chunks: List[bytes] = []
+        offset = 0
+        while offset < size:
+            length = min(CHUNK_BYTES, size - offset)
+            chunks.append(self._artifact_chunk("logic", offset, length))
+            offset += length
+        data = b"".join(chunks)
+        if len(data) != size:
+            raise Ppk2Error(
+                f'capture "{self.name}" logic artifact is {len(data)} bytes, '
+                f"expected {size}"
+            )
+        logic = np.frombuffer(data, dtype=np.uint8).copy()
+        if logic.size != self.samples:
+            raise Ppk2Error(
+                f'capture "{self.name}" has {logic.size} digital '
+                f"samples, expected {self.samples}"
+            )
+        self._logic = logic
+        self._logic_loaded = True
+        return self._logic
+
+    def channel_bits(self, channel):
+        """One digital channel as a boolean series.
+
+        ``channel`` is ``"D0"``..``"D7"`` or ``0``..``7``.
+        """
+        logic = self._require_logic()
+        index = _channel_index(channel)
+        import numpy as np
+
+        return ((logic >> index) & 1).astype(bool)
+
+    def digital_edges(self, channel, *, edge: str = "both") -> Tuple[int, ...]:
+        """Sample indices where ``channel`` changes, in capture order.
+
+        The level of the first sample is the baseline, so an edge is a change
+        from the previous sample's level. ``edge`` is ``"rising"``,
+        ``"falling"`` or ``"both"``. An empty tuple means the channel really
+        did not move; a capture without digital channels raises instead.
+        """
+        if edge not in ("rising", "falling", "both"):
+            raise ValueError(
+                f'edge must be "rising", "falling" or "both", not {edge!r}'
+            )
+        import numpy as np
+
+        bits = self.channel_bits(channel).astype(np.int8)
+        if bits.size < 2:
+            return ()
+        changes = np.flatnonzero(bits[1:] != bits[:-1]) + 1
+        if edge == "both":
+            return tuple(int(index) for index in changes)
+        rising = bits[changes] == 1
+        wanted = rising if edge == "rising" else ~rising
+        return tuple(int(index) for index in changes[wanted])
+
+    def digital_edge_times(
+        self, channel, *, edge: str = "both"
+    ) -> Tuple[float, ...]:
+        """The same edges as :meth:`digital_edges`, in seconds from the start."""
+        rate = float(self.sample_rate_hz)
+        return tuple(
+            index / rate for index in self.digital_edges(channel, edge=edge)
+        )
+
+    def current_crossings(
+        self,
+        threshold_ua: float,
+        *,
+        rising: bool = True,
+        after_s: float = 0.0,
+    ) -> Tuple[int, ...]:
+        """Sample indices where the current crosses ``threshold_ua``.
+
+        The crossing is judged between neighbouring samples, without
+        interpolation, so the index returned is the first sample on the far
+        side. ``after_s`` skips an initial window, which is what keeps the
+        settling after a power change from counting as a crossing.
+        """
+        import numpy as np
+
+        samples = self.load_samples()
+        cutoff = float(after_s)
+        rate = float(self.sample_rate_hz)
+        # Keep the sample at or immediately before ``cutoff`` so a crossing on
+        # the first post-cutoff sample still has its left neighbour, then
+        # filter by exact sample time.
+        start = max(0, math.floor(cutoff * rate))
+        if start >= samples.size - 1:
+            return ()
+        values = samples[start:].astype(np.float64)
+        above = values > float(threshold_ua)
+        if rising:
+            changes = np.flatnonzero(~above[:-1] & above[1:]) + 1
+        else:
+            changes = np.flatnonzero(above[:-1] & ~above[1:]) + 1
+        return tuple(
+            idx
+            for idx in (int(start + index) for index in changes)
+            if cutoff <= 0.0 or idx / rate > cutoff
+        )
+
+    def window_around(
+        self, index: int, *, before_s: float, after_s: float
+    ) -> Tuple[float, float]:
+        """A ``(start_s, end_s)`` window around one sample, clamped.
+
+        Both offsets are non-negative; the index is clamped into the capture
+        first, so the result never leaves it and never has ``end < start``.
+        An empty window (start == end) means the capture is shorter than the
+        request on that side.
+        """
+        if before_s < 0 or after_s < 0:
+            raise ValueError("before_s and after_s must not be negative")
+        rate = float(self.sample_rate_hz)
+        anchor = min(max(int(index), 0), max(0, self.samples - 1))
+        start = max(0.0, (anchor - int(round(before_s * rate))) / rate)
+        end = min(self.duration_s, (anchor + int(round(after_s * rate))) / rate)
+        return start, max(start, end)
+
+    def _require_logic(self):
+        logic = self.load_logic()
+        if logic is None:
+            raise Ppk2Capability(
+                "this capture has no digital channels; the agent did not "
+                "retain them"
+            )
+        return logic
 
     def save_ppk2(self, path: str) -> None:
         """Write the full-rate samples as a Nordic Power Profiler session.
 
-        The app opens the result directly. Digital channels are all low: this
-        SDK does not decode the PPK2's digital inputs yet. For a capture that
-        was already saved as CSV, use
+        The app opens the result directly. Digital channels are written when
+        the agent retained them; a backend without them writes all eight low.
+        For a capture that was already saved as CSV, use
         :func:`sdk_test.ppk2_file.convert_csv_to_ppk2` instead.
         """
         from .ppk2_file import save_ppk2
 
-        save_ppk2(path, self.load_samples(), self.sample_rate_hz, logic=None)
+        save_ppk2(
+            path,
+            self.load_samples(),
+            self.sample_rate_hz,
+            logic=self.load_logic(),
+        )
 
     def mean_between(self, start_s: float, end_s: float) -> float:
         """The mean current over ``[start_s, end_s)``, in microamps.
@@ -731,6 +928,31 @@ def _sequence(value: Any) -> Tuple[Any, ...]:
     if isinstance(value, (list, tuple)):
         return tuple(value)
     return ()
+
+
+def _channel_index(channel: Any) -> int:
+    """``"D3"`` or ``3`` (also a numpy integer) as 3, refusing 0..7 outside."""
+    if isinstance(channel, bool):
+        raise ValueError("a channel is D0..D7 or 0..7, not a bool")
+    if isinstance(channel, str):
+        text = channel.strip()
+        if text[:1] in ("D", "d"):
+            text = text[1:]
+        try:
+            value = int(text)
+        except ValueError:
+            raise ValueError(
+                f"channel {channel!r} is not D0..D7 or 0..7"
+            ) from None
+    elif isinstance(channel, numbers.Integral):
+        value = int(channel)
+    else:
+        raise ValueError(f"channel {channel!r} is not D0..D7 or 0..7")
+    if not 0 <= value <= 7:
+        raise ValueError(
+            f"channel {channel!r} is outside D0..D7"
+        )
+    return value
 
 
 def _pair(value: Any, default: Tuple[int, int]) -> Tuple[int, int]:

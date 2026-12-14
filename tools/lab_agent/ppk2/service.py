@@ -34,6 +34,7 @@ from typing import Optional
 from typing import Set
 from typing import Tuple
 
+from .base import DIGITAL_CHANNELS
 from .base import MAX_SAMPLE_RATIO
 from .base import MAX_TAIL_S
 from .base import MIN_SAMPLE_RATIO
@@ -224,7 +225,9 @@ class Ppk2Measurement:
     artifacts: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     error: Optional[Ppk2Error] = None
     directory: Optional[str] = None
-    raw_path: Optional[str] = None
+    #: Artifact name -> the file its bytes are in. A read of any artifact opens
+    #: the file that holds that artifact, so this is the only path lookup.
+    artifact_paths: Dict[str, str] = field(default_factory=dict)
     capture_meta: Dict[str, Any] = field(default_factory=dict)
     done: threading.Event = field(default_factory=threading.Event)
     finished_at: Optional[str] = None
@@ -277,6 +280,12 @@ class Ppk2Service:
         payload["voltage_range_mv"] = [SOURCE_MIN_MV, SOURCE_MAX_MV]
         payload["sample_rate_hz"] = SAMPLE_RATE_HZ
         payload["sample_bytes"] = SAMPLE_BYTES
+        # A backend that cannot decode the digital inputs reports none, and so
+        # does one that predates the decoder: an unstated count is zero, never
+        # an optimistic eight. The backend's own answer is the only source, the
+        # same way ``calibrated`` is never invented.
+        channels = payload.get("digital_channels")
+        payload["digital_channels"] = 0 if channels is None else int(channels)
         if self.options is not None:
             payload["max_capture_s"] = self.options.max_capture_s
             payload["artifact_retention_days"] = self.options.retention_days
@@ -725,9 +734,9 @@ class Ppk2Service:
                     f"(state: {measurement.state})"
                 )
             entry = measurement.artifacts.get(str(name))
-            if entry is None or not measurement.raw_path:
+            path = measurement.artifact_paths.get(str(name))
+            if entry is None or not path:
                 raise Ppk2BadRequest(f'this capture has no artifact "{name}"')
-            path = measurement.raw_path
             size = int(entry["size"])
             # Open while the state lock is held so a close/cleanup cannot
             # delete the file between the lookup and the open. Once open, the
@@ -1164,13 +1173,25 @@ class Ppk2Service:
             path = os.path.join(directory, "raw.f32")
             samples = np.asarray(capture.samples, dtype="<f4")
             samples.tofile(path)
-            measurement.raw_path = path
+            measurement.artifact_paths["raw"] = path
             artifacts["raw"] = {
                 "name": "raw",
                 "size": int(samples.size * SAMPLE_BYTES),
                 "dtype": "float32",
                 "order": "little",
             }
+            if capture.logic is not None:
+                logic_path = os.path.join(directory, "logic.u8")
+                logic = np.asarray(capture.logic, dtype=np.uint8)
+                logic.tofile(logic_path)
+                measurement.artifact_paths["logic"] = logic_path
+                artifacts["logic"] = {
+                    "name": "logic",
+                    "size": int(logic.size),
+                    "dtype": "uint8",
+                    "order": "irrelevant",
+                    "channels": DIGITAL_CHANNELS,
+                }
         meta = {
             "token": measurement.token,
             "name": measurement.name,
@@ -1183,6 +1204,11 @@ class Ppk2Service:
             "backend": getattr(self.backend, "name", "unknown"),
             "summary": summary,
             "capture": dict(capture.meta),
+            "logic": (
+                {"channels": DIGITAL_CHANNELS}
+                if capture.logic is not None
+                else {"channels": 0}
+            ),
         }
         with open(os.path.join(directory, "meta.json"), "w", encoding="utf-8") as handle:
             json.dump(meta, handle, indent=2, sort_keys=True)

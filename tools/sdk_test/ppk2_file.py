@@ -14,11 +14,13 @@ A ``.ppk2`` file is a ZIP of three members:
 The layout is Nordic's, not this SDK's. A name ending in ``.ppk2`` opens in the
 app's chart, so a capture made by a suite can be inspected there.
 
-:func:`save_ppk2` writes a capture a suite already pulled from the Lab Agent.
-The PPK2 has no digital channels in this SDK yet, so all eight are written low.
+:func:`save_ppk2` writes a capture a suite already pulled from the Lab Agent;
+when it has the digital channels, they go into the frames beside the current,
+and without them all eight are written low.
 :func:`convert_csv_to_ppk2` rewrites the ``time_s,current_ua`` CSV that
-:meth:`sdk_test.ppk2.Measurement.save_csv` wrote; that series is a 1 ms mean,
-so the session becomes a 1 kS/s capture, not the full-rate waveform.
+:meth:`sdk_test.ppk2.Measurement.save_csv` wrote; a CSV with ``D0``..``D7``
+columns carries its levels into the session. That series is a 1 ms mean, so the
+session becomes a 1 kS/s capture, not the full-rate waveform.
 
 Nothing here imports numpy: a capture is any sequence of floats, which keeps
 the module importable and testable on a runner without it.
@@ -295,6 +297,9 @@ def convert_csv_to_ppk2(src: str, dst: str) -> Tuple[int, int]:
     missing row is filled with one frame of :data:`LOST_SAMPLE_UA` to keep the
     rest of the trace where it was in time.
 
+    A CSV written with ``include_logic`` carries ``D0``..``D7``; those levels
+    go into the session's digital channels. Without them every channel is low.
+
     Returns ``(samples, sample_rate_hz)``. A file with no samples, a rate the
     app cannot replay, a time axis that goes back or jumps by more than a
     second, or a malformed row raises ``ValueError``; on any error nothing is
@@ -313,6 +318,7 @@ def convert_csv_to_ppk2(src: str, dst: str) -> Tuple[int, int]:
             raise ValueError(
                 f"{src}: needs the time_s and current_ua columns"
             ) from None
+        logic_columns = _logic_columns(columns, src)
 
         rows = _non_empty_rows(reader)
         head: List[Tuple[List[str], int]] = []
@@ -358,6 +364,7 @@ def convert_csv_to_ppk2(src: str, dst: str) -> Tuple[int, int]:
                 timestamp, current = _fields(
                     src, row, line, i_time, i_current
                 )
+                logic = _row_logic(src, row, line, logic_columns)
                 exact = (timestamp - origin) * rate
                 slot = round(exact)
                 if slot < writer.count:
@@ -375,9 +382,12 @@ def convert_csv_to_ppk2(src: str, dst: str) -> Tuple[int, int]:
                         f"{src}: the timestamps jump by over "
                         f"{_MAX_GAP_S:g} s at line {line}"
                     )
+                # A filled row has no reading of its own; its channels stay
+                # low, the same convention that keeps the level of a lost
+                # sample.
                 while writer.count < slot:
                     writer.add(LOST_SAMPLE_UA)
-                writer.add(current)
+                writer.add(current, logic)
             writer.close()
         except BaseException:
             writer.discard()
@@ -417,6 +427,48 @@ def _non_empty_rows(reader: Iterator[List[str]]) -> Iterator[Tuple[List[str], in
     for row in reader:
         if row and any(field.strip() for field in row):
             yield row, reader.line_num
+
+
+def _logic_columns(columns: List[str], src: str) -> Optional[List[int]]:
+    """Column indices for ``D0``..``D7``, or ``None`` when the CSV has none.
+
+    A file that carries only some of the eight is refused rather than read as
+    if the rest were low: a missing column is a different capture, not a low
+    channel.
+    """
+    indices = {}
+    for channel in range(8):
+        name = f"D{channel}"
+        if name in columns:
+            indices[channel] = columns.index(name)
+    if not indices:
+        return None
+    if len(indices) != 8:
+        missing = ", ".join(f"D{c}" for c in range(8) if c not in indices)
+        raise ValueError(
+            f"{src}: digital channels are incomplete; missing {missing}"
+        )
+    return [indices[channel] for channel in range(8)]
+
+
+def _row_logic(
+    src: str,
+    row: List[str],
+    line: int,
+    columns: Optional[List[int]],
+) -> int:
+    """One row's eight levels as a byte, bit n being Dn."""
+    if columns is None:
+        return 0
+    try:
+        levels = [int(row[index].strip()) for index in columns]
+    except (IndexError, ValueError):
+        raise ValueError(f"{src}: malformed digital channel at line {line}") from None
+    if any(level not in (0, 1) for level in levels):
+        raise ValueError(
+            f"{src}: digital channels must be 0 or 1 at line {line}"
+        )
+    return sum(level << channel for channel, level in enumerate(levels))
 
 
 def _fields(

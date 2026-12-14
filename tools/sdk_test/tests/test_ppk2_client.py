@@ -69,6 +69,7 @@ CAPABILITIES = {
     "voltage_range_mv": [800, 5000],
     "sample_rate_hz": 100000,
     "sample_bytes": 4,
+    "digital_channels": 8,
     "calibrated": True,
     "max_capture_s": 30,
     "artifact_retention_days": 7,
@@ -129,6 +130,7 @@ class FakePpk2Client:
             "since": "2026-12-12T00:00:00+00:00",
         }
         self.artifact = b"\x00\x00\x80\x3f" * 4  # four 1.0f samples
+        self.logic = None
         self.errors = {}
         #: Payloads a close consumes in order; ``None`` answers ``closed``.
         self.close_payloads = None
@@ -183,7 +185,8 @@ class FakePpk2Client:
 
     def ppk2_artifact(self, testbed_id, token, name, offset, length):
         self._record("artifact", testbed_id, token, name, offset, length)
-        return self.artifact[offset : offset + length]
+        data = self.logic if name == "logic" else self.artifact
+        return data[offset : offset + length]
 
 
 def names(client):
@@ -210,12 +213,19 @@ class TestCapabilities(SdkTestCase):
         self.assertEqual(capabilities.voltage_range_mv, (800, 5000))
         self.assertTrue(capabilities.calibrated)
         self.assertEqual(capabilities.max_capture_s, 30)
+        self.assertEqual(capabilities.digital_channels, 8)
 
     def test_an_unknown_calibration_text_is_not_reported_as_true(self):
         client = FakePpk2Client()
         client.capabilities_payload["calibrated"] = "unknown"
         capabilities = Ppk2(client, TESTBED).capabilities()
         self.assertIsNone(capabilities.calibrated)
+
+    def test_an_older_agent_without_the_field_reports_no_channels(self):
+        client = FakePpk2Client()
+        client.capabilities_payload.pop("digital_channels", None)
+        capabilities = Ppk2(client, TESTBED).capabilities()
+        self.assertEqual(capabilities.digital_channels, 0)
 
     def test_require_supported_names_the_reason(self):
         client = FakePpk2Client()
@@ -679,18 +689,30 @@ class TestCapture(SdkTestCase):
         client.artifact = b"".join(
             struct.pack("<f", value) for value in (0.0, 100.0, 200.0, 300.0)
         )
+        logic = bytes([0x00, 0x01, 0x02, 0x03])
+        client.logic = logic
+        client.wait_payload["artifacts"] = {
+            "raw": dict(client.wait_payload["artifacts"]["raw"]),
+            "logic": {
+                "name": "logic",
+                "size": len(logic),
+                "dtype": "uint8",
+                "channels": 8,
+            },
+        }
         measurement = Ppk2(client, TESTBED).measure_for(1.0)
         measurement._artifacts["raw"]["size"] = 16
         with tempfile.TemporaryDirectory() as directory:
             path = os.path.join(directory, "wave.csv")
-            measurement.save_csv(path, period_s=0.010)
+            measurement.save_csv(path, period_s=0.010, include_logic=True)
             with open(path, "r", encoding="utf-8") as handle:
                 lines = handle.read().splitlines()
-        self.assertEqual(lines[0], "time_s,current_ua")
         self.assertEqual(len(lines), 2)
         fields = lines[1].split(",")
         self.assertEqual(fields[0], "0.000000")
         self.assertAlmostEqual(float(fields[1]), 150.0)
+        self.assertEqual(fields[2:4], ["1", "1"])
+        self.assertEqual(fields[4], "0")
 
     def test_save_ppk2_writes_the_capture_at_its_own_rate(self):
         client = FakePpk2Client()
@@ -717,6 +739,225 @@ class TestCapture(SdkTestCase):
             for offset in range(0, len(raw), 6)
         ]
         self.assertEqual(currents, [0.0, 100.0, 200.0, 300.0])
+
+
+class TestDigitalChannels(SdkTestCase):
+    """The digital-channel API: bits, edges and the CSV/ppk2 round trip."""
+
+    def capture(self, *, logic=None, samples=(0.0, 100.0, 200.0, 300.0)):
+        client = FakePpk2Client()
+        client.wait_payload["summary"] = dict(
+            SUMMARY,
+            sample_rate_hz=1000,
+            samples=len(samples),
+            expected_samples=len(samples),
+        )
+        client.artifact = b"".join(
+            struct.pack("<f", value) for value in samples
+        )
+        if logic is not None:
+            client.logic = bytes(logic)
+            client.wait_payload["artifacts"] = {
+                "raw": dict(client.wait_payload["artifacts"]["raw"]),
+                "logic": {
+                    "name": "logic",
+                    "size": len(logic),
+                    "dtype": "uint8",
+                    "channels": 8,
+                },
+            }
+        measurement = Ppk2(client, TESTBED).measure_for(1.0)
+        measurement._artifacts["raw"]["size"] = 4 * len(samples)
+        return client, measurement
+
+    def test_a_capture_without_logic_reports_no_channels(self):
+        _, measurement = self.capture()
+        self.assertEqual(measurement.digital_channels, 0)
+        self.assertIsNone(measurement.load_logic())
+        with self.assertRaises(Ppk2Capability):
+            measurement.channel_bits("D0")
+        with self.assertRaises(Ppk2Capability):
+            measurement.digital_edges("D0")
+
+    def test_bits_are_read_from_the_byte_laid_out_in_the_design(self):
+        _, measurement = self.capture(logic=[0x00, 0x01, 0x80, 0xFF])
+        self.assertEqual(measurement.digital_channels, 8)
+        self.assertEqual(
+            measurement.channel_bits("D0").tolist(),
+            [False, True, False, True],
+        )
+        self.assertEqual(
+            measurement.channel_bits(7).tolist(), [False, False, True, True]
+        )
+        # The byte is cached, not fetched twice.
+        self.assertIs(measurement.load_logic(), measurement.load_logic())
+
+    def test_edges_name_the_first_sample_on_the_far_side(self):
+        _, measurement = self.capture(logic=[0x00, 0x01, 0x01, 0x00])
+        self.assertEqual(measurement.digital_edges("D0"), (1, 3))
+        self.assertEqual(
+            measurement.digital_edges("D0", edge="rising"), (1,)
+        )
+        self.assertEqual(
+            measurement.digital_edges("D0", edge="falling"), (3,)
+        )
+        self.assertEqual(
+            measurement.digital_edge_times("D0"), (0.001, 0.003)
+        )
+
+    def test_a_channel_that_never_moves_has_no_edges(self):
+        _, measurement = self.capture(logic=[0x02, 0x02, 0x02, 0x02])
+        self.assertEqual(measurement.digital_edges("D1"), ())
+
+    def test_an_unknown_channel_or_edge_is_refused(self):
+        _, measurement = self.capture(logic=[0x00, 0x01, 0x02, 0x03])
+        for channel in ("D8", "-1", "x", 8, True):
+            with self.assertRaises(ValueError):
+                measurement.channel_bits(channel)
+        with self.assertRaises(ValueError):
+            measurement.digital_edges("D0", edge="sideways")
+
+    def test_current_crossings_skip_the_requested_window(self):
+        _, measurement = self.capture(
+            samples=(0.0, 500.0, 0.0, 900.0), logic=[0, 0, 0, 0]
+        )
+        measurement._artifacts["raw"]["size"] = 16
+        self.assertEqual(measurement.current_crossings(400.0), (1, 3))
+        self.assertEqual(
+            measurement.current_crossings(400.0, rising=False), (2,)
+        )
+        self.assertEqual(
+            measurement.current_crossings(400.0, after_s=0.002), (3,)
+        )
+
+    def test_current_crossings_keeps_first_event_after_fractional_cutoff(self):
+        # At 1000 Hz, after_s=0.0016 rounds to index 2, but the crossing at
+        # index 2 (0.002 s) is strictly after the cutoff and must be reported,
+        # including when index 2 is the last sample.
+        _, four = self.capture(
+            samples=(0.0, 0.0, 500.0, 500.0), logic=[0, 0, 0, 0]
+        )
+        four._artifacts["raw"]["size"] = 16
+        self.assertEqual(four.current_crossings(400.0, after_s=0.0016), (2,))
+        self.assertEqual(four.current_crossings(400.0, after_s=0.002), ())
+
+        _, three = self.capture(
+            samples=(0.0, 0.0, 500.0), logic=[0, 0, 0]
+        )
+        three._artifacts["raw"]["size"] = 12
+        self.assertEqual(three.current_crossings(400.0, after_s=0.0016), (2,))
+
+    def test_window_around_is_clamped_to_the_capture(self):
+        _, measurement = self.capture()
+        self.assertEqual(measurement.window_around(2, before_s=0.001,
+                                                  after_s=0.001), (0.001, 0.003))
+        self.assertEqual(measurement.window_around(0, before_s=1.0,
+                                                  after_s=0.0), (0.0, 0.0))
+        with self.assertRaises(ValueError):
+            measurement.window_around(0, before_s=-1.0, after_s=0.0)
+
+    def test_window_around_clamps_an_index_outside_the_capture(self):
+        _, measurement = self.capture()
+        # A stale or foreign index must not produce a window that runs
+        # backwards or past the end.
+        self.assertEqual(measurement.window_around(-5, before_s=0.0,
+                                                  after_s=0.001), (0.0, 0.001))
+        start, end = measurement.window_around(10**6, before_s=0.001,
+                                               after_s=0.001)
+        self.assertLessEqual(start, end)
+        self.assertLessEqual(end, measurement.duration_s)
+
+    def test_a_transient_fetch_failure_does_not_become_no_channels(self):
+        client, measurement = self.capture(logic=[0x00, 0x01, 0x00, 0x01])
+        original = client.ppk2_artifact
+
+        def flaky(testbed_id, token, name, offset, length):
+            if name == "logic":
+                raise Ppk2Error("transient")
+            return original(testbed_id, token, name, offset, length)
+
+        client.ppk2_artifact = flaky
+        with self.assertRaises(Ppk2Error):
+            measurement.load_logic()
+        client.ppk2_artifact = original
+        self.assertEqual(measurement.load_logic().tolist(), [0, 1, 0, 1])
+
+    def test_a_logic_artifact_fetch_error_is_translated(self):
+        client, measurement = self.capture(logic=[0x00, 0x01, 0x00, 0x01])
+        client.errors["artifact"] = LabAgentError(
+            "gone", status=404, code="token_not_found"
+        )
+        with self.assertRaises(Ppk2NotFound):
+            measurement.load_logic()
+
+    def test_a_numpy_integer_names_a_channel(self):
+        import numpy as np
+
+        _, measurement = self.capture(logic=[0x00, 0x02, 0x00, 0x02])
+        self.assertEqual(
+            measurement.channel_bits(np.int64(1)).tolist(),
+            [False, True, False, True],
+        )
+
+    def test_save_csv_can_add_the_digital_columns(self):
+        _, measurement = self.capture(
+            samples=(0.0, 100.0, 200.0, 300.0), logic=[0x00, 0x01, 0x02, 0x03]
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "wave.csv")
+            measurement.save_csv(path, period_s=0.001, include_logic=True)
+            with open(path, "r", encoding="utf-8") as handle:
+                lines = handle.read().splitlines()
+        header = lines[0].split(",")
+        self.assertEqual(header[:2], ["time_s", "current_ua"])
+        self.assertEqual(header[2:], [f"D{c}" for c in range(8)])
+        # One row per sample at 1 ms; the level is that sample's own, not a mean.
+        self.assertEqual(lines[2].split(",")[2:][0], "1")
+        self.assertEqual(lines[3].split(",")[2:], ["0", "1", "0", "0", "0",
+                                                   "0", "0", "0"])
+
+    def test_save_csv_refuses_logic_the_capture_does_not_have(self):
+        _, measurement = self.capture()
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaises(Ppk2Capability):
+                measurement.save_csv(
+                    os.path.join(directory, "wave.csv"), include_logic=True
+                )
+
+    def test_a_digital_level_is_the_last_sample_of_the_period(self):
+        # Two samples per row (a 2 ms period at 1 kS/s): the row's level must
+        # be the second sample's, not a mean -- a mean of "low then high" is
+        # not a level the pin ever held.
+        _, measurement = self.capture(
+            samples=(0.0, 100.0, 200.0, 300.0),
+            logic=[0x00, 0x01, 0x01, 0x00],
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "wave.csv")
+            measurement.save_csv(path, period_s=0.002, include_logic=True)
+            with open(path, "r", encoding="utf-8") as handle:
+                lines = handle.read().splitlines()
+        first = lines[1].split(",")
+        second = lines[2].split(",")
+        self.assertEqual(first[2:], ["1", "0", "0", "0", "0", "0", "0", "0"])
+        self.assertEqual(second[2:], ["0", "0", "0", "0", "0", "0", "0", "0"])
+
+    def test_save_ppk2_carries_the_digital_channels(self):
+        _, measurement = self.capture(
+            samples=(0.0, 100.0, 200.0, 300.0), logic=[0x00, 0x01, 0x80, 0xFF]
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "wave.ppk2")
+            measurement.save_ppk2(path)
+            with zipfile.ZipFile(path) as archive:
+                raw = archive.read("session.raw")
+        pairs = [
+            struct.unpack_from(">H", raw, offset + 4)[0]
+            for offset in range(0, len(raw), 6)
+        ]
+        self.assertEqual(
+            pairs, [0x5555, 0x5556, 0x9555, 0xAAAA]
+        )
 
 
 class TestErrorTranslation(SdkTestCase):

@@ -50,9 +50,14 @@ METADATA = (
 )
 
 
-def a_frame(adc: int, rng: int = 0, counter: int = 0) -> int:
-    """One 32-bit frame: 14-bit ADC, 3-bit range, 6-bit counter."""
-    return ((counter & 0x3F) << 18) | ((rng & 0x7) << 14) | (adc & 0x3FFF)
+def a_frame(adc: int, rng: int = 0, counter: int = 0, logic: int = 0) -> int:
+    """One 32-bit frame: 14-bit ADC, 3-bit range, 6-bit counter, 8 logic bits."""
+    return (
+        ((logic & 0xFF) << 24)
+        | ((counter & 0x3F) << 18)
+        | ((rng & 0x7) << 14)
+        | (adc & 0x3FFF)
+    )
 
 
 def a_stream(frames) -> bytes:
@@ -400,7 +405,7 @@ class TestMetadata(unittest.TestCase):
 
 class TestDecoding(unittest.TestCase):
     def test_a_known_frame_decodes_to_known_microamps(self):
-        samples = protocol.decode_words(
+        samples, _ = protocol.decode_words(
             np.array([a_frame(1000, rng=0)], dtype=np.uint32),
             Calibration(vdd_mv=3300),
         )
@@ -408,14 +413,15 @@ class TestDecoding(unittest.TestCase):
         self.assertAlmostEqual(float(samples[0]), 42.59934, places=3)
 
     def test_an_empty_stream_decodes_to_an_empty_array(self):
-        samples = protocol.decode(b"\x01\x02\x03", Calibration())
+        samples, logic = protocol.decode(b"\x01\x02\x03", Calibration())
         self.assertEqual(samples.size, 0)
         self.assertEqual(samples.dtype, np.float32)
+        self.assertEqual(logic.size, 0)
 
     def test_a_range_change_holds_the_old_value_for_two_samples(self):
         frames = [a_frame(1000, rng=0, counter=i) for i in range(5)]
         frames += [a_frame(9000, rng=4, counter=i) for i in range(5, 8)]
-        samples = protocol.decode_words(
+        samples, _ = protocol.decode_words(
             np.array(frames, dtype=np.uint32), Calibration(vdd_mv=3300)
         )
         steady = float(samples[4])
@@ -432,12 +438,41 @@ class TestDecoding(unittest.TestCase):
         frames += [a_frame(50 + i, rng=2, counter=i) for i in range(90, 130)]
         words = np.array(frames, dtype=np.uint32)
         calibration = Calibration(vdd_mv=3300)
-        whole = protocol.decode_words(words, calibration)
+        whole, whole_logic = protocol.decode_words(words, calibration)
         for size in (1, 2, 3, 7, 64):
-            chunked = protocol.decode_words(
+            chunked, chunked_logic = protocol.decode_words(
                 words, calibration, chunk_size=size
             )
             self.assertTrue(np.array_equal(whole, chunked), f"chunk {size}")
+            self.assertTrue(
+                np.array_equal(whole_logic, chunked_logic), f"chunk {size}"
+            )
+
+    def test_the_digital_channels_come_from_the_same_frames(self):
+        frames = [
+            a_frame(1000, rng=0, counter=0, logic=0x00),
+            a_frame(1000, rng=0, counter=1, logic=0x01),  # D0 high
+            a_frame(1000, rng=0, counter=2, logic=0x80),  # D7 high
+            a_frame(1000, rng=0, counter=3, logic=0xFF),
+        ]
+        samples, logic = protocol.decode_words(
+            np.array(frames, dtype=np.uint32), Calibration(vdd_mv=3300)
+        )
+        self.assertEqual(samples.size, logic.size)
+        self.assertEqual(logic.dtype, np.uint8)
+        self.assertEqual(logic.tolist(), [0x00, 0x01, 0x80, 0xFF])
+
+    def test_the_range_filter_does_not_touch_the_digital_channels(self):
+        # The filter rewrites the current around a range change; the digital
+        # inputs are a state of the same sample and must pass through.
+        frames = [a_frame(1000, rng=0, counter=i, logic=0x01) for i in range(3)]
+        frames += [
+            a_frame(9000, rng=4, counter=i, logic=0x02) for i in range(3, 6)
+        ]
+        _, logic = protocol.decode_words(
+            np.array(frames, dtype=np.uint32), Calibration(vdd_mv=3300)
+        )
+        self.assertEqual(logic.tolist(), [0x01, 0x01, 0x01, 0x02, 0x02, 0x02])
 
     def test_an_undefined_range_fails_the_decode(self):
         calibration = Calibration(vdd_mv=3300)
@@ -506,7 +541,7 @@ class TestAlignment(unittest.TestCase):
         alignment = protocol.align(stream)
         self.assertEqual(alignment.offset, 0)
         self.assertFalse(alignment.counter)
-        samples = protocol.decode(
+        samples, _ = protocol.decode(
             stream, Calibration(vdd_mv=3300), offset=alignment.offset
         )
         self.assertGreater(float(np.max(np.abs(samples))), 0.0)
@@ -653,7 +688,10 @@ class TestWaitForSampling(Ppk2TestCase):
 
 class TestCapture(Ppk2TestCase):
     def test_every_streamed_frame_reaches_the_capture(self):
-        frames = [a_frame(1000, rng=0, counter=i) for i in range(500)]
+        frames = [
+            a_frame(1000, rng=0, counter=i, logic=0x01 if i < 250 else 0x02)
+            for i in range(500)
+        ]
         handle = FakePpk2Port(samples=a_stream(frames))
         backend, _ = self.open_backend(handles={"COM7": handle})
 
@@ -668,6 +706,14 @@ class TestCapture(Ppk2TestCase):
         self.assertEqual(capture.meta["align_offset"], 0)
         self.assertGreater(capture.meta["decode_s"], 0.0)
         self.assertAlmostEqual(float(capture.samples[0]), 42.59934, places=3)
+        # The logic bytes travel with the frames through the reader, the
+        # alignment and the decoder: one byte per sample, D0 then D1.
+        self.assertIsNotNone(capture.logic)
+        self.assertEqual(capture.logic.dtype, np.uint8)
+        self.assertEqual(capture.logic.size, 500)
+        self.assertEqual(int(capture.logic[0]), 0x01)
+        self.assertEqual(int(capture.logic[-1]), 0x02)
+        self.assertEqual(capture.meta["logic_channels"], 8)
 
     def test_the_elapsed_window_starts_at_the_first_sample(self):
         # The first START write after power-on can take a few hundred ms

@@ -26,6 +26,7 @@ from typing import Tuple
 
 import numpy as np
 
+from .base import DIGITAL_CHANNELS
 from .base import SAMPLE_RATE_HZ
 from .base import SOURCE_MAX_MV
 from .base import SOURCE_MIN_MV
@@ -101,6 +102,7 @@ class SerialPpk2Backend:
             "ports": [],
             "calibrated": None,
             "powered": self._powered,
+            "digital_channels": DIGITAL_CHANNELS,
         }
         if not self.supported:
             payload["supported"] = False
@@ -413,7 +415,7 @@ class SerialPpk2Backend:
             started = time.monotonic()
             try:
                 alignment = protocol.align(payload)
-                samples = protocol.decode(
+                samples, logic = protocol.decode(
                     payload, calibration, offset=alignment.offset
                 )
             except Ppk2CaptureFailed:
@@ -440,7 +442,9 @@ class SerialPpk2Backend:
                     "counter_score": alignment.score,
                     "decode_s": decode_s,
                     "raw_bytes": len(payload),
+                    "logic_channels": DIGITAL_CHANNELS,
                 },
+                logic=np.asarray(logic, dtype=np.uint8),
                 dropped=dropped,
             )
 

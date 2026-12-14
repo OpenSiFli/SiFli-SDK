@@ -36,6 +36,7 @@ class UnsupportedPpk2:
             "backend": self.name,
             "port": None,
             "ports": [],
+            "digital_channels": 0,
         }
 
     def open(self) -> None:

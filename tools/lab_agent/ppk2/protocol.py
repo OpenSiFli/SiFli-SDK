@@ -289,6 +289,8 @@ _RANGE_MASK = 0x7
 _RANGE_SHIFT = 14
 _COUNTER_SHIFT = 18
 _COUNTER_MASK = 0x3F
+_LOGIC_SHIFT = 24
+_LOGIC_MASK = 0xFF
 _ADC_MULTIPLIER = 1.8 / 163840.0
 _ADC_BITS = 4
 
@@ -540,11 +542,15 @@ def decode_words(
     calibration: Calibration,
     *,
     chunk_size: int = 200_000,
-) -> "np.ndarray":
-    """Decode little-endian 32-bit frames into microamps.
+) -> Tuple["np.ndarray", "np.ndarray"]:
+    """Decode little-endian 32-bit frames into ``(microamps, logic)``.
 
     Both the vectorised calibration and the sequential filter run a bounded
     chunk at a time, so memory does not grow with the capture length.
+
+    ``logic`` is one byte per sample, bit n being channel Dn. It is taken from
+    the same aligned words as the current, so the two arrays always have the
+    same length; the range-change filter applies to the current only.
     """
     import numpy as np
 
@@ -558,26 +564,33 @@ def decode_words(
             f"chunk_size must be a positive integer, not {chunk_size!r}"
         )
     if raw.size == 0:
-        return np.zeros(0, dtype=np.float32)
+        return np.zeros(0, dtype=np.float32), np.zeros(0, dtype=np.uint8)
     out = np.empty(raw.size, dtype=np.float32)
+    logic_out = np.empty(raw.size, dtype=np.uint8)
     smoother = _Smoother()
     for start in range(0, raw.size, chunk_size):
         chunk = raw[start : start + chunk_size]
         ranges, microamps = _decode_chunk(chunk, calibration)
         out[start : start + chunk.size] = smoother.apply(microamps, ranges)
-    return out
+        logic_out[start : start + chunk.size] = (
+            (chunk >> _LOGIC_SHIFT) & _LOGIC_MASK
+        ).astype(np.uint8)
+    return out, logic_out
 
 
 def decode(
     data: bytes, calibration: Calibration, *, offset: int = 0
-) -> "np.ndarray":
+) -> Tuple["np.ndarray", "np.ndarray"]:
     """Decode ``data`` from ``offset``, ignoring a trailing partial frame."""
     import numpy as np
 
     start = max(0, int(offset))
     count = (len(data) - start) // SAMPLE_BYTES
     if count <= 0:
-        return np.zeros(0, dtype=np.float32)
+        return (
+            np.zeros(0, dtype=np.float32),
+            np.zeros(0, dtype=np.uint8),
+        )
     words = np.frombuffer(data, dtype="<u4", count=count, offset=start)
     return decode_words(words, calibration)
 

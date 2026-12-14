@@ -75,6 +75,7 @@ class FakeBackend:
         port: str = "COM7",
         samples=None,
         elapsed_s: float = 1.0,
+        logic=None,
         dropped: Optional[bool] = False,
     ) -> None:
         self._port = port
@@ -82,6 +83,10 @@ class FakeBackend:
             np.full(100_000, 1000.0, dtype=np.float32)
             if samples is None
             else np.asarray(samples, dtype=np.float32)
+        )
+        #: One byte per sample, bit n = Dn; a backend may also report none.
+        self.logic = (
+            None if logic is None else np.asarray(logic, dtype=np.uint8)
         )
         self.elapsed_s = elapsed_s
         #: Tri-state, as a device with no frame counter reports ``None``.
@@ -107,6 +112,7 @@ class FakeBackend:
             "ports": [{"port": self._port, "description": "fake"}],
             "calibrated": True,
             "powered": self.powered,
+            "digital_channels": 8,
         }
 
     def open(self):
@@ -155,6 +161,7 @@ class FakeBackend:
             elapsed_s=self.elapsed_s,
             sample_rate_hz=100_000,
             meta={"counter": True},
+            logic=self.logic,
             dropped=self.dropped,
         )
 
@@ -260,6 +267,72 @@ class TestCapture(ServiceTestCase):
         service.close_capture(token)
         with self.assertRaises(Ppk2TokenNotFound):
             service.wait_capture(token, timeout=0.1)
+
+    def test_digital_channels_are_written_and_readable(self):
+        logic = np.zeros(100_000, dtype=np.uint8)
+        logic[50_000:] = 0x01  # D0 rises halfway through
+        backend = FakeBackend(logic=logic)
+        service = self.make_service(backend)
+        service.claim()
+        token = self.start(service)
+        payload = service.wait_capture(token, timeout=5.0)
+
+        self.assertEqual(payload["artifacts"]["logic"]["size"], 100_000)
+        self.assertEqual(payload["artifacts"]["logic"]["channels"], 8)
+        data = service.read_artifact(token, "logic", 49_999, 3)["data"]
+        self.assertEqual(list(data), [0x00, 0x01, 0x01])
+
+        directory = os.path.join(self.artifact_root(), token)
+        self.assertTrue(os.path.isfile(os.path.join(directory, "logic.u8")))
+        with open(os.path.join(directory, "meta.json"), encoding="utf-8") as fh:
+            meta = json.load(fh)
+        self.assertEqual(meta["logic"], {"channels": 8})
+
+    def test_a_capture_without_logic_bytes_writes_no_logic_artifact(self):
+        service = self.make_service(FakeBackend())
+        service.claim()
+        token = self.start(service)
+        payload = service.wait_capture(token, timeout=5.0)
+
+        self.assertNotIn("logic", payload["artifacts"])
+        directory = os.path.join(self.artifact_root(), token)
+        self.assertFalse(os.path.exists(os.path.join(directory, "logic.u8")))
+        with open(os.path.join(directory, "meta.json"), encoding="utf-8") as fh:
+            meta = json.load(fh)
+        self.assertEqual(meta["logic"], {"channels": 0})
+
+    def test_capabilities_name_the_digital_channel_count(self):
+        self.assertEqual(
+            self.make_service(FakeBackend()).capabilities()["digital_channels"],
+            8,
+        )
+
+    def test_a_backend_that_omits_the_count_reports_none(self):
+        class Silent(FakeBackend):
+            def capabilities(self):
+                payload = super().capabilities()
+                payload.pop("digital_channels", None)
+                return payload
+
+        self.assertEqual(
+            self.make_service(Silent()).capabilities()["digital_channels"], 0
+        )
+
+    def test_a_null_backend_reports_no_digital_channels(self):
+        service = self.make_service(UnsupportedPpk2("backend is null"))
+        self.assertEqual(service.capabilities()["digital_channels"], 0)
+
+    def test_a_capture_kept_without_samples_keeps_no_digital_channels(self):
+        backend = FakeBackend(logic=np.full(100_000, 0x01, dtype=np.uint8))
+        service = self.make_service(backend)
+        service.claim()
+        token = service.start_capture("summary", retain_samples=False)["token"]
+        service.stop_capture(token)
+        payload = service.wait_capture(token, timeout=5.0)
+
+        self.assertEqual(payload["artifacts"], {})
+        directory = os.path.join(self.artifact_root(), token)
+        self.assertFalse(os.path.exists(os.path.join(directory, "logic.u8")))
 
     def test_a_second_capture_is_busy_until_the_first_stops(self):
         service = self.make_service()
@@ -1298,7 +1371,7 @@ class TestArtifactAccess(ServiceTestCase):
         service = self.make_service()
         service.claim()
         token = self.completed(service)
-        os.remove(service._measurements[token].raw_path)
+        os.remove(service._measurements[token].artifact_paths["raw"])
         with self.assertRaises(Ppk2BadRequest) as caught:
             service.read_artifact(token, "raw", 0, 4)
         self.assertIn("no longer available", str(caught.exception))
@@ -1311,7 +1384,7 @@ class TestArtifactAccess(ServiceTestCase):
         service = self.make_service()
         service.claim()
         token = self.completed(service)
-        path = service._measurements[token].raw_path
+        path = service._measurements[token].artifact_paths["raw"]
         with self.assertRaises(Ppk2BadRequest):
             service.read_artifact(token, "raw", 400_000, 4)
         os.remove(path)

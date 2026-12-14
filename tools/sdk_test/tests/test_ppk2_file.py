@@ -338,6 +338,43 @@ class TestConvertCsv(_FileTestCase):
         with self.assertRaisesRegex(ValueError, "time_s and current_ua"):
             convert_csv_to_ppk2(src, self.path)
 
+    def test_digital_columns_become_the_session_channels(self):
+        src = os.path.join(self.root, "wave.csv")
+        with open(src, "w", encoding="utf-8", newline="") as handle:
+            handle.write(
+                "time_s,current_ua,"
+                + ",".join(f"D{c}" for c in range(8))
+                + "\n"
+                "0.000,10.0,0,0,0,0,0,0,0,0\n"
+                "0.001,20.0,1,0,0,0,0,0,0,0\n"
+                "0.002,30.0,0,0,0,0,0,0,0,1\n"
+            )
+        count, _ = convert_csv_to_ppk2(src, self.path)
+        self.assertEqual(count, 3)
+        self.assertEqual(
+            [pairs for _, pairs in _frames(self.path)],
+            [0x5555, 0x5556, 0x9555],
+        )
+
+    def test_an_incomplete_set_of_digital_columns_is_refused(self):
+        src = os.path.join(self.root, "wave.csv")
+        with open(src, "w", encoding="utf-8", newline="") as handle:
+            handle.write("time_s,current_ua,D0,D1\n0.000,1.0,0,0\n")
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            convert_csv_to_ppk2(src, self.path)
+
+    def test_a_digital_level_must_be_zero_or_one(self):
+        src = os.path.join(self.root, "wave.csv")
+        with open(src, "w", encoding="utf-8", newline="") as handle:
+            handle.write(
+                "time_s,current_ua,"
+                + ",".join(f"D{c}" for c in range(8))
+                + "\n0.000,10.0,0,0,0,0,0,0,0,2\n"
+                "0.001,20.0,0,0,0,0,0,0,0,0\n"
+            )
+        with self.assertRaisesRegex(ValueError, "0 or 1"):
+            convert_csv_to_ppk2(src, self.path)
+
     def test_refuses_an_empty_file(self):
         src = os.path.join(self.root, "wave.csv")
         with open(src, "w", encoding="utf-8", newline="") as handle:

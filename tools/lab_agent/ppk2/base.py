@@ -34,6 +34,9 @@ PPK2_FIXTURE = "ppk2"
 SAMPLE_RATE_HZ = 100_000
 SAMPLE_BYTES = 4
 
+#: Digital inputs the frame carries (D0..D7, bit 0 of the logic byte is D0).
+DIGITAL_CHANNELS = 8
+
 #: Source voltage limits; outside them the device clamps without saying so.
 SOURCE_MIN_MV = 800
 SOURCE_MAX_MV = 5000
@@ -176,6 +179,12 @@ class Capture:
     it); the service computes every public number from this one series, so two
     backends differ at most in the samples, never in the summary's definition.
 
+    ``logic`` is one byte per sample, bit n being channel Dn, taken from the
+    same frames as ``samples``. A backend that cannot decode the digital
+    inputs reports ``None`` instead of a byte of zeros: the two cases differ
+    to a suite (no channel vs. a channel that stayed low), and the service
+    must not write an artifact that pretends otherwise.
+
     ``dropped`` is tri-state. ``False`` means no counter jump was detected,
     ``True`` that the counter skipped (frames were lost between the device and
     the host), and ``None`` that the firmware carries no counter, so nothing
@@ -188,6 +197,7 @@ class Capture:
     elapsed_s: float
     sample_rate_hz: int
     meta: Mapping[str, Any]
+    logic: Optional["np.ndarray"] = None
     dropped: Optional[bool] = None
 
 
