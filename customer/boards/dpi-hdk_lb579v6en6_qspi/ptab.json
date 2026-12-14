@@ -1,0 +1,82 @@
+[
+    {"version": "2"},
+    {
+        "mem": "flash1",
+        "base": "0x10000000",
+        "regions": [
+            {
+                "offset": "0x00020000",
+                "max_size": "0x00400000",
+                "tags": [
+                    "HCPU_FLASH_CODE"
+                ],
+                "name": "main",
+                "type": ["app_img", "app_exec"]
+            },
+            {
+                "offset": "0x00420000",
+                "max_size": "0x00060000",
+                "name": "dfu",
+                "type": ["app_img", "app_exec"],
+                "tags": [
+                    "DFU_FLASH_CODE"
+                ]
+            },
+            {
+                "offset": "0x00480000",
+                "max_size": "0x00120000",
+                "tags": [
+                    "DFU_DOWNLOAD_REGION"
+                ]
+            },
+            {
+                "offset": "0x005A0000",
+                "max_size": "0x00250000",
+                "name": "fs_root",
+                "tags": [
+                    "FS_REGION"
+                ]
+            },
+            {
+                "offset": "0x007F0000",
+                "max_size": "0x00004000",
+                "tags": [
+                    "KVDB_DFU_REGION"
+                ]
+            },
+            {
+                "offset": "0x007F4000",
+                "max_size": "0x00004000",
+                "tags": [
+                    "KVDB_BLE_REGION"
+                ]
+            }
+        ]
+    },
+    {
+        "mem": "psram2",
+        "base": "0x62000000",
+        "regions": [
+            {
+                "offset": "0x00000000",
+                "max_size": "0x02000000",
+                "tags": [
+                    "PSRAM_DATA"
+                ]
+            }
+        ]
+    },
+    {
+        "mem": "hpsys_ram",
+        "base": "0x20000000",
+        "regions": [
+            {
+                "offset": "0x00000000",
+                "max_size": "0x0006FC00",
+                "tags": [
+                    "HCPU_RAM_DATA"
+                ]
+            }
+        ]
+    }
+]
