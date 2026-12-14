@@ -263,6 +263,20 @@ class TestService(ServiceTestCase):
         self.assertEqual(payload["expected_samples"], 250)
         self.assertEqual(payload["samplerate"], 1000)
 
+    def test_capabilities_carry_the_binding_wiring(self):
+        # The runner labels an exported waveform from this map: only the
+        # binding knows that CH0 is the USB D+ line.
+        payload = self.make_service().capabilities()
+        self.assertEqual(
+            payload["wiring"], {"D0": "USB_DP", "D1": "USB_DM"}
+        )
+
+    def test_an_unwired_testbed_has_no_wiring(self):
+        service = LogicAnalyzerService(
+            UnsupportedLogicAnalyzer("not wired"), None, testbed_id="tb"
+        )
+        self.assertNotIn("wiring", service.capabilities())
+
     def test_a_second_arm_is_busy(self):
         service = self.make_service(FakeLaBackend(polls_running=1000))
         self.arm(service)
@@ -661,6 +675,10 @@ class ParseVcdTest(LabTestCase):
     """The VCD reader has to accept both VCD layouts sigrok-cli has emitted."""
 
     def _parse(self, text: str, request: ArmRequest):
+        """The edge arrays alone, which is what most cases here assert on."""
+        return self._parse_both(text, request)[0]
+
+    def _parse_both(self, text: str, request: ArmRequest):
         import tempfile
 
         from lab_agent.logic_analyzer.sigrok import _parse_vcd
@@ -740,8 +758,50 @@ class ParseVcdTest(LabTestCase):
             "#0  1!\n"
             "#100  0!\n"
         )
-        parsed = self._parse(text, self._request(("CH0",)))
+        parsed, levels = self._parse_both(text, self._request(("CH0",)))
         self.assertEqual(parsed["CH0"], [100])
+        self.assertEqual(levels, {"CH0": 1})
+
+    def test_the_starting_level_is_reported_with_the_edges(self):
+        # An edge list says when the level changed, not which phase it began
+        # in: these two signals have the same edges and opposite waveforms.
+        high_first = (
+            "$timescale 1 us $end\n"
+            "$var wire 1 ! CH0 $end\n"
+            "#0  1!\n"
+            "#100  0!\n"
+        )
+        low_first = high_first.replace("#0  1!", "#0  0!")
+        parsed, levels = self._parse_both(high_first, self._request(("CH0",)))
+        self.assertEqual(parsed["CH0"], [100])
+        self.assertEqual(levels, {"CH0": 1})
+        self.assertEqual(
+            self._parse_both(low_first, self._request(("CH0",)))[1],
+            {"CH0": 0},
+        )
+
+    def test_the_level_precedes_a_later_change_on_the_same_line(self):
+        # "#0 1! 0!": the channel's first value in file order is the level it
+        # started at; the second is the first edge.
+        text = (
+            "$timescale 1 us $end\n"
+            "$var wire 1 ! CH0 $end\n"
+            "#0  1! 0!\n"
+        )
+        parsed, levels = self._parse_both(text, self._request(("CH0",)))
+        self.assertEqual(parsed["CH0"], [0])
+        self.assertEqual(levels, {"CH0": 1})
+
+    def test_a_channel_with_no_value_has_no_level(self):
+        text = (
+            "$timescale 1 us $end\n"
+            "$var wire 1 ! CH0 $end\n"
+            "$var wire 1 \" CH1 $end\n"
+            "#0  0!\n"
+            "#100  1!\n"
+        )
+        _, levels = self._parse_both(text, self._request())
+        self.assertEqual(levels, {"CH0": 0})
 
     def test_multiline_header_block_body_is_not_read_as_value_changes(self):
         text = (

@@ -10,7 +10,10 @@ here: a 0.12 s capture at 48 MHz is 23 MB of VCD, and most tests only assert on
 edge counts and decoded annotations.
 
 The wire contract lives in ``docs/design/wip/logic-analyzer-fixture.md``; the
-agent-side implementation is ``tools/lab_agent/logic_analyzer/``.
+agent-side implementation is ``tools/lab_agent/logic_analyzer/``. Saving a
+capture as a file a person can open (Kingst VIS's ``.kvdat``, PulseView's
+``.sr``) is :mod:`sdk_test.la_file`, driven by :meth:`Capture.save_kvdat` and
+:meth:`Capture.save_srzip`.
 """
 
 from __future__ import annotations
@@ -177,6 +180,9 @@ class LogicAnalyzerCapabilities:
     trigger_modes: Tuple[str, ...] = field(default_factory=tuple)
     kingstvis_running: bool = False
     retention_days: Optional[int] = None
+    #: Binding wiring: device channel -> the signal it is probed to. Empty when
+    #: the agent predates it or the binding names no channels.
+    wiring: Mapping[str, str] = field(default_factory=dict)
 
     @classmethod
     def from_json(cls, payload: Mapping[str, Any]) -> "LogicAnalyzerCapabilities":
@@ -185,6 +191,12 @@ class LogicAnalyzerCapabilities:
             for entry in _sequence(payload.get("devices"))
             if isinstance(entry, Mapping)
         )
+        wiring = payload.get("wiring")
+        if not isinstance(wiring, Mapping):
+            # An agent of another version may report this differently; every
+            # other field here degrades to a default too, and a runner must
+            # not fail a capture over a label.
+            wiring = {}
         return cls(
             supported=bool(payload.get("supported", False)),
             reason=payload.get("reason"),
@@ -196,6 +208,10 @@ class LogicAnalyzerCapabilities:
             trigger_modes=_strings(payload.get("trigger_modes")),
             kingstvis_running=bool(payload.get("kingstvis_running", False)),
             retention_days=_optional_int(payload.get("retention_days")),
+            wiring={
+                str(channel): str(signal)
+                for channel, signal in wiring.items()
+            },
         )
 
 
@@ -396,6 +412,52 @@ class Capture(_Result):
             handle.write(data)
         return path
 
+    # -- files a human can open ----------------------------------------------
+
+    def to_capture(self) -> "CaptureData":
+        """Read the stored ``capture.npz`` into edges and starting levels.
+
+        Needs no numpy: the archive is walked by the standard library, so the
+        exporters work on a runner that has neither numpy nor access to the
+        analyzer's own machine. ``la_analysis`` is imported here rather than at
+        module level because it is a sibling package under ``tools/`` that the
+        CLI and the runner put on the path, not a module of ``sdk_test``.
+        """
+        from la_analysis import LaAnalysisError
+        from la_analysis import capture_from_npz
+
+        try:
+            return capture_from_npz(self.read_artifact("npz"))
+        except LaAnalysisError as exc:
+            raise LogicAnalyzerCaptureError(
+                f'capture "{self.token}" is not a readable archive: {exc}'
+            ) from exc
+
+    def save_kvdat(self, path: str) -> str:
+        """Write the capture as a Kingst VIS data file, and return the path.
+
+        Kingst VIS opens ``*.kvdat`` and nothing else -- a VCD or an srzip is
+        not in its Open dialog -- so this is how a capture reaches the vendor
+        tool.
+        """
+        from .la_file import save_kvdat
+
+        return save_kvdat(path, self.to_capture(), names=self._wiring())
+
+    def save_srzip(self, path: str) -> str:
+        """Write the capture as a sigrok session file, and return the path.
+
+        This is what PulseView opens. The runner writes it from the edges
+        rather than having sigrok-cli convert the VCD again.
+        """
+        from .la_file import save_srzip
+
+        return save_srzip(path, self.to_capture(), names=self._wiring())
+
+    def _wiring(self) -> Mapping[str, str]:
+        """The binding's ``CH0: USB_DP`` map, so the file labels the signal."""
+        return self._analyzer.wiring()
+
     def __repr__(self) -> str:  # pragma: no cover - diagnostics only
         return (
             f"Capture(token={self.token!r}, state={self.state!r}, "
@@ -425,12 +487,24 @@ class LogicAnalyzer:
         self._client = client
         self.testbed_id = testbed_id
         self._tokens: List[str] = []
+        self._wiring: Optional[Dict[str, str]] = None
 
     # -- capabilities --------------------------------------------------------
 
     def capabilities(self) -> LogicAnalyzerCapabilities:
         payload = self._call(self._client.la_capabilities, self.testbed_id)
         return LogicAnalyzerCapabilities.from_json(payload)
+
+    def wiring(self) -> Mapping[str, str]:
+        """The binding's device-channel -> signal-name map.
+
+        Asked once per session and remembered: the binding does not change
+        while a run is in progress, and a capability probe costs a device
+        enumeration on the agent (about ten seconds cold).
+        """
+        if self._wiring is None:
+            self._wiring = dict(self.capabilities().wiring)
+        return self._wiring
 
     def require_supported(self) -> None:
         capabilities = self.capabilities()

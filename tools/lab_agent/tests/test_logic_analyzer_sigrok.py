@@ -10,9 +10,11 @@ driver requires, and a ``--show`` that cannot describe the device.
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import unittest
+from unittest import mock
 
 from _support import LabTestCase
 
@@ -284,6 +286,158 @@ class ProbeTest(LabTestCase):
         payload = backend._probe()
         self.assertFalse(payload["supported"])
         self.assertIn("device busy", payload["reason"])
+
+
+class DeriveArchiveTest(LabTestCase):
+    """The NPZ ``derive()`` writes is what the file exporters replay.
+
+    ``meta.levels`` is the half of a capture an edge array cannot express: the
+    same four positions describe a signal and its inverse. Without it an
+    exported waveform starts low whatever the capture did.
+    """
+
+    def _derive(self, vcd_text, exit_code=0):
+        directory = self.mkdir("archive")
+        with open(os.path.join(directory, "capture.sr"), "wb") as handle:
+            handle.write(b"SRDATA")
+        backend = SigrokBackend(LaOptions(sigrok_cli="sigrok-cli"))
+
+        def fake_run(args):
+            vcd = args[args.index("-o") + 1]
+            with open(vcd, "w", encoding="utf-8") as output:
+                output.write(vcd_text)
+            return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+        backend._run = fake_run
+        request = ArmRequest(
+            channels=("CH0", "CH1"),
+            samplerate=1_000_000,
+            time_s=None,
+            samples=100,
+            trigger={},
+            decode=(),
+        )
+        handle = CaptureHandle(
+            process=FakeProcess(exit_code),
+            directory=directory,
+            request=request,
+            started_at=0.0,
+            log=None,
+        )
+        backend.derive(handle)
+        with open(os.path.join(directory, "capture.npz"), "rb") as handle_in:
+            return handle_in.read()
+
+    def test_the_archive_records_each_starting_level(self):
+        meta = json.loads(
+            _meta_of(
+                self._derive(
+                    "$timescale 1 us $end\n"
+                    "$var wire 1 ! CH0 $end\n"
+                    "$var wire 1 \" CH1 $end\n"
+                    "#0  1! 0\"\n"
+                    "#100  0! 0\"\n"
+                )
+            )
+        )
+        self.assertEqual(meta["levels"], {"CH0": 1, "CH1": 0})
+        self.assertEqual(meta["samplerate"], 1_000_000)
+        self.assertEqual(meta["samples"], 100)
+
+    def test_a_channel_the_capture_never_mentions_has_no_level(self):
+        meta = json.loads(
+            _meta_of(
+                self._derive(
+                    "$timescale 1 us $end\n"
+                    "$var wire 1 ! CH0 $end\n"
+                    "$var wire 1 \" CH1 $end\n"
+                    "#0  0!\n"
+                    "#100  1!\n"
+                )
+            )
+        )
+        self.assertEqual(meta["levels"], {"CH0": 0})
+
+    def test_the_edges_survive_the_archive(self):
+        import io
+        import zipfile
+
+        data = self._derive(
+            "$timescale 1 us $end\n"
+            "$var wire 1 ! CH0 $end\n"
+            "#0  1!\n"
+            "#100  0!\n"
+        )
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            self.assertIn("pos_CH0.npy", archive.namelist())
+
+
+def _meta_of(npz_bytes):
+    """The ``meta`` string of an NPZ, without numpy."""
+    import io
+    import zipfile
+
+    with zipfile.ZipFile(io.BytesIO(npz_bytes)) as archive:
+        blob = archive.read("meta.npy")
+    # magic, version, 2-byte header length, the header, then UTF-32-LE text.
+    length = int.from_bytes(blob[8:10], "little")
+    return blob[10 + length:].decode("utf-32-le").rstrip("\x00")
+
+
+class StartCommandTest(LabTestCase):
+    """``start`` asks for a sample count, not a millisecond duration.
+
+    ``--time`` takes whole milliseconds while ``meta.samples`` is computed from
+    the exact seconds, so a duration like 0.0129 s captured 13 ms of samples
+    and declared 12900: an edge in the overshoot then sat past the end that
+    both exporters check against.
+    """
+
+    def _start(self, **request):
+        directory = self.mkdir("start")
+        backend = SigrokBackend(LaOptions(sigrok_cli="sigrok-cli"))
+        backend.capabilities = lambda: {
+            "supported": True,
+            "devices": [{"driver": "kingst-la2016", "conn": None}],
+            "kingstvis_running": False,
+        }
+        backend._exe = lambda: "sigrok-cli"
+        started = []
+
+        class _Process:
+            def poll(self):
+                return 0
+
+        handle = None
+        with mock.patch(
+            "lab_agent.logic_analyzer.sigrok.subprocess.Popen",
+            side_effect=lambda args, **kwargs: started.append(args) or _Process(),
+        ):
+            handle = backend.start(
+                ArmRequest(
+                    channels=("CH0",),
+                    samplerate=1_000_000,
+                    time_s=request.get("time_s"),
+                    samples=request.get("samples"),
+                    trigger={},
+                    decode=(),
+                ),
+                directory,
+            )
+        # start() opened the capture log; let the temp tree be removed on Windows.
+        self.addCleanup(handle.log.close)
+        return started[0]
+
+    def test_a_duration_becomes_a_sample_count(self):
+        args = self._start(time_s=0.0129)
+        self.assertNotIn("--time", args)
+        # 0.0129 s at 1 MHz, rounded the same way meta.samples is.
+        self.assertEqual(args[args.index("--samples") + 1], "12900")
+
+    def test_an_explicit_sample_count_is_passed_through(self):
+        args = self._start(samples=4200)
+        self.assertNotIn("--time", args)
+        self.assertEqual(args[args.index("--samples") + 1], "4200")
 
 
 class DeriveSummaryTest(LabTestCase):

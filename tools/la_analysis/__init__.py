@@ -5,12 +5,15 @@
 A suite that needs a number rather than a picture reads the ``capture.npz`` the
 agent derived from its sigrok capture, and asks this module for it: edge
 intervals, periods, frequency and duty cycle. The archive carries edge sample
-positions only, never the level the signal started at, so a method that must
-know which phase is high takes that from the caller.
+positions and, since the export work, the level each channel started at; the
+edge positions alone cannot say which phase a signal began in, so a method that
+must know which one is high either reads :attr:`CaptureData.levels` or takes
+that from the caller.
 
-numpy is imported inside :meth:`CaptureData.load` rather than at module level:
-the package must stay importable, and its own tests runnable, on a machine that
-does not have numpy installed.
+numpy is imported inside the loaders rather than at module level: the package
+must stay importable, and its own tests runnable, on a machine that does not
+have numpy installed. :func:`capture_from_npz` reads the same archive with the
+standard library alone, which is the path the file exporters use.
 
 When the edges do not support an answer, the methods return an empty tuple,
 ``0.0`` or ``None``; they never extrapolate one.
@@ -21,14 +24,20 @@ from __future__ import annotations
 import json
 import statistics
 import zipfile
+import zlib
 from dataclasses import dataclass
+from dataclasses import field
 from typing import Any
+from typing import Dict
 from typing import Mapping
 from typing import Optional
 from typing import Tuple
 
 #: Prefix the agent gives the per-channel edge arrays in the NPZ.
 _EDGE_PREFIX = "pos_"
+
+#: The suffix ``np.save``/``np.savez`` give each array inside the archive.
+_NPY_SUFFIX = ".npy"
 
 
 class LaAnalysisError(Exception):
@@ -57,21 +66,37 @@ def _edge_positions(
             f"channel {channel!r} edge positions are not a 1-D integer array: "
             f"{path}"
         )
-    positions = tuple(int(value) for value in values)
-    previous = -1
-    for position in positions:
-        if position < 0:
+    return _checked_positions(channel, tuple(int(value) for value in values), path)
+
+
+def _levels(value: Any, path: str) -> Dict[str, int]:
+    """Decode ``meta["levels"]``: channel name -> the level it started at.
+
+    A capture written before that key existed has no ``levels``; that is an
+    older file rather than a damaged one, so it yields an empty map. A present
+    but malformed map is refused: a level of ``2`` or ``"high"`` would make
+    every replay of the edges meaningless.
+    """
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise LaAnalysisError(
+            f"capture metadata has a non-object levels map: {path}"
+        )
+    levels: Dict[str, int] = {}
+    for channel, level in value.items():
+        if isinstance(level, bool) or not isinstance(level, int):
             raise LaAnalysisError(
-                f"channel {channel!r} has a negative edge position "
-                f"{position}: {path}"
+                f"channel {channel!r} has a non-integer starting level "
+                f"{level!r}: {path}"
             )
-        if position <= previous:
+        if level not in (0, 1):
             raise LaAnalysisError(
-                f"channel {channel!r} edge positions are not strictly "
-                f"increasing at {position}: {path}"
+                f"channel {channel!r} has a starting level {level}, "
+                f"not 0 or 1: {path}"
             )
-        previous = position
-    return positions
+        levels[str(channel)] = level
+    return levels
 
 
 def _meta_int(meta: Mapping[str, Any], key: str, path: str) -> int:
@@ -104,11 +129,16 @@ class CaptureData:
     #: Number of samples the capture holds.
     samples: int
     #: The decoded ``meta`` JSON object (``samplerate``, ``samples``,
-    #: ``channels``, ``trigger``), kept whole for suites that need the rest.
+    #: ``channels``, ``trigger``, ``levels``), kept whole for suites that need
+    #: the rest.
     meta: Mapping[str, Any]
     #: Channel name -> edge sample positions, in capture order. Channels the
     #: capture has no ``pos_*`` array for are absent.
     edges: Mapping[str, Tuple[int, ...]]
+    #: Channel name -> the level it started at, from ``meta["levels"]``.
+    #: A capture written before that key existed has none, and then this is
+    #: empty rather than a fabricated level 0 for every channel.
+    levels: Mapping[str, int] = field(default_factory=dict)
 
     @classmethod
     def load(cls, path: str) -> "CaptureData":
@@ -178,7 +208,22 @@ class CaptureData:
             samples=samples,
             meta=meta,
             edges=edges,
+            levels=_levels(meta.get("levels"), path),
         )
+
+    def initial_level(
+        self, channel: str, *, default: Optional[int] = None
+    ) -> Optional[int]:
+        """The level ``channel`` started at, or ``default`` when unknown.
+
+        ``None`` (absent a ``default``) when the capture does not record it:
+        an edge list with no first level cannot be replayed, and guessing 0
+        would silently invert every waveform that started high. A channel the
+        capture has no edge array for is unknown in the same way.
+        """
+        if channel not in self.edges:
+            return default
+        return self.levels.get(channel, default)
 
     @property
     def duration_s(self) -> float:
@@ -260,3 +305,208 @@ class CaptureData:
             return None
         high = paired[0::2] if high_first else paired[1::2]
         return sum(high) / total
+
+
+# -- reading a capture without numpy -----------------------------------------
+
+
+def capture_from_npz(data: bytes) -> CaptureData:
+    """Read a ``capture.npz`` from its bytes, using only the standard library.
+
+    The file exporters (``tools/sdk_test/la_file.py``) run on a runner that may
+    have no numpy, so this walks the archive itself rather than loading it. An
+    NPZ is a ZIP whose members are ``.npy`` files, and the two shapes the agent
+    writes -- a 0-d string array for ``meta`` and a 1-D integer array per
+    ``pos_<channel>`` -- are readable in a few lines. Any other shape is
+    refused instead of guessed at, as on every other path into this module.
+
+    Raises :class:`LaAnalysisError` for the same reasons
+    :meth:`CaptureData.load` does.
+    """
+    import io
+
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(data))
+    except (OSError, zipfile.BadZipFile) as exc:
+        raise LaAnalysisError(f"not a readable capture archive: {exc}") from exc
+
+    # Every failure of the reader is a LaAnalysisError, including the ones the
+    # standard library raises on its own: a damaged deflate stream is a
+    # zlib.error, a bad CRC a BadZipFile, both raised from read() rather than
+    # from ZipFile(), and the caller catches only this class.
+    try:
+        with archive:
+            members = archive.namelist()
+            if f"meta{_NPY_SUFFIX}" not in members:
+                raise LaAnalysisError("the capture archive has no meta array")
+            meta_text = _npy_text(archive.read(f"meta{_NPY_SUFFIX}"))
+            edges: Dict[str, Tuple[int, ...]] = {}
+            for name in members:
+                if not name.startswith(_EDGE_PREFIX):
+                    continue
+                if not name.endswith(_NPY_SUFFIX):
+                    continue
+                channel = name[len(_EDGE_PREFIX):-len(_NPY_SUFFIX)]
+                edges[channel] = _npy_positions(archive.read(name), channel)
+    except (OSError, zipfile.BadZipFile, zlib.error) as exc:
+        raise LaAnalysisError(f"not a readable capture archive: {exc}") from exc
+
+    try:
+        meta = json.loads(meta_text)
+    except (TypeError, ValueError) as exc:
+        raise LaAnalysisError(f"capture metadata is not JSON: {exc}") from exc
+    if not isinstance(meta, dict):
+        raise LaAnalysisError("capture metadata is not a JSON object")
+    samplerate = _meta_int(meta, "samplerate", "archive")
+    samples = _meta_int(meta, "samples", "archive")
+    if samplerate <= 0:
+        raise LaAnalysisError(f"capture sample rate must be positive: {samplerate}")
+    if samples < 0:
+        raise LaAnalysisError(
+            f"capture sample count must not be negative: {samples}"
+        )
+    return CaptureData(
+        samplerate=samplerate,
+        samples=samples,
+        meta=meta,
+        edges=edges,
+        levels=_levels(meta.get("levels"), "archive"),
+    )
+
+
+def _npy_text(blob: bytes) -> str:
+    """The string held by the 0-d ``<U…`` array ``np.savez`` writes for ``meta``."""
+    shape, dtype, body = _npy_array(blob)
+    if dtype.letter != "U" or shape != ():
+        raise LaAnalysisError(
+            f"capture metadata is not a string array: {dtype} {shape}"
+        )
+    if len(body) != dtype.itemsize:
+        raise LaAnalysisError("capture metadata array is truncated")
+    # np.asarray(str) stores one fixed-width UTF-32-LE string.
+    return body.decode("utf-32-le", errors="replace").rstrip("\x00")
+
+
+def _npy_positions(blob: bytes, channel: str) -> Tuple[int, ...]:
+    """The plain ints of one ``pos_<channel>`` array, order checked."""
+    shape, dtype, body = _npy_array(blob)
+    if dtype.letter not in "iu" or len(shape) != 1:
+        raise LaAnalysisError(
+            f"channel {channel!r} edge positions are not a 1-D integer array "
+            f"in the archive: {dtype} {shape}"
+        )
+    if len(body) != shape[0] * dtype.itemsize:
+        raise LaAnalysisError(
+            f"channel {channel!r} edge array is truncated in the archive"
+        )
+    return _checked_positions(
+        channel,
+        tuple(
+            int.from_bytes(
+                body[start: start + dtype.itemsize],
+                "little",
+                signed=dtype.letter == "i",
+            )
+            for start in range(0, len(body), dtype.itemsize)
+        ),
+        "archive",
+    )
+
+
+@dataclass(frozen=True)
+class _DType:
+    """The slice of a numpy dtype descriptor this reader needs."""
+
+    descr: str
+
+    def __str__(self) -> str:
+        return self.descr
+
+    @property
+    def itemsize(self) -> int:
+        """Bytes per element: a ``U`` string is UTF-32, everything else is as written."""
+        digits = self.descr.lstrip("<>=|")[1:]
+        try:
+            width = int(digits)
+        except ValueError:
+            raise LaAnalysisError(
+                f"capture array dtype {self.descr!r} has no element width"
+            ) from None
+        # A ``U`` descriptor counts characters; numpy stores four bytes each.
+        return 4 * width if self.letter == "U" else width
+
+    @property
+    def letter(self) -> str:
+        """``"u"``, ``"i"`` or ``"U"``; anything else is refused."""
+        letter = self.descr.lstrip("<>=|")[0]
+        if letter not in "uiU":
+            raise LaAnalysisError(
+                f"unsupported capture array dtype {self.descr!r}"
+            )
+        return letter
+
+
+def _npy_array(blob: bytes) -> Tuple[Tuple[int, ...], "_DType", bytes]:
+    """Split one ``.npy`` member into shape, dtype and body bytes.
+
+    numpy fixes the preamble: the magic, a major version that says whether the
+    header length is two or four bytes, then the header as a Python dict
+    literal. It is parsed as data (``ast.literal_eval``), never evaluated,
+    because the archive came from another machine.
+    """
+    import ast
+
+    if blob[:6] != b"\x93NUMPY":
+        raise LaAnalysisError("a capture array is not a .npy file")
+    if len(blob) < 10:
+        raise LaAnalysisError("a capture array is shorter than its preamble")
+    major = blob[6]
+    if major == 1:
+        length, start = int.from_bytes(blob[8:10], "little"), 10
+    elif major in (2, 3):
+        length, start = int.from_bytes(blob[8:12], "little"), 12
+    else:
+        raise LaAnalysisError(f"unsupported .npy version {major}")
+    try:
+        header = ast.literal_eval(blob[start: start + length].decode("latin-1"))
+    except (SyntaxError, ValueError) as exc:
+        raise LaAnalysisError(
+            f"a capture array has an unreadable header: {exc}"
+        ) from exc
+    if not isinstance(header, dict):
+        raise LaAnalysisError("a capture array header is not a mapping")
+    descr = header.get("descr")
+    shape = header.get("shape")
+    if not isinstance(descr, str) or not isinstance(shape, tuple):
+        raise LaAnalysisError(
+            "a capture array header lacks a plain descr or shape"
+        )
+    dtype = _DType(descr)
+    dtype.letter  # Refuse an unsupported letter before the caller indexes it.
+    if dtype.descr.startswith(">"):
+        # The agent writes native little-endian arrays; a big-endian one means
+        # someone re-encoded the archive, and half-reading it would be worse.
+        raise LaAnalysisError(
+            f"big-endian capture array dtype {descr!r} is not what the agent writes"
+        )
+    return tuple(shape), dtype, blob[start + length:]
+
+
+def _checked_positions(
+    channel: str, positions: Tuple[int, ...], where: str
+) -> Tuple[int, ...]:
+    """Refuse negative or non-increasing positions, wherever they were read."""
+    previous = -1
+    for position in positions:
+        if position < 0:
+            raise LaAnalysisError(
+                f"channel {channel!r} has a negative edge position "
+                f"{position}: {where}"
+            )
+        if position <= previous:
+            raise LaAnalysisError(
+                f"channel {channel!r} edge positions are not strictly "
+                f"increasing at {position}: {where}"
+            )
+        previous = position
+    return positions

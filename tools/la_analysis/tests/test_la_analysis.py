@@ -18,12 +18,14 @@ by trusting the source to stay as it is.
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 
 try:
     import numpy as np
@@ -41,6 +43,7 @@ if TOOLS_DIR not in sys.path:
 
 import la_analysis
 from la_analysis import CaptureData
+from la_analysis import capture_from_npz
 from la_analysis import LaAnalysisError
 
 
@@ -475,6 +478,185 @@ class CaptureDataTest(_TestCase):
         with self.assertRaises(LaAnalysisError) as caught:
             CaptureData.load(path)
         self.assertIn("not a 1-D integer array", str(caught.exception))
+
+
+def _corrupt_member(path: str, offset: int, *, compress: bool = False) -> bytes:
+    """Flip one byte inside ``pos_CH0.npy``, leaving the archive readable.
+
+    ``offset`` is into the member's stored data: a few bytes in keeps the
+    header and the CRCs structurally intact, while the first bytes of a
+    deflated stream are its block header, which decompresses to garbage.
+    """
+    with open(path, "rb") as handle:
+        raw = handle.read()
+    source = zipfile.ZipFile(io.BytesIO(raw))
+    members = {name: source.read(name) for name in source.namelist()}
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(
+        buffer, "w", zipfile.ZIP_DEFLATED if compress else zipfile.ZIP_STORED
+    ) as archive:
+        for name, payload in members.items():
+            archive.writestr(name, payload)
+    data = bytearray(buffer.getvalue())
+    info = zipfile.ZipFile(io.BytesIO(bytes(data))).getinfo("pos_CH0.npy")
+    data[info.header_offset + 30 + len(info.filename) + offset] ^= 0xFF
+    return bytes(data)
+
+
+def _string_member(text: str) -> bytes:
+    """A 0-d ``<U`` ``.npy`` holding ``text``, as ``np.asarray(str)`` writes."""
+    header = "{'descr': '<U%d', 'fortran_order': False, 'shape': (), }" % len(text)
+    padded = header + " " * ((64 - (10 + len(header) + 1) % 64) % 64) + "\n"
+    return (
+        b"\x93NUMPY\x01\x00"
+        + len(padded).to_bytes(2, "little")
+        + padded.encode("latin-1")
+        + text.encode("utf-32-le")
+    )
+
+
+class StartingLevelTest(CaptureDataTest):
+    """The level each channel began at, and the refusal of a nonsense one."""
+
+    def test_levels_are_read_from_the_metadata(self) -> None:
+        meta = dict(DEFAULT_META, levels={"CH0": 1, "CH1": 0})
+
+        data = self.load(meta, edges={"CH0": (1,), "CH1": (2,)})
+
+        self.assertEqual(data.levels, {"CH0": 1, "CH1": 0})
+        self.assertEqual(data.initial_level("CH0"), 1)
+        self.assertEqual(data.initial_level("CH1"), 0)
+
+    def test_a_capture_without_levels_reports_none(self) -> None:
+        # Archives written before the key existed are older, not damaged.
+        data = self.load(edges={"CH0": (1,)})
+
+        self.assertEqual(data.levels, {})
+        self.assertIsNone(data.initial_level("CH0"))
+
+    def test_a_channel_with_no_edges_has_no_level(self) -> None:
+        data = self.load(edges={"CH0": (1,)})
+
+        self.assertIsNone(data.initial_level("CH9"))
+        self.assertEqual(data.initial_level("CH9", default=0), 0)
+
+    def test_a_level_other_than_zero_or_one_is_refused(self) -> None:
+        for level in (2, -1, "high", True, None):
+            with self.subTest(level=level):
+                meta = dict(DEFAULT_META, levels={"CH0": level})
+                with self.assertRaises(LaAnalysisError):
+                    self.load(meta, edges={"CH0": (1,)})
+
+    def test_a_non_object_levels_map_is_refused(self) -> None:
+        meta = dict(DEFAULT_META, levels=[1, 0])
+
+        with self.assertRaises(LaAnalysisError):
+            self.load(meta, edges={"CH0": (1,)})
+
+
+class StdlibReaderTest(CaptureDataTest):
+    """``capture_from_npz`` reads what numpy wrote, without numpy."""
+
+    def test_it_agrees_with_the_numpy_loader(self) -> None:
+        edges = {"CH0": ASYMMETRIC, "CH1": ()}
+        path = self.save_npz(
+            dict(DEFAULT_META, levels={"CH0": 1}), edges=edges
+        )
+        with open(path, "rb") as handle:
+            data = capture_from_npz(handle.read())
+        loaded = CaptureData.load(path)
+
+        self.assertEqual(data.samplerate, loaded.samplerate)
+        self.assertEqual(data.samples, loaded.samples)
+        self.assertEqual(data.edges, loaded.edges)
+        self.assertEqual(data.levels, loaded.levels)
+
+    def test_it_refuses_bytes_that_are_not_an_archive(self) -> None:
+        with self.assertRaises(LaAnalysisError):
+            capture_from_npz(b"not a zip file")
+
+    def test_it_refuses_an_archive_without_meta(self) -> None:
+        path = os.path.join(self.root, "no_meta.npz")
+        np.savez(path, pos_CH0=np.asarray((1,), dtype=np.uint64))
+        with open(path, "rb") as handle:
+            with self.assertRaises(LaAnalysisError) as caught:
+                capture_from_npz(handle.read())
+        self.assertIn("meta", str(caught.exception))
+
+    def test_it_refuses_edges_that_go_backwards(self) -> None:
+        path = self.save_npz(edges={"CH0": (5, 4)})
+        with open(path, "rb") as handle:
+            with self.assertRaises(LaAnalysisError):
+                capture_from_npz(handle.read())
+
+    def test_it_refuses_a_float_edge_array(self) -> None:
+        path = os.path.join(self.root, "floats.npz")
+        np.savez(
+            path,
+            meta=np.asarray(json.dumps(DEFAULT_META)),
+            pos_CH0=np.asarray((1.5, 2.5)),
+        )
+        with open(path, "rb") as handle:
+            with self.assertRaises(LaAnalysisError):
+                capture_from_npz(handle.read())
+
+    def test_it_reads_a_capture_with_no_levels(self) -> None:
+        path = self.save_npz(edges={"CH0": (1,)})
+        with open(path, "rb") as handle:
+            data = capture_from_npz(handle.read())
+        self.assertEqual(data.levels, {})
+
+    def test_it_refuses_non_strict_integer_metadata(self) -> None:
+        # Same rule as CaptureData.load(): no truncation of 1.9, no True as 1,
+        # and no OverflowError escaping for the infinity of 1e309.
+        for field in ("samplerate", "samples"):
+            for raw in ("1.9", "-0.5", "true", "false", "1e309", "null", '"7"'):
+                with self.subTest(field=field, raw=raw):
+                    base = dict(DEFAULT_META)
+                    base[field] = "__RAW__"
+                    meta_text = json.dumps(base).replace('"__RAW__"', raw)
+                    path = self.save_npz(meta=meta_text)
+                    with open(path, "rb") as handle:
+                        with self.assertRaises(LaAnalysisError):
+                            capture_from_npz(handle.read())
+
+    def test_a_damaged_archive_is_a_analysis_error(self) -> None:
+        # The archive comes from another machine, and the caller only catches
+        # LaAnalysisError: a CRC mismatch, a broken deflate stream, a stub .npy
+        # and a width-less dtype must all arrive as that class, not as the
+        # standard library's own exception.
+        stubs = {
+            "not a zip": b"\x93NUMPY" + b"\x00" * 32,
+            "short npy": b"PK\x05\x06" + b"\x00" * 18,
+            "crc": _corrupt_member(self.save_npz(edges={"CH0": (1, 2)}), 20),
+            # The first bytes of a deflate stream are the code lengths, so a
+            # flip there is zlib.error rather than the CRC check's BadZipFile.
+            "deflate": _corrupt_member(
+                self.save_npz(edges={"CH0": (1, 2)}), 0, compress=True
+            ),
+        }
+        for name, payload in stubs.items():
+            with self.subTest(name=name):
+                with self.assertRaises(LaAnalysisError):
+                    capture_from_npz(payload)
+
+    def test_a_dtype_without_a_width_is_refused(self) -> None:
+        path = os.path.join(self.root, "nowidth.npz")
+        # A hand-made member whose header claims descr '<u' (no width).
+        header = "{'descr': '<u', 'fortran_order': False, 'shape': (2,), }"
+        padded = header + " " * ((64 - (10 + len(header) + 1) % 64) % 64) + "\n"
+        member = (
+            b"\x93NUMPY\x01\x00"
+            + len(padded).to_bytes(2, "little")
+            + padded.encode("latin-1")
+            + b"\x01\x00"
+        )
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr("meta.npy", _string_member(json.dumps(DEFAULT_META)))
+            archive.writestr("pos_CH0.npy", member)
+        with open(path, "rb") as handle:
+            with self.assertRaises(LaAnalysisError):
+                capture_from_npz(handle.read())
 
 
 class ImportWithoutNumpyTest(unittest.TestCase):

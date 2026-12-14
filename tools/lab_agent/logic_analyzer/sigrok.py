@@ -366,7 +366,14 @@ class SigrokBackend:
         if request.samples is not None:
             args += ["--samples", str(request.samples)]
         else:
-            args += ["--time", str(max(1, int(round((request.time_s or 0) * 1000))))]
+            # Sampled by count rather than `--time`: that option takes whole
+            # milliseconds, so 0.0129 s would capture 13 ms while `meta.samples`
+            # says 12900, and an edge in the last 100 samples would then sit
+            # past the capture's declared end.
+            args += [
+                "--samples",
+                str(max(1, int(round((request.time_s or 0) * request.samplerate)))),
+            ]
         log_path = os.path.join(directory, "capture.log")
         log = open(log_path, "w", encoding="utf-8", errors="replace")
         try:
@@ -423,7 +430,7 @@ class SigrokBackend:
             raise LogicAnalyzerCaptureFailed(
                 f"sigrok-cli could not read the capture: {result.stderr}"
             )
-        parsed = _parse_vcd(vcd, handle.request)
+        parsed, levels = _parse_vcd(vcd, handle.request)
         samples = expected_samples(handle.request)
         summary = {
             "samplerate": handle.request.samplerate,
@@ -445,6 +452,9 @@ class SigrokBackend:
             "samples": samples,
             "channels": list(handle.request.channels),
             "trigger": dict(handle.request.trigger),
+            # Needed to replay the edges: an edge array alone says when the
+            # level changed, not which phase it started in.
+            "levels": levels,
         }
         arrays = {
             f"pos_{channel}": np.asarray(positions, dtype=np.uint64)
@@ -614,18 +624,27 @@ _UNIT_SECONDS = {
 }
 
 
-def _parse_vcd(path: str, request: ArmRequest) -> Dict[str, List[int]]:
-    """Edge sample positions per channel, parsed from sigrok's VCD.
+def _parse_vcd(
+    path: str, request: ArmRequest
+) -> Tuple[Dict[str, List[int]], Dict[str, int]]:
+    """Edge sample positions and starting level per channel, from sigrok's VCD.
 
     The timescale is read from the file: sigrok emits the coarsest unit that
     keeps its timestamps integral (1 us at 1 MHz, 1 ns or 1 ps at higher
     rates), so assuming picoseconds would misplace every edge.
+
+    The starting level is returned with the edges because an edge list alone
+    cannot be replayed into a waveform: the same four positions describe one
+    signal and its inverse. It is the channel's first value in the file, which
+    is what every later edge is relative to. A channel the VCD never mentions
+    is absent from both mappings rather than invented as level 0.
     """
     factor = 1e-6
     timescale_seen = False
     ids: Dict[str, str] = {}
     values: Dict[str, str] = {}
     positions: Dict[str, List[int]] = {}
+    levels: Dict[str, int] = {}
     now = 0
     in_ignored_block = False
     with open(path, "r", encoding="utf-8", errors="replace") as handle:
@@ -683,7 +702,9 @@ def _parse_vcd(path: str, request: ArmRequest) -> Dict[str, List[int]]:
                 values[channel] = value
                 # The first value establishes the initial level; an edge is a
                 # change from a level already observed, not the first sample.
-                if previous is not None and previous != value:
+                if previous is None:
+                    levels[channel] = int(value)
+                elif previous != value:
                     seconds = now * factor
                     positions[channel].append(
                         int(round(seconds * request.samplerate))
@@ -693,7 +714,7 @@ def _parse_vcd(path: str, request: ArmRequest) -> Dict[str, List[int]]:
             f"the VCD at {path} has no $timescale, so its timestamps cannot "
             "be converted to sample positions"
         )
-    return positions
+    return positions, levels
 
 
 _ANNOTATION = re.compile(r"^(\d+)-(\d+)\s+(.*)$")

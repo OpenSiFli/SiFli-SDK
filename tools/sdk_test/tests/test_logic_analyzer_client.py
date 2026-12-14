@@ -12,12 +12,14 @@ bounded chunks, and that the fixture name is reserved for the framework.
 from __future__ import annotations
 
 import base64
+import io
 import json
 import os
 import subprocess
 import sys
 import threading
 import unittest
+import zipfile
 from http.server import BaseHTTPRequestHandler
 from http.server import ThreadingHTTPServer
 from unittest import mock
@@ -196,6 +198,16 @@ def names(client):
 
 
 class TestCapabilities(SdkTestCase):
+    def test_a_wiring_of_another_shape_degrades_to_none(self):
+        # The agent and the runner may be at different versions; a label map
+        # the runner cannot read must not fail a capture.
+        for wiring in (["CH0"], "CH0", 5, None):
+            with self.subTest(wiring=wiring):
+                client = FakeLaClient()
+                client.capabilities_payload = dict(CAPABILITIES, wiring=wiring)
+                capabilities = LogicAnalyzer(client, TESTBED).capabilities()
+                self.assertEqual(dict(capabilities.wiring), {})
+
     def test_decodes_the_documented_payload(self):
         capabilities = LogicAnalyzer(FakeLaClient(), TESTBED).capabilities()
         self.assertTrue(capabilities.supported)
@@ -494,6 +506,118 @@ class TestArtifacts(SdkTestCase):
         capture = LogicAnalyzer(client, TESTBED).wait("tok-1")
         with self.assertRaises(LogicAnalyzerBadRequest):
             capture.read_artifact("sr")
+
+
+class TestExports(SdkTestCase):
+    """``save_kvdat`` / ``save_srzip`` read the archive and name the signals."""
+
+    def _with_archive(self, client, edges, levels=None, samplerate=1_000_000,
+                      samples=100):
+        """Point the fake at an NPZ shaped like ``derive()`` writes."""
+        meta = {
+            "samplerate": samplerate,
+            "samples": samples,
+            "channels": sorted(edges),
+            "trigger": {},
+            "levels": dict(levels or {}),
+        }
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr("meta.npy", _npy_string(json.dumps(meta)))
+            for channel, positions in edges.items():
+                archive.writestr(
+                    f"pos_{channel}.npy",
+                    _npy_uint64(positions, samples),
+                )
+        client.artifact = buffer.getvalue()
+
+    def test_save_kvdat_writes_the_captures_channels(self):
+        client = FakeLaClient()
+        self._with_archive(client, {"CH0": (10, 20)}, levels={"CH0": 1})
+        capture = LogicAnalyzer(client, TESTBED).wait("tok-1")
+        path = os.path.join(self.root, "capture.kvdat")
+        self.assertEqual(capture.save_kvdat(path), path)
+        with open(path, "rb") as handle:
+            self.assertIn(b"kvdat\x00\x00\x00", handle.read())
+
+    def test_the_binding_wiring_names_the_signals(self):
+        client = FakeLaClient()
+        client.capabilities_payload = dict(
+            CAPABILITIES, wiring={"CH0": "USB_DP", "CH1": "USB_DM"}
+        )
+        self._with_archive(client, {"CH0": (10,), "CH1": (20,)})
+        capture = LogicAnalyzer(client, TESTBED).wait("tok-1")
+        path = os.path.join(self.root, "capture.kvdat")
+        capture.save_kvdat(path)
+        with open(path, "rb") as handle:
+            settings = handle.read().decode("utf-8", errors="replace")
+        self.assertIn("<chnShowName0>USB_DP</chnShowName0>", settings)
+        self.assertIn("<chnShowName1>USB_DM</chnShowName1>", settings)
+
+    def test_a_wiring_that_names_nothing_falls_back_to_the_channel(self):
+        client = FakeLaClient()
+        self._with_archive(client, {"CH2": (10,)})
+        capture = LogicAnalyzer(client, TESTBED).wait("tok-1")
+        path = os.path.join(self.root, "capture.kvdat")
+        capture.save_kvdat(path)
+        with open(path, "rb") as handle:
+            self.assertIn(b"<chnShowName2>CH2</chnShowName2>", handle.read())
+
+    def test_the_wiring_is_asked_for_once(self):
+        client = FakeLaClient()
+        analyzer = LogicAnalyzer(client, TESTBED)
+        analyzer.wiring()
+        analyzer.wiring()
+        self.assertEqual(
+            len([call for call in client.calls if call[0] == "capabilities"]), 1
+        )
+
+    def test_save_srzip_writes_a_sigrok_session(self):
+        client = FakeLaClient()
+        self._with_archive(client, {"CH0": (10,)}, levels={"CH0": 0}, samples=20)
+        capture = LogicAnalyzer(client, TESTBED).wait("tok-1")
+        path = os.path.join(self.root, "capture.sr")
+        capture.save_srzip(path)
+        with zipfile.ZipFile(path) as archive:
+            self.assertEqual(
+                set(archive.namelist()), {"version", "metadata", "logic-1-1"}
+            )
+
+    def test_an_unreadable_archive_is_a_capture_error(self):
+        client = FakeLaClient()
+        client.artifact = b"not an archive"
+        capture = LogicAnalyzer(client, TESTBED).wait("tok-1")
+        with self.assertRaises(LogicAnalyzerCaptureError):
+            capture.save_kvdat(os.path.join(self.root, "capture.kvdat"))
+        self.assertFalse(os.path.exists(os.path.join(self.root, "capture.kvdat")))
+
+
+def _npy_string(text):
+    """A 0-d ``<U`` ``.npy`` holding ``text``, as ``np.asarray(str)`` writes."""
+    body = text.encode("utf-32-le")
+    header = "{'descr': '<U%d', 'fortran_order': False, 'shape': (), }" % len(text)
+    padded = header + " " * ((64 - (10 + len(header) + 1) % 64) % 64) + "\n"
+    return (
+        b"\x93NUMPY\x01\x00"
+        + len(padded).to_bytes(2, "little")
+        + padded.encode("latin-1")
+        + body
+    )
+
+
+def _npy_uint64(values, samples):
+    """A 1-D ``<u8`` ``.npy`` of edge positions."""
+    header = (
+        "{'descr': '<u8', 'fortran_order': False, 'shape': (%d,), }"
+        % len(values)
+    )
+    padded = header + " " * ((64 - (10 + len(header) + 1) % 64) % 64) + "\n"
+    return (
+        b"\x93NUMPY\x01\x00"
+        + len(padded).to_bytes(2, "little")
+        + padded.encode("latin-1")
+        + b"".join(int(value).to_bytes(8, "little") for value in values)
+    )
 
 
 class TestClose(SdkTestCase):

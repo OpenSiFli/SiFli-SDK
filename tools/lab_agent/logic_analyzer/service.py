@@ -125,6 +125,10 @@ class LogicAnalyzerService:
         payload.setdefault("reason", None)
         if self.options is not None:
             payload["retention_days"] = self.options.retention_days
+            # The binding's channel -> signal-name map. A capture that is
+            # exported for a human to read should label CH0 as the signal it
+            # actually probed, and only the binding knows that.
+            payload["wiring"] = dict(self.options.channels)
         return payload
 
     # -- capture -------------------------------------------------------------
