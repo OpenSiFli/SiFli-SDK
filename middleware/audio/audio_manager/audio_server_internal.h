@@ -323,10 +323,4 @@ typedef struct
     audio_server_cmd_e      cmd;
 } audio_server_cmt_t;
 
-typedef struct
-{
-    uint8_t     priority;
-    uint16_t    can_mix_with;
-} audio_mix_policy_t;
-
 #endif

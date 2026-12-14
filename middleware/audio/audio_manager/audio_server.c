@@ -158,7 +158,7 @@ static const uint8_t g_fade_out_table[] =
  if could not mix, than check priority, if priority is same, then new audio suspend old audio
 */
 #if SOFTWARE_TX_MIX_ENABLE
-static const audio_mix_policy_t mix_policy[AUDIO_TYPE_NUMBER] =
+RT_WEAK const audio_mix_policy_t mix_policy[AUDIO_TYPE_NUMBER] =
 {
     [AUDIO_TYPE_BT_VOICE]      = {100, BT_VOICE_MIX_WITH},
     [AUDIO_TYPE_MODEM_VOICE]   = {94, MODEM_VOICE_MIX_WITH},
@@ -171,7 +171,7 @@ static const audio_mix_policy_t mix_policy[AUDIO_TYPE_NUMBER] =
     [AUDIO_TYPE_LOCAL_RING]    = {70, LOCAL_RING_MIX_WITH},
 };
 #else
-static const audio_mix_policy_t mix_policy[AUDIO_TYPE_NUMBER] =
+RT_WEAK const audio_mix_policy_t mix_policy[AUDIO_TYPE_NUMBER] =
 {
     [AUDIO_TYPE_BT_VOICE]      = {99, 0},
     [AUDIO_TYPE_BT_MUSIC]      = {11, 0},

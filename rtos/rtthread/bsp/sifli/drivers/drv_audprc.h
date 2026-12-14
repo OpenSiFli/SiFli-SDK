@@ -14,6 +14,11 @@
 
 #define MUTE_UNDER_MIN_VOLUME  (-256)
 
+extern uint32_t  g_music_eqValue[50];
+extern uint32_t  g_voice_eqValue[50];
+extern int8_t g_tel_vol_level[16];
+extern int8_t g_music_vol_level[16];
+
 typedef void (*dual_adc_rx_callback)(uint8_t channel_id, uint8_t *data, rt_size_t len);
 void rt_device_set_dual_rx_indicate(dual_adc_rx_callback func);
 

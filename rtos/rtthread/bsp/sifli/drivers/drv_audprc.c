@@ -45,19 +45,19 @@ static int g_pdm_volume = 8 + 48; // 0.5db unit
 */
 static const int8_t g_eq_version[20] = "default_bypass";
 static const char g_eq_code_ver[] = "1.0.9";
-int8_t g_adc_volume = 12;
-int8_t g_tel_max_vol = -2;
-int8_t g_tel_max_vol_level = 0;
-int8_t g_tel_vol_level[16] = {-36, -34, -32, -30, -28, -26, -24, -22, -20, -17, -14, -11, -10, -8, -6, -4};
+RT_WEAK int8_t g_adc_volume = 12;
+RT_WEAK int8_t g_tel_max_vol = -2;
+RT_WEAK int8_t g_tel_max_vol_level = 0;
+RT_WEAK int8_t g_tel_vol_level[16] = {-36, -34, -32, -30, -28, -26, -24, -22, -20, -17, -14, -11, -10, -8, -6, -4};
 
-int8_t g_music_max_vol = -2;
-int8_t g_music_max_vol_level = 0;
-int8_t g_music_vol_level[16] = {-55, -34, -32, -30, -28, -26, -24, -22, -20, -17, -14, -11, -10, -8, -6, -4};
+RT_WEAK int8_t g_music_max_vol = -2;
+RT_WEAK int8_t g_music_max_vol_level = 0;
+RT_WEAK int8_t g_music_vol_level[16] = {-55, -34, -32, -30, -28, -26, -24, -22, -20, -17, -14, -11, -10, -8, -6, -4};
 
-uint8_t  g_music_state = 10;
-uint8_t  g_voice_state = 10;
+RT_WEAK uint8_t  g_music_state = 10;
+RT_WEAK uint8_t  g_voice_state = 10;
 
-uint32_t  g_music_eqValue[50] =
+RT_WEAK uint32_t  g_music_eqValue[50] =
 {
     0x00200000, 0x0, 0x0, 0x0, 0x0,
     0x00200000, 0x0, 0x0, 0x0, 0x0,
@@ -71,7 +71,7 @@ uint32_t  g_music_eqValue[50] =
     0x00200000, 0x0, 0x0, 0x0, 0x0,
 };
 
-uint32_t g_voice_eqValue[50] =
+RT_WEAK uint32_t g_voice_eqValue[50] =
 {
     0x00200000, 0x0, 0x0, 0x0, 0x0,
     0x00200000, 0x0, 0x0, 0x0, 0x0,

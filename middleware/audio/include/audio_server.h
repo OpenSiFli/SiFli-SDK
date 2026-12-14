@@ -32,6 +32,12 @@ extern "C" {
 
 typedef struct
 {
+    uint8_t     priority;
+    uint16_t    can_mix_with;
+} audio_mix_policy_t;
+
+typedef struct
+{
     const uint8_t *data;
     uint32_t      data_len;
     uint32_t      reserved;
@@ -167,6 +173,8 @@ typedef enum
     AUDIO_DNLINK_TIME,
     AUDIO_TIME_MAX,
 } AUDIO_TIME_TYPE;
+
+extern const audio_mix_policy_t mix_policy[AUDIO_TYPE_NUMBER];
 
 void audio_tick_in(uint8_t type);
 void audio_tick_out(uint8_t type);
