@@ -21,23 +21,14 @@
 
 #include <dfs_posix.h>
 #include <dfs_fs.h>
-#include <fcntl.h>
-#include <sys/stat.h>
+#include "dfs_ramfs.h"
 
 #define MTP_SIMFS_ROOT_PATH "/"
 #define MTP_SIMFS_MOUNT_POINT "/"
-#define MTP_SIMFS_DEVICE_NAME "mtp_ram"
+#define MTP_SIMFS_FS_TYPE "ram"
 #define MTP_SIMFS_FILE_NAME "cherryusb.txt"
-#define MTP_SIMFS_FILE_CAPACITY (64U * 1024U)
+#define MTP_SIMFS_POOL_SIZE (64U * 1024U)
 #define MTP_SIMFS_BLOCK_SIZE 512U
-#define MTP_SIMFS_GEOMETRY_BLOCK_SIZE (MTP_SIMFS_BLOCK_SIZE)
-#define MTP_SIMFS_SECTOR_COUNT (MTP_SIMFS_FILE_CAPACITY / MTP_SIMFS_BLOCK_SIZE)
-
-struct mtp_simfs_device
-{
-    struct rt_device parent;
-    uint8_t *storage;
-};
 
 struct mtp_simfs_dir
 {
@@ -45,11 +36,10 @@ struct mtp_simfs_dir
     char path[DFS_PATH_MAX];
 };
 
-static struct mtp_simfs_device s_device;
 static struct mtp_simfs_dir s_dir;
-static uint8_t s_storage[MTP_SIMFS_FILE_CAPACITY];
-static bool s_device_registered;
+static struct dfs_ramfs *s_ramfs;
 static bool s_fs_mounted;
+static uint32_t s_pool[MTP_SIMFS_POOL_SIZE / sizeof(uint32_t)];
 
 static bool mtp_simfs_is_root_path(const char *path)
 {
@@ -130,7 +120,10 @@ static const char *mtp_simfs_to_host_path(const char *path, char *buffer, size_t
     }
 
     strcpy(buffer, MTP_SIMFS_MOUNT_POINT);
-    strcat(buffer, "/");
+    if (buffer[strlen(buffer) - 1U] != '/')
+    {
+        strcat(buffer, "/");
+    }
     strcat(buffer, path);
     return buffer;
 }
@@ -152,159 +145,72 @@ static uint8_t mtp_simfs_to_dtype(mode_t mode)
     return S_ISDIR(mode) ? 4U : 8U;
 }
 
-static rt_err_t mtp_simfs_device_init(rt_device_t dev)
+/*
+ * The pool is the only storage this example offers. It never shares the
+ * application's root volume: the MTP callbacks would expose that volume to
+ * the host, and the demo file is opened with O_TRUNC on every boot.
+ *
+ * dfs_ramfs_create() registers a semaphore for the pool's memory heap and
+ * detaches only the heap object from the system list, so building a second
+ * ramfs over the same pool trips RT_ASSERT(obj != object) inside
+ * rt_object_init(). Keep the object and let a retry redo the mount only.
+ */
+static int mtp_simfs_mount_storage(void)
 {
-    (void)dev;
-    return RT_EOK;
-}
-
-static rt_err_t mtp_simfs_device_open(rt_device_t dev, rt_uint16_t oflag)
-{
-    (void)dev;
-    (void)oflag;
-    return RT_EOK;
-}
-
-static rt_err_t mtp_simfs_device_close(rt_device_t dev)
-{
-    (void)dev;
-    return RT_EOK;
-}
-
-static rt_size_t mtp_simfs_device_read(rt_device_t dev, rt_off_t pos, void *buffer, rt_size_t size)
-{
-    struct mtp_simfs_device *device = (struct mtp_simfs_device *)dev;
-    size_t offset;
-    size_t bytes;
-
-    if (device == NULL || buffer == NULL || pos < 0)
+    if (s_ramfs == NULL)
     {
-        return 0;
-    }
-
-    offset = (size_t)pos * MTP_SIMFS_BLOCK_SIZE;
-    bytes = size * MTP_SIMFS_BLOCK_SIZE;
-
-    if (offset >= MTP_SIMFS_FILE_CAPACITY)
-    {
-        return 0;
-    }
-
-    if (offset + bytes > MTP_SIMFS_FILE_CAPACITY)
-    {
-        bytes = MTP_SIMFS_FILE_CAPACITY - offset;
-    }
-
-    memcpy(buffer, &device->storage[offset], bytes);
-    return bytes / MTP_SIMFS_BLOCK_SIZE;
-}
-
-static rt_size_t mtp_simfs_device_write(rt_device_t dev, rt_off_t pos, const void *buffer, rt_size_t size)
-{
-    struct mtp_simfs_device *device = (struct mtp_simfs_device *)dev;
-    size_t offset;
-    size_t bytes;
-
-    if (device == NULL || buffer == NULL || pos < 0)
-    {
-        return 0;
-    }
-
-    offset = (size_t)pos * MTP_SIMFS_BLOCK_SIZE;
-    bytes = size * MTP_SIMFS_BLOCK_SIZE;
-
-    if (offset >= MTP_SIMFS_FILE_CAPACITY)
-    {
-        return 0;
-    }
-
-    if (offset + bytes > MTP_SIMFS_FILE_CAPACITY)
-    {
-        bytes = MTP_SIMFS_FILE_CAPACITY - offset;
-    }
-
-    memcpy(&device->storage[offset], buffer, bytes);
-    return bytes / MTP_SIMFS_BLOCK_SIZE;
-}
-
-static rt_err_t mtp_simfs_device_control(rt_device_t dev, int cmd, void *args)
-{
-    (void)dev;
-
-    if (cmd == RT_DEVICE_CTRL_BLK_GETGEOME)
-    {
-        struct rt_device_blk_geometry *geometry = (struct rt_device_blk_geometry *)args;
-
-        if (geometry == NULL)
+        s_ramfs = dfs_ramfs_create((rt_uint8_t *)s_pool, sizeof(s_pool));
+        if (s_ramfs == NULL)
         {
-            return -RT_ERROR;
+            rt_kprintf("mtp: create ram fs failed\n");
+            return -1;
         }
-
-        geometry->sector_count = MTP_SIMFS_SECTOR_COUNT;
-        geometry->bytes_per_sector = MTP_SIMFS_BLOCK_SIZE;
-        geometry->block_size = MTP_SIMFS_GEOMETRY_BLOCK_SIZE;
-        return RT_EOK;
     }
 
-    if (cmd == RT_DEVICE_CTRL_BLK_SYNC)
+    if (dfs_mount(RT_NULL, MTP_SIMFS_MOUNT_POINT, MTP_SIMFS_FS_TYPE, 0, s_ramfs) != 0)
     {
-        return RT_EOK;
-    }
-
-    return RT_EOK;
-}
-
-#ifdef RT_USING_DEVICE_OPS
-static const struct rt_device_ops mtp_simfs_device_ops =
-{
-    mtp_simfs_device_init,
-    mtp_simfs_device_open,
-    mtp_simfs_device_close,
-    mtp_simfs_device_read,
-    mtp_simfs_device_write,
-    mtp_simfs_device_control,
-};
-#endif
-
-static int mtp_simfs_register_device(void)
-{
-    rt_device_t device;
-
-    if (s_device_registered)
-    {
-        return 0;
-    }
-
-    memset(&s_device, 0, sizeof(s_device));
-    s_device.storage = s_storage;
-    device = &s_device.parent;
-    device->type = RT_Device_Class_Block;
-
-#ifdef RT_USING_DEVICE_OPS
-    device->ops = &mtp_simfs_device_ops;
-#else
-    device->init = mtp_simfs_device_init;
-    device->open = mtp_simfs_device_open;
-    device->close = mtp_simfs_device_close;
-    device->read = mtp_simfs_device_read;
-    device->write = mtp_simfs_device_write;
-    device->control = mtp_simfs_device_control;
-#endif
-
-    if (rt_device_register(device,
-                           MTP_SIMFS_DEVICE_NAME,
-                           RT_DEVICE_FLAG_RDWR | RT_DEVICE_FLAG_REMOVABLE | RT_DEVICE_FLAG_STANDALONE) != RT_EOK)
-    {
+        rt_kprintf("mtp: mount ram fs failed\n");
         return -1;
     }
 
-    s_device_registered = true;
     return 0;
+}
+
+/*
+ * ramfs holds one flat level of entries. dfs_ramfs_open() stores the whole
+ * remaining path as the entry name, dfs_ramfs_lookup() compares that name as
+ * one string, and dfs_ramfs_unlink() does not exempt the mount point, so a
+ * path that normalises onto "/" would free the root node embedded in the
+ * pool. Accept nothing but a single leaf name that fits an entry.
+ */
+static bool mtp_simfs_is_leaf_path(const char *host_path)
+{
+    const char *name;
+    size_t len;
+
+    if (host_path == NULL || host_path[0] != '/')
+    {
+        return false;
+    }
+
+    name = host_path + 1;
+    len = strlen(name);
+    if (len == 0U || len >= RAMFS_NAME_MAX)
+    {
+        return false;
+    }
+
+    if (strchr(name, '/') != NULL)
+    {
+        return false;
+    }
+
+    return strcmp(name, ".") != 0 && strcmp(name, "..") != 0;
 }
 
 static int mtp_simfs_create_demo_file(void)
 {
-    static const char demo_path[] = MTP_SIMFS_MOUNT_POINT "/" MTP_SIMFS_FILE_NAME;
+    static const char demo_path[] = "/" MTP_SIMFS_FILE_NAME;
     static const char demo_content[] = "CherryUSB MTP test file\r\n";
     int fd;
     int result;
@@ -332,33 +238,28 @@ const char *usbd_mtp_fs_root_path(void)
 
 const char *usbd_mtp_fs_description(void)
 {
-    return "CherryUSB MTP DFS RAM Disk";
+    return "CherryUSB MTP RAM fs volume";
 }
 
+/*
+ * ramfs is flat. dfs_ramfs_lookup() compares the whole remaining path against a
+ * single entry name, dfs_ramfs_open() rejects O_DIRECTORY | O_CREAT, and
+ * dfs_ramfs_getdents() only enumerates the mount point, so a folder can neither
+ * be created nor looked up again. Answer the request as unsupported instead of
+ * forwarding it to mkdir()/rmdir(), which would only fail with -ENOSPC.
+ */
 int usbd_mtp_mkdir(const char *path)
 {
-    char host_path[DFS_PATH_MAX];
-
-    path = mtp_simfs_to_host_path(path, host_path, sizeof(host_path));
-    if (path == NULL || strcmp(path, MTP_SIMFS_MOUNT_POINT) == 0)
-    {
-        return -1;
-    }
-
-    return mkdir(path, 0);
+    rt_kprintf("mtp: folder %s not created, the ram fs has no folder support\n",
+               path != RT_NULL ? path : "(null)");
+    return -1;
 }
 
 int usbd_mtp_rmdir(const char *path)
 {
-    char host_path[DFS_PATH_MAX];
-
-    path = mtp_simfs_to_host_path(path, host_path, sizeof(host_path));
-    if (path == NULL || strcmp(path, MTP_SIMFS_MOUNT_POINT) == 0)
-    {
-        return -1;
-    }
-
-    return rmdir(path);
+    rt_kprintf("mtp: folder %s not removed, the ram fs has no folder support\n",
+               path != RT_NULL ? path : "(null)");
+    return -1;
 }
 
 MTP_DIR *usbd_mtp_opendir(const char *name)
@@ -473,10 +374,17 @@ int usbd_mtp_stat(const char *path, struct mtp_stat *buf)
 
     if (mtp_simfs_is_root_path(path))
     {
+        struct statfs fs_stat;
+
         buf->st_mode = MTP_S_IFDIR | MTP_S_IRUSR | MTP_S_IRGRP | MTP_S_IROTH |
                        MTP_S_IXUSR | MTP_S_IXGRP | MTP_S_IXOTH;
         buf->st_blksize = MTP_SIMFS_BLOCK_SIZE;
-        buf->st_blocks = MTP_SIMFS_SECTOR_COUNT;
+        buf->st_blocks = 0;
+        if (statfs(MTP_SIMFS_MOUNT_POINT, &fs_stat) == 0)
+        {
+            buf->st_blksize = fs_stat.f_bsize ? (size_t)fs_stat.f_bsize : MTP_SIMFS_BLOCK_SIZE;
+            buf->st_blocks = (size_t)fs_stat.f_blocks;
+        }
         return 0;
     }
 
@@ -521,8 +429,9 @@ int usbd_mtp_open(const char *path, uint8_t mode)
     int flags;
 
     path = mtp_simfs_to_host_path(path, host_path, sizeof(host_path));
-    if (path == NULL || strcmp(path, MTP_SIMFS_MOUNT_POINT) == 0)
+    if (!mtp_simfs_is_leaf_path(path))
     {
+        rt_kprintf("mtp: only root-level files can be opened\n");
         return -1;
     }
 
@@ -566,8 +475,9 @@ int usbd_mtp_unlink(const char *path)
     char host_path[DFS_PATH_MAX];
 
     path = mtp_simfs_to_host_path(path, host_path, sizeof(host_path));
-    if (path == NULL || strcmp(path, MTP_SIMFS_MOUNT_POINT) == 0)
+    if (!mtp_simfs_is_leaf_path(path))
     {
+        rt_kprintf("mtp: only root-level files can be removed\n");
         return -1;
     }
 
@@ -576,22 +486,12 @@ int usbd_mtp_unlink(const char *path)
 
 void usbd_mtp_mount()
 {
-    if (mtp_simfs_register_device() != 0)
+    if (s_fs_mounted)
     {
         return;
     }
 
-    memset(s_storage, 0, sizeof(s_storage));
-
-    (void)mkdir(MTP_SIMFS_MOUNT_POINT, 0);
-    (void)dfs_unmount(MTP_SIMFS_MOUNT_POINT);
-
-    if (dfs_mkfs("elm", MTP_SIMFS_DEVICE_NAME) != 0)
-    {
-        return;
-    }
-
-    if (dfs_mount(MTP_SIMFS_DEVICE_NAME, MTP_SIMFS_MOUNT_POINT, "elm", 0, 0) != 0)
+    if (mtp_simfs_mount_storage() != 0)
     {
         return;
     }
