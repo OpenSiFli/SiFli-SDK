@@ -1095,12 +1095,36 @@ the block and restores it; `ppk2.cycle()` power-cycles the DUT. `m.load_samples(
 raw float32 microamp series and `m.save_csv(path)` writes the 1 ms means.
 
 `m.save_ppk2(path)` writes the full-rate capture as a Nordic Power Profiler session file
-(the app's `.ppk2` format), so the waveform opens in the app directly. This SDK does not
-decode the PPK2's digital inputs yet, so those channels are all written low. A capture
-already saved as CSV can be rewritten with `convert_csv_to_ppk2(src, dst)` from
-`sdk_test.ppk2_file`; because `save_csv` stores 1 ms means, that session is a 1 kS/s
-capture, not the full-rate waveform. The CSV's period must map to a rate the app can
-replay (1/10/100/1k/10k/100k S/s); `save_csv`'s default 1 ms gives 1 kS/s.
+(the app's `.ppk2` format), so the waveform opens in the app directly. A capture already
+saved as CSV can be rewritten with `convert_csv_to_ppk2(src, dst)` from `sdk_test.ppk2_file`;
+because `save_csv` stores 1 ms means, that session is a 1 kS/s capture, not the full-rate
+waveform. The CSV's period must map to a rate the app can replay (1/10/100/1k/10k/100k S/s);
+`save_csv`'s default 1 ms gives 1 kS/s.
+
+**Digital channels.** The PPK2 samples eight digital inputs alongside the current, and every
+capture carries them: no declaration or extra command is needed. Wire the DUT's GPIO to a
+PPK2 digital input (0–5 V logic) and read the levels back through the measurement:
+
+```python
+with ppk2.measure("wake", timeout=10.0) as m:
+    time.sleep(0.5)
+    dut.send_line("gpio wake")          # the DUT raises D1
+rises = m.digital_edges("D1", edge="rising")
+assert len(rises) == 1, m
+start_s, end_s = m.window_around(rises[0], before_s=0.01, after_s=0.05)
+assert m.mean_between(start_s, end_s) > 3 * m.mean_ua
+```
+
+`m.channel_bits("D0")` is the level series, `m.digital_edges(ch)` returns the sample indices
+of the changes (`edge="rising"`/`"falling"`/`"both"`, the first sample is the baseline) and
+`m.digital_edge_times(ch)` the same in seconds. `m.current_crossings(threshold_ua)` finds
+where the current crosses a level without interpolation, and `m.window_around(index, ...)`
+turns a sample index into a `(start_s, end_s)` pair clamped to the capture. `m.save_csv(path,
+include_logic=True)` appends `D0`..`D7` columns holding the level of the last sample of each
+period; `m.save_ppk2(path)` and `convert_csv_to_ppk2` carry the channels into the session
+file, where the app draws them under the current. A capture kept with
+`retain_samples=False`, or a backend that cannot decode them, has none: `m.digital_channels`
+is then `0` and the channel methods raise `Ppk2Capability` rather than answer all-low.
 
 **Lifecycle.** Allocation re-asserts `voltage_mv` and powers the DUT on; release powers it
 off. The agent keeps the PPK2's serial port open between runs (closing it makes the device

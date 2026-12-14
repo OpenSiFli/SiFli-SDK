@@ -1027,10 +1027,33 @@ def test_advertising_current(dut, ppk2):
 `m.save_csv(path)` 写出 1 ms 均值。
 
 `m.save_ppk2(path)` 把全速采样写成 Nordic Power Profiler 的 `.ppk2` 会话文件，可直接在
-App 里打开波形。本 SDK 尚未解码 PPK2 的数字输入，所以这些通道一律写低电平。已经存成 CSV
-的采集可以用 `sdk_test.ppk2_file` 里的 `convert_csv_to_ppk2(src, dst)` 转成会话文件；由于
-`save_csv` 写的是 1 ms 均值，转出的会话是 1 kS/s，而不是全速波形。CSV 的采样周期必须对应
-App 支持的采样率（1/10/100/1k/10k/100k S/s）；`save_csv` 默认的 1 ms 得到 1 kS/s。
+App 里打开波形。已经存成 CSV 的采集可以用 `sdk_test.ppk2_file` 里的
+`convert_csv_to_ppk2(src, dst)` 转成会话文件；由于 `save_csv` 写的是 1 ms 均值，转出的
+会话是 1 kS/s，而不是全速波形。CSV 的采样周期必须对应 App 支持的采样率
+（1/10/100/1k/10k/100k S/s）；`save_csv` 默认的 1 ms 得到 1 kS/s。
+
+**数字通道。** PPK2 在测电流的同时采样 8 路数字输入，每次采集都会带上，不需要额外声明或
+命令。把 DUT 的 GPIO 接到 PPK2 的数字输入（0–5 V 逻辑电平），再通过测量对象读回：
+
+```python
+with ppk2.measure("wake", timeout=10.0) as m:
+    time.sleep(0.5)
+    dut.send_line("gpio wake")          # DUT 拉高 D1
+rises = m.digital_edges("D1", edge="rising")
+assert len(rises) == 1, m
+start_s, end_s = m.window_around(rises[0], before_s=0.01, after_s=0.05)
+assert m.mean_between(start_s, end_s) > 3 * m.mean_ua
+```
+
+`m.channel_bits("D0")` 是电平序列；`m.digital_edges(ch)` 返回电平变化的样本下标
+（`edge="rising"`/`"falling"`/`"both"`，以第一个样本为基准），`m.digital_edge_times(ch)`
+给出对应的秒数。`m.current_crossings(threshold_ua)` 找电流越过某个值的样本（不做插值），
+`m.window_around(index, ...)` 把样本下标变成钳制在采集范围内的 `(start_s, end_s)`。
+`m.save_csv(path, include_logic=True)` 会在电流列后追加 `D0`..`D7`，取每个周期**末尾样本**
+的电平；`m.save_ppk2(path)` 与 `convert_csv_to_ppk2` 会把通道写进会话文件，App 会在电流
+下方画出这些通道。用 `retain_samples=False` 保存的采集、或无法解码数字输入的 backend
+没有这些通道：此时 `m.digital_channels` 为 `0`，通道方法抛 `Ppk2Capability`，而不是返回
+全低。
 
 **生命周期。** allocation 时重新设定 `voltage_mv` 并上电；release 时断电。agent 在两次 run 之间
 保留 PPK2 的串口（关掉会让设备重新枚举），所以要在 Nordic Power Profiler 里手动测之前先停 agent。
