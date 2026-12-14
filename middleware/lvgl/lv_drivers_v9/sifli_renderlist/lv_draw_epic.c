@@ -1119,11 +1119,17 @@ static int32_t dispatch(lv_draw_unit_t *draw_unit, lv_layer_t *layer)
             render_list_ctx.layer.active.buf.data = buf;
             render_list_ctx.layer.active.buf.area.x0 = 0;
             render_list_ctx.layer.active.buf.area.y0 = 0;
-            render_list_ctx.layer.active.buf.area.x1 = lv_area_get_width(&layer->buf_area) - 1;
+            /* The driver derives dst.total_width from the buffer area. Keep
+             * row padding out of the logical commit area below. */
+            uint32_t width = lv_area_get_width(&layer->buf_area);
+            uint32_t bytes = lv_color_format_get_size(layer->color_format);
+            uint32_t stride = layer->draw_buf->header.stride;
+            uint32_t pitch = bytes && stride % bytes == 0 ? stride / bytes : width;
+            render_list_ctx.layer.active.buf.area.x1 = LV_MAX(width, pitch) - 1;
             render_list_ctx.layer.active.buf.area.y1 = lv_area_get_height(&layer->buf_area) - 1;
 
             EPIC_AreaTypeDef ow_area = {0, 0,
-                                        render_list_ctx.layer.active.buf.area.x1,
+                                        width - 1,
                                         render_list_ctx.layer.active.buf.area.y1};
 
             render_list_ctx.layer.active.rl = drv_epic_alloc_render_list(&render_list_ctx.layer.active.buf, &ow_area);
