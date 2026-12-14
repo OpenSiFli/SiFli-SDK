@@ -39,7 +39,7 @@ Kconfig `ARK7128_I2C_BUS_NAME` 选择（默认 `"i2c1"`）。
 | I2C1 SCL | `PA23`（上拉） |
 | I2C1 SDA | `PA22`（上拉） |
 | 从机地址 | `0x58`（`0xB0 >> 1`） |
-| 模拟输入 | VIN2（page `0x10` / reg `0x0B` = `0x11`） |
+| 模拟输入 | 默认 VIN2，由 Kconfig `ARK7128_INPUT_SEL` 选择（page `0x10` / reg `0x0B` = `0x11`） |
 | 模块复位 | 无（模块自带 RC 上电复位） |
 | DCMI CLK | `PA03` |
 | DCMI D0..D7 | `PA04 / PA08 / PA09 / PA05 / PA10 / PA07 / PA36 / PA35` |
@@ -47,7 +47,8 @@ Kconfig `ARK7128_I2C_BUS_NAME` 选择（默认 `"i2c1"`）。
 ## 配置
 
 `menuconfig` → `Board Peripherals` → `Camera` → `BT.656 Camera` →
-`Decoder chip` → `ARK7128` → `Video input format`：
+`Decoder chip` → `ARK7128` → `Video input format`（以及同级菜单里的
+`Default analog input channel`）：
 
 | 选项 | 符号 | 几何 | 完成判据 |
 |---|---|---|---|
@@ -67,8 +68,19 @@ CONFIG_BSP_USING_ARK7128=y      # decoder chip
 # 视频格式由 menuconfig 的 Video input format 选择
 ```
 
+换输入通道时再加一行（不写则用默认值 1 = VIN2）：
+
+```conf
+CONFIG_ARK7128_INPUT_SEL=1      # 0=VIN1 1=VIN2 2=VIN3 3=VIN4
+```
+
 I2C 控制总线由 `ARK7128_I2C_BUS_NAME`（string，默认 `"i2c1"`）选择；所选总线
 需要在 `Board Peripherals → I2C` 里使能，引脚在板级 `bsp_pinmux.c` 配置。
+
+模拟输入通道由 `ARK7128_INPUT_SEL`（int，`range 0 3`，默认 `1` 即 VIN2）选择，
+不再需要在 `ark7128_i2c.h` 里改宏。该值是"下载寄存器表之后选用的通道"，驱动
+在每次 `ark7128_i2c_config()` 结束时重新应用它；需要运行期切换的应用仍可调用
+`bt656_set_source()`，驱动会记住最后一次选择的通道。
 
 > 通用层自己提供 `DCMI_IRQHandler`，因此 `CONFIG_BSP_USING_DCMI` 必须关闭
 > （Kconfig 已做成互斥）。DCMI 由 HAL 直接驱动，不经过 RT-Thread 的
@@ -325,7 +337,7 @@ PSRAM2 用约 2.4 MB。
 |---|---|
 | 换输入格式 | `ark7128_cfg.c` 的 `ark7128_fmt_*`（含 `.xfer`）+ `ark7128_cfg.h` 的池规格 + `Kconfig` |
 | 换解码器寄存器 | `ark7128_tbl_*`（主表）/ `ark7128_extra_*`（附加） |
-| 换输入通道 | `ark7128_i2c.h` 的 `ARK7128_INPUT_SEL` |
+| 换输入通道 | Kconfig 的 `ARK7128_INPUT_SEL`（默认 1 = VIN2） |
 | 换 DCMI 引脚 | 板级 `customer/boards/sf32lb57-dpi-hdk_base/bsp_pinmux.c` |
 | 换 I2C 引脚 | 板级 `customer/boards/sf32lb57-dpi-hdk_base/bsp_pinmux.c` |
 | 换 I2C 总线 | Kconfig 的 `ARK7128_I2C_BUS_NAME` |
