@@ -1173,6 +1173,24 @@ def test_pwm_output(logic_analyzer):
 `cap.read_artifact("npz")` / `cap.save_artifact(name, path)` 取回保存的采集，runner 侧不物化
 采样数组。
 
+**用波形软件打开采集。** 两种文件，因为常用的两个软件各读各的，互不认对方的格式：
+
+```python
+cap.save_kvdat("pwm.kvdat")   # Kingst VIS：其"打开"对话框只列 *.kvdat/*.kvset
+cap.save_srzip("pwm.sr")      # PulseView：sigrok 的 srzip 会话文件
+```
+
+两个文件都在 runner 侧由采集的边沿和每通道的起始电平写出，波形、时序与起始相位都不丢。
+`.kvdat` 直接由边沿写出；srzip 每采样每通道一位，写出时会分配这块缓冲（14M 采样 ×
+12 通道约 28 MB），耗时是秒级。通道名取自 binding 的 `la.channels`（`CH0: USB_DP`，由
+agent 随 capabilities 上报），软件里显示的就是探到的信号名；binding 没命名的通道保留
+`CH<n>`。这张表在 DUT 自己连接的 `la:` 块里，写的是 DUT 的信号名而非实验室的设备清单，
+runner 侧不持有板卡分配。两个文件的时间零点都是采样 0，即 sigrok 采集的起点。
+
+`save_kvdat` 把电平写进每个通道块，`save_srzip` 每采样每通道一位（超过 8 通道时 `unitsize`
+增大）。两者都不是有损副本：读回任一文件都能完整重现采集的边沿与电平；`.kvdat` 的数据段
+（文件头与各通道块）已与 Kingst VIS 自己保存的文件逐字节核对。
+
 **触发语义。** `trigger={"CH0": "rising"}` 会传给分析仪，但 `cap.trigger_armed` 只表示
 请求里带了触发：无论触发是否真的发生，sigrok-cli 与 Kingst 驱动的输出都一样。需要确认事件
 真的发生的套件，必须自己检查采集到的波形。

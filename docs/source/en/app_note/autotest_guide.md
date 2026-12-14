@@ -1254,6 +1254,31 @@ happen outside the block. `decode=` (or `logic_analyzer.decode(capture, stack)`)
 protocol decoders, and `cap.read_artifact("npz")` / `cap.save_artifact(name, path)` fetch the
 stored capture without materializing samples in the runner.
 
+**Opening a capture in a waveform viewer.** Two files, because the viewers people use read
+different formats and neither reads the other's:
+
+```python
+cap.save_kvdat("pwm.kvdat")   # Kingst VIS -- its Open dialog only lists *.kvdat/*.kvset
+cap.save_srzip("pwm.sr")      # PulseView -- sigrok's srzip session file
+```
+
+Both are written on the runner from the captured edges and the level each channel started at,
+so the waveform, its timing and its starting phase are preserved. `.kvdat` comes straight from
+the edges; the srzip format is one bit per channel per sample, so writing it allocates that
+buffer (about 28 MB for a 14 M-sample, 12-channel capture), which is seconds, not minutes.
+Channel labels come from the binding's `la.channels` map (`CH0: USB_DP`), which the agent
+reports with the capabilities, so the viewer shows the probed signal name; a channel the
+binding does not name keeps its `CH<n>`. That map is inside the `la:` block of the DUT's own
+connection -- it names the DUT's signals, not the lab's inventory, and the runner holds no
+board assignment. The time axis starts at sample 0 in both files, which is where sigrok's
+capture starts.
+
+`save_kvdat` records the levels in the file's per-channel blocks; `save_srzip` packs one bit
+per channel per sample (`unitsize` grows past 8 channels). Neither is a lossy copy: reading
+either one back reproduces the capture's edges and levels exactly, and the `.kvdat` data
+section (header and channel blocks) was checked byte for byte against captures Kingst VIS
+itself saved.
+
 **Trigger semantics.** `trigger={"CH0": "rising"}` is passed to the analyzer, but
 `cap.trigger_armed` only says the request carried a trigger: sigrok-cli and the Kingst driver
 produce the same output whether the trigger fires or never fires. A suite that needs to know
