@@ -317,74 +317,163 @@ void ark7128_i2c_decoder_reset(void)
     ark7128_i2c_unlock();
 }
 
-/** @brief Download the decoder configuration: main register table +
- *  format-specific extra registers + input channel.
- * Table contents all come from ark7128_cfg.c; the write order is verified on
- * hardware.
- *
- * @note The caller must hold the I2C transaction lock.
+/**
+ * @brief Validate a complete optional sequence before the main table is
+ * written.
+ * @param[in] ops Extra or patch operations.
+ * @param[in] count Number of operations.
+ * @return RT_TRUE if the sequence is valid or omitted.
+ */
+static rt_bool_t _ark7128_ops_valid(const struct ark7128_reg_op *ops,
+                                    rt_uint16_t count)
+{
+    rt_uint32_t i;
+
+    if ((ops == RT_NULL) || (count == 0U))
+    {
+        return (ops == RT_NULL) && (count == 0U);
+    }
+
+    for (i = 0; i < count; i++)
+    {
+        const struct ark7128_reg_op *op = &ops[i];
+
+        if (op->op == ARK7128_OP_WRITE)
+        {
+            if (op->reg == 0xE8)
+            {
+                return RT_FALSE;
+            }
+        }
+        else if ((op->op != ARK7128_OP_RMW_E4) || (op->page != 0U) ||
+                 (op->reg != 0xE4))
+        {
+            return RT_FALSE;
+        }
+    }
+    return RT_TRUE;
+}
+
+/**
+ * @brief Execute one validated sequence under the I2C transaction lock.
+ * @param[in] ops Extra or patch operations.
+ * @param[in] count Number of operations.
+ * @return RT_EOK or the first I2C error.
+ */
+static int _ark7128_apply_ops(const struct ark7128_reg_op *ops,
+                              rt_uint16_t count)
+{
+    rt_uint32_t i;
+    int ret;
+
+    for (i = 0; i < count; i++)
+    {
+        const struct ark7128_reg_op *op = &ops[i];
+        rt_uint8_t val = op->val;
+
+        if ((i == 0U) || (op->page != ops[i - 1U].page))
+        {
+            ret = ark7128_i2c_write(0xE8, op->page);
+            if (ret != RT_EOK)
+            {
+                return ret;
+            }
+        }
+
+        if (op->op == ARK7128_OP_RMW_E4)
+        {
+            ret = ark7128_i2c_read(op->reg, &val);
+            if (ret != RT_EOK)
+            {
+                return ret;
+            }
+            val = (val & 0xCF) | 0x20;
+        }
+        ret = ark7128_i2c_write(op->reg, val);
+        if (ret != RT_EOK)
+        {
+            return ret;
+        }
+    }
+    return RT_EOK;
+}
+
+/**
+ * @brief Customize and download the decoder configuration under the I2C lock.
+ * @return RT_EOK or the first configuration error.
  */
 static int ark7128_i2c_config_locked(void)
 {
     const struct ark7128_format *fmt = ark7128_get_format();
-    rt_uint8_t cur_page = 0xFFU;
-    rt_uint32_t i;
+    int ret;
 
     if (fmt == RT_NULL)
     {
+        LOG_E("missing format: %d", -RT_EINVAL);
         return -RT_EINVAL;
     }
 
     if (ark7128_i2c_detect_chip() != ARK7128_CHIP_ID)
     {
-        LOG_W("chip id mismatch, register table not loaded");
+        LOG_E("chip id mismatch, register table not loaded: %d", -RT_EIO);
         return -RT_EIO;
+    }
+
+    struct ark7128_reg_config cfg =
+    {
+        .reg_tbl = fmt->reg_tbl,
+        .reg_pairs = fmt->reg_pairs,
+        .extra = fmt->extra,
+        .extra_cnt = fmt->extra_cnt,
+        .patch = RT_NULL,
+        .patch_cnt = 0U,
+    };
+
+    ret = ark7128_customize_config(fmt->mode, &cfg);
+    if (ret != RT_EOK)
+    {
+        LOG_E("customize config failed: %d", ret);
+        return ret;
+    }
+    if ((cfg.reg_tbl == RT_NULL) || (cfg.reg_pairs == 0U) ||
+            !_ark7128_ops_valid(cfg.extra, cfg.extra_cnt) ||
+            !_ark7128_ops_valid(cfg.patch, cfg.patch_cnt))
+    {
+        LOG_E("invalid register config: %d", -RT_EINVAL);
+        return -RT_EINVAL;
     }
 
     LOG_I("config %s (%ux%u, stride %u)", fmt->info.name,
           (unsigned int)fmt->info.width, (unsigned int)fmt->info.height,
           (unsigned int)fmt->info.stride);
 
-    if (ark7128_i2c_write_pairs((const uint8_t *)fmt->reg_tbl, fmt->reg_pairs) != RT_EOK)
+    ret = ark7128_i2c_write_pairs((const uint8_t *)cfg.reg_tbl, cfg.reg_pairs);
+    if (ret != RT_EOK)
     {
-        return -RT_EIO;
+        LOG_E("main table failed: %d", ret);
+        return ret;
     }
-
-    for (i = 0; i < fmt->extra_cnt; i++)
+    ret = _ark7128_apply_ops(cfg.extra, cfg.extra_cnt);
+    if (ret != RT_EOK)
     {
-        const struct ark7128_reg_op *op = &fmt->extra[i];
-
-        if (op->page != cur_page)
-        {
-            if (ark7128_i2c_write(0xE8, op->page) != RT_EOK)
-            {
-                return -RT_EIO;
-            }
-            cur_page = op->page;
-        }
-
-        if (op->op == ARK7128_OP_RMW_E4)
-        {
-            rt_uint8_t v = 0;
-
-            if (ark7128_i2c_read(op->reg, &v) != RT_EOK)
-            {
-                return -RT_EIO;
-            }
-            if (ark7128_i2c_write(op->reg, (v & 0xCF) | 0x20) != RT_EOK)
-            {
-                return -RT_EIO;
-            }
-        }
-        else if (ark7128_i2c_write(op->reg, op->val) != RT_EOK)
-        {
-            return -RT_EIO;
-        }
+        LOG_E("extra failed: %d", ret);
+        return ret;
+    }
+    ret = _ark7128_apply_ops(cfg.patch, cfg.patch_cnt);
+    if (ret != RT_EOK)
+    {
+        LOG_E("patch failed: %d", ret);
+        return ret;
     }
 
     /* Re-apply the channel the user selected, not the compile-time default a
      * restart would otherwise overrule */
-    return ark7128_i2c_select_source(s_input_source);
+    ret = ark7128_i2c_select_source(s_input_source);
+    if (ret != RT_EOK)
+    {
+        LOG_E("source selection failed: %d", ret);
+    }
+    return ret;
 }
 
 /** @brief Download the register table of the current format (see

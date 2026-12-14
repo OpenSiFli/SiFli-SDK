@@ -380,3 +380,18 @@ const struct ark7128_format *ark7128_format_by_mode(ark7128_mode_t mode)
 
     return RT_NULL;
 }
+
+/**
+ * @brief Keep the default register sequences unless overridden by the
+ * application.
+ * @param[in] mode Selected video format.
+ * @param[in,out] cfg Register sequences for this download.
+ * @return RT_EOK.
+ */
+RT_WEAK int ark7128_customize_config(ark7128_mode_t mode,
+                                     struct ark7128_reg_config *cfg)
+{
+    (void)mode;
+    (void)cfg;
+    return RT_EOK;
+}

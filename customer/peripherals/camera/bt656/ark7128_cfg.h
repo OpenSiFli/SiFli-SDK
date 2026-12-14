@@ -48,25 +48,6 @@
 #endif
 
 /**
- * @brief One register operation.
- *
- * @details When the page changes, 0xE8 is written first, then the register
- *          operation is performed.
- */
-struct ark7128_reg_op
-{
-    rt_uint8_t page;    /**< Register page number */
-    rt_uint8_t reg;     /**< Register address inside the page */
-    rt_uint8_t val;     /**< Value to write (ignored by RMW operations) */
-    rt_uint8_t op;      /**< Operation type, see ARK7128_OP_xxx */
-};
-
-/** @brief Write val directly */
-#define ARK7128_OP_WRITE        0U
-/** @brief Read-modify-write: (v & 0xCF) | 0x20 */
-#define ARK7128_OP_RMW_E4       1U
-
-/**
  * @brief Complete description of one video input format.
  *
  * @details Geometry + decoder register table + extra operations + DCMI sync

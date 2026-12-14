@@ -26,6 +26,7 @@
 
 #include <rtthread.h>
 #include "bt656.h"
+#include "ark7128_config.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -35,20 +36,6 @@ extern "C" {
 #define ARK7128_SLAVE_ADDR  (0xB0 >> 1)
 /** @brief Expected chip ID */
 #define ARK7128_CHIP_ID     (0x7128)
-
-/**
- * @brief Video input format.
- *
- * Selected by menuconfig under @c ARK7128 @c -> @c Video\ input\ format.
- */
-typedef enum
-{
-    ARK7128_MODE_UNKNOWN = 0,   /**< Unconfigured or unknown format */
-    ARK7128_MODE_CVBS_PAL,      /**< CVBS PAL, 720x288 single field */
-    ARK7128_MODE_CVBS_NTSC,     /**< CVBS NTSC, 720x240 single field */
-    ARK7128_MODE_AHD_720P25,    /**< AHD 720P 25fps, 1280x720 full frame */
-    ARK7128_MODE_AHD_720P30,    /**< AHD 720P 30fps, 1280x720 full frame */
-} ark7128_mode_t;
 
 /**
  * @brief Register ARK7128 with the generic BT.656 layer.
