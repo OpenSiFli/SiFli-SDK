@@ -13,6 +13,7 @@
 #if LV_USE_DRAW_EPIC
     #include "lv_epic_utils.h"
     #include "../../misc/lv_area_private.h"
+    #include "../../font/lv_font_fmt_txt.h"
 
     #include "blend/lv_draw_sw_blend_private.h"
     #include "../lv_draw_label_private.h"
@@ -47,7 +48,7 @@ static void _draw_epic_letter(lv_draw_task_t *draw_task,
 static void label_draw_ctx_reset(void);
 static void label_draw_ctx_flush_pending_op(void);
 static drv_epic_operation *
-label_draw_ctx_get_pending_op(const lv_draw_glyph_dsc_t *glyph_draw_dsc);
+label_draw_ctx_get_pending_op(const lv_draw_glyph_dsc_t *glyph_draw_dsc, uint32_t color_mode);
 /*
  * Copy a glyph bitmap from a strided source buffer into a tightly packed destination.
  *
@@ -178,11 +179,109 @@ void lv_draw_epic_letter(lv_draw_task_t *draw_task,
                              dsc->unicode, _draw_epic_letter);
     label_draw_ctx_flush_pending_op();
     label_draw_ctx_reset();
+
+    /* lv_draw_letter sets x2 to x1 + advance. Match the glyph's pivot offset. */
+    if (dsc->decor && dsc->rotation % 3600 == 0 && coords->x2 > coords->x1)
+    {
+        const lv_font_t *font = dsc->font;
+        int32_t top = pos.y - dsc->pivot.y;
+        int32_t baseline = font->line_height - font->base_line;
+        int32_t thickness = font->underline_thickness ? font->underline_thickness : 1;
+        lv_area_t line;
+        line.x1 = pos.x - dsc->pivot.x;
+        line.x2 = coords->x2 - dsc->pivot.x - 1;
+        lv_draw_fill_dsc_t fill;
+        lv_draw_fill_dsc_init(&fill);
+        fill.color = dsc->color;
+        fill.opa = dsc->opa;
+
+        if (dsc->decor & LV_TEXT_DECOR_UNDERLINE)
+        {
+            line.y1 = top + baseline - font->underline_position;
+            line.y2 = line.y1 + thickness - 1;
+            lv_draw_epic_fill(draw_task, &fill, &line);
+        }
+        if (dsc->decor & LV_TEXT_DECOR_STRIKETHROUGH)
+        {
+            line.y1 = top + baseline * 2 / 3 + font->underline_thickness / 2;
+            line.y2 = line.y1 + thickness - 1;
+            lv_draw_epic_fill(draw_task, &fill, &line);
+        }
+    }
 }
 
 /**********************
  *   STATIC FUNCTIONS
  **********************/
+/* render_letters uses the glyph width as its pitch. Only use byte-aligned,
+ * tightly packed rows whose storage survives asynchronous rendering. */
+static const uint8_t *get_packed_glyph(lv_font_glyph_dsc_t *g, uint32_t *mode)
+{
+#if defined(EPIC_SUPPORT_A2) || defined(EPIC_SUPPORT_A4)
+    const lv_font_t *font = g->resolved_font;
+    if (!lv_font_has_static_bitmap(font) || font->get_glyph_bitmap != lv_font_get_bitmap_fmt_txt)
+        return NULL;
+
+    const lv_font_fmt_txt_dsc_t *fmt = font->dsc;
+    if (fmt->bitmap_format != LV_FONT_FMT_TXT_PLAIN)
+        return NULL;
+
+    uint32_t packed_mode;
+    switch (g->format)
+    {
+#ifdef EPIC_SUPPORT_A2
+    case LV_FONT_GLYPH_FORMAT_A2:
+        packed_mode = EPIC_INPUT_A2;
+        break;
+#endif
+#ifdef EPIC_SUPPORT_A4
+    case LV_FONT_GLYPH_FORMAT_A4:
+        packed_mode = EPIC_INPUT_A4;
+        break;
+#endif
+    default:
+        return NULL;
+    }
+    uint32_t row_bits = g->box_w * fmt->bpp;
+    if (row_bits % 8 || (g->stride && g->stride != row_bits / 8))
+        return NULL;
+
+    const uint8_t *data = lv_font_get_glyph_static_bitmap(g);
+    if (!data)
+        return NULL;
+
+    /* fmt_txt stores the leftmost pixel in the most significant bits. */
+#ifdef EPIC_L0_FILL_PIXEL_ORDER
+    *mode = packed_mode | EPIC_COLOR_SWAP_FLAG;
+    return data;
+#else
+    uint32_t bytes = (row_bits / 8) * g->box_h;
+    uint8_t *packed = lv_malloc(bytes);
+    if (!packed)
+        return NULL;
+    for (uint32_t i = 0; i < bytes; i++)
+    {
+        uint8_t v = data[i];
+        v = (uint8_t)((v << 4) | (v >> 4));
+#ifdef EPIC_SUPPORT_A2
+        if (packed_mode == EPIC_INPUT_A2)
+            v = ((v & 0x33) << 2) | ((v & 0xcc) >> 2);
+#endif
+        packed[i] = v;
+    }
+    if (!lv_draw_epic_retain_glyph_data(packed))
+    {
+        lv_free(packed);
+        return NULL;
+    }
+    *mode = packed_mode;
+    return packed;
+#endif
+#else
+    return NULL;
+#endif
+}
+
 static void _draw_epic_letter(lv_draw_task_t *draw_task,
                               lv_draw_glyph_dsc_t *glyph_draw_dsc,
                               lv_draw_fill_dsc_t *fill_draw_dsc,
@@ -241,11 +340,12 @@ static void _draw_epic_letter(lv_draw_task_t *draw_task,
 
                 lv_draw_buf_t *draw_buf = NULL;
                 const uint8_t *bitmap_data = NULL;
-                const uint8_t *letter_data = NULL;
+                uint32_t color_mode = EPIC_INPUT_A8;
+                const uint8_t *letter_data = get_packed_glyph(glyph_draw_dsc->g, &color_mode);
                 uint8_t *owned_bitmap = NULL;
                 uint32_t mask_stride = 0;
 
-                if (lv_font_has_static_bitmap(
+                if (!letter_data && lv_font_has_static_bitmap(
                         glyph_draw_dsc->g->resolved_font) &&
                     glyph_draw_dsc->g->format == LV_FONT_GLYPH_FORMAT_A8)
                 {
@@ -298,7 +398,7 @@ static void _draw_epic_letter(lv_draw_task_t *draw_task,
                         letter_data = owned_bitmap;
                     }
                 }
-                else
+                else if (!letter_data)
                 {
                     if (glyph_draw_dsc->_draw_buf == NULL)
                     {
@@ -353,7 +453,7 @@ static void _draw_epic_letter(lv_draw_task_t *draw_task,
                     letter_data = owned_bitmap;
                 }
 
-                drv_epic_operation *label_op = label_draw_ctx_get_pending_op(glyph_draw_dsc);
+                drv_epic_operation *label_op = label_draw_ctx_get_pending_op(glyph_draw_dsc, color_mode);
                 if (label_op == NULL)
                 {
                     if (glyph_draw_dsc->_draw_buf)
@@ -463,7 +563,7 @@ static void label_draw_ctx_flush_pending_op(void)
 }
 
 static drv_epic_operation *
-label_draw_ctx_get_pending_op(const lv_draw_glyph_dsc_t *glyph_draw_dsc)
+label_draw_ctx_get_pending_op(const lv_draw_glyph_dsc_t *glyph_draw_dsc, uint32_t color_mode)
 {
     if (glyph_draw_dsc == NULL || g_label_ctx.render_buf == NULL)
     {
@@ -472,6 +572,7 @@ label_draw_ctx_get_pending_op(const lv_draw_glyph_dsc_t *glyph_draw_dsc)
     }
 
     if (g_label_ctx.pending_op != NULL &&
+        g_label_ctx.pending_op->desc.label.color_mode == color_mode &&
         g_label_ctx.opa == glyph_draw_dsc->opa &&
         g_label_ctx.color.red == glyph_draw_dsc->color.red &&
         g_label_ctx.color.green == glyph_draw_dsc->color.green &&
@@ -490,7 +591,7 @@ label_draw_ctx_get_pending_op(const lv_draw_glyph_dsc_t *glyph_draw_dsc)
     }
 
     label_op->op = DRV_EPIC_DRAW_LETTERS;
-    label_op->desc.label.color_mode = EPIC_INPUT_A8;
+    label_op->desc.label.color_mode = color_mode;
     label_op->desc.label.r = glyph_draw_dsc->color.red;
     label_op->desc.label.g = glyph_draw_dsc->color.green;
     label_op->desc.label.b = glyph_draw_dsc->color.blue;
