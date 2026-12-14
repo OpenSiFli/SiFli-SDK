@@ -339,7 +339,7 @@
               <MiscControls>-march=armv8-m.main+cdecp1</MiscControls>
               <Define>SOC_BF0_HCPU, USE_HAL_DRIVER, SF32LB58X, ARM_MATH_LOOPUNROLL,JLINK,JLINK_FLASH_3,_USE_PRODUCTLINE,HAL_TICK_PER_SECOND=1000,HAL_USE_NAND, CFG_FACTORY_DEBUG</Define>
               <Undefine></Undefine>
-              <IncludePath>.;.\src;..\..\..\..\customer\boards\butterflipro_fpga;..\..\..\..\customer\boards\include;..\..\..\..\drivers\cmsis\sf32lb58x;..\..\..\..\drivers\cmsis\Include;..\..\..\..\external\CMSIS\Include;..\..\..\..\drivers\Include;..\..\..\..\rtos\rtthread\bsp\sifli\drivers\config\sf32lb58x;..\..\..\..\customer\boards\include\config\sf32lb58x;..\..\src;..\..\..\..\middleware\sifli_matrix</IncludePath>
+              <IncludePath>.;.\src;..\..\..\..\customer\boards\butterflipro_fpga;..\..\..\..\customer\boards\include;..\..\..\..\drivers\cmsis\sf32lb58x;..\..\..\..\drivers\cmsis\Include;..\..\..\..\external\CMSIS\Include;..\..\..\..\drivers\Include;..\..\..\..\rtos\rtthread\bsp\sifli\drivers\config\sf32lb58x;..\..\..\..\customer\boards\include\config\sf32lb58x;..\..\src</IncludePath>
             </VariousControls>
           </Cads>
           <Aads>
@@ -860,7 +860,7 @@
               <MiscControls>-march=armv8-m.main+cdecp1</MiscControls>
               <Define>SOC_BF0_HCPU, USE_HAL_DRIVER, SF32LB58X, ARM_MATH_LOOPUNROLL,JLINK,JLINK_FLASH_4,_USE_PRODUCTLINE,HAL_TICK_PER_SECOND=1000,HAL_USE_NAND, CFG_FACTORY_DEBUG</Define>
               <Undefine></Undefine>
-              <IncludePath>.;.\src;..\..\..\..\customer\boards\butterflipro_fpga;..\..\..\..\customer\boards\include;..\..\..\..\drivers\cmsis\sf32lb58x;..\..\..\..\drivers\cmsis\Include;..\..\..\..\external\CMSIS\Include;..\..\..\..\drivers\Include;..\..\..\..\rtos\rtthread\bsp\sifli\drivers\config\sf32lb58x;..\..\..\..\customer\boards\include\config\sf32lb58x;..\..\src;..\..\..\..\middleware\sifli_matrix</IncludePath>
+              <IncludePath>.;.\src;..\..\..\..\customer\boards\butterflipro_fpga;..\..\..\..\customer\boards\include;..\..\..\..\drivers\cmsis\sf32lb58x;..\..\..\..\drivers\cmsis\Include;..\..\..\..\external\CMSIS\Include;..\..\..\..\drivers\Include;..\..\..\..\rtos\rtthread\bsp\sifli\drivers\config\sf32lb58x;..\..\..\..\customer\boards\include\config\sf32lb58x;..\..\src</IncludePath>
             </VariousControls>
           </Cads>
           <Aads>
@@ -1381,7 +1381,7 @@
               <MiscControls>-march=armv8-m.main+cdecp1</MiscControls>
               <Define>SOC_BF0_HCPU, USE_HAL_DRIVER, SF32LB58X, ARM_MATH_LOOPUNROLL,JLINK,JLINK_FLASH_4,_USE_PRODUCTLINE,HAL_TICK_PER_SECOND=1000,HAL_USE_NAND, CFG_FACTORY_DEBUG,FLASH4_PINMUX_TYPE1</Define>
               <Undefine></Undefine>
-              <IncludePath>.;.\src;..\..\..\..\customer\boards\butterflipro_fpga;..\..\..\..\customer\boards\include;..\..\..\..\drivers\cmsis\sf32lb58x;..\..\..\..\drivers\cmsis\Include;..\..\..\..\external\CMSIS\Include;..\..\..\..\drivers\Include;..\..\..\..\rtos\rtthread\bsp\sifli\drivers\config\sf32lb58x;..\..\..\..\customer\boards\include\config\sf32lb58x;..\..\src;..\..\..\..\middleware\sifli_matrix</IncludePath>
+              <IncludePath>.;.\src;..\..\..\..\customer\boards\butterflipro_fpga;..\..\..\..\customer\boards\include;..\..\..\..\drivers\cmsis\sf32lb58x;..\..\..\..\drivers\cmsis\Include;..\..\..\..\external\CMSIS\Include;..\..\..\..\drivers\Include;..\..\..\..\rtos\rtthread\bsp\sifli\drivers\config\sf32lb58x;..\..\..\..\customer\boards\include\config\sf32lb58x;..\..\src</IncludePath>
             </VariousControls>
           </Cads>
           <Aads>
