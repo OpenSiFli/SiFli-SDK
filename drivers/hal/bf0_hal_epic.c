@@ -6730,6 +6730,7 @@ static HAL_StatusTypeDef EPIC_ConfigBlendEx(EPIC_HandleTypeDef *epic,
         if ((alpha[1] >= EPIC_LAYER_OPAQUE) && (0 == transform_cfg[1].angle)
                 && (!IS_MATRIX_TRANSFROM(&transform_cfg[1]))
                 && IS_NO_ALPHA_COLOR_MODE(input[1].color_mode)
+                && (!input[1].color_en)
                 && EPIC_IS_LAYER_A_IN_B(output, &input[1])
            )
         {

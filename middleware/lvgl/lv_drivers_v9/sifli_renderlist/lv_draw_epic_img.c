@@ -384,6 +384,14 @@ static void img_draw_core(lv_draw_task_t *draw_task, const lv_draw_image_dsc_t *
     const uint8_t *src_buf = decoded->data;
     lv_color_format_t cf = decoded->header.cf;
     uint32_t img_total_width;
+    uint8_t colorkey_filter_mask = 0;
+
+    const lv_image_colorkey_t *key = cf == LV_COLOR_FORMAT_RGB565 ? draw_dsc->colorkey : NULL;
+    if (key && !lv_draw_epic_colorkey_filter_mask(key, &colorkey_filter_mask))
+    {
+        LV_LOG_WARN("EPIC: This RGB565 color key range cannot be represented by the hardware filter");
+        return;
+    }
 
 #ifndef EPIC_SUPPORT_A8
     if (cf == LV_COLOR_FORMAT_A8)
@@ -499,10 +507,20 @@ static void img_draw_core(lv_draw_task_t *draw_task, const lv_draw_image_dsc_t *
             op->desc.blend.layer.color_en = false;
         }
 
+        if (key)
+        {
+            op->desc.blend.layer.color_en = true;
+            op->desc.blend.layer.filter_mask = colorkey_filter_mask;
+            op->desc.blend.layer.color_r = key->low.red;
+            op->desc.blend.layer.color_g = key->low.green;
+            op->desc.blend.layer.color_b = key->low.blue;
+        }
+
         bool no_transform = (op->desc.blend.layer.transform_cfg.angle == 0)
                             && (op->desc.blend.layer.transform_cfg.scale_x == EPIC_INPUT_SCALE_NONE)
                             && (op->desc.blend.layer.transform_cfg.scale_y == EPIC_INPUT_SCALE_NONE);
         bool can_overwrite_dst = no_transform
+                                 && !key
                                  && (draw_dsc->opa >= LV_OPA_MAX)
                                  && !(decoded->header.flags & (LV_IMAGE_FLAGS_USER1 | LV_IMAGE_FLAGS_JPEG))
                                  && img_cf_can_overwrite_dst(cf);

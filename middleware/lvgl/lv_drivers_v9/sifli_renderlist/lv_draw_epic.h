@@ -80,6 +80,7 @@ EPIC_LayerConfigTypeDef *lv_draw_epic_image_prepare(const void *src, lv_opa_t op
                                                   lv_color_t color, EPIC_LayerConfigTypeDef *mask);
 void lv_draw_epic_image_release(void *image);
 bool lv_draw_epic_is_indexed(lv_color_format_t cf);
+bool lv_draw_epic_colorkey_filter_mask(const lv_image_colorkey_t *key, uint8_t *mask);
 EPIC_LayerConfigTypeDef *lv_draw_epic_image_prepare_dsc(const lv_draw_image_dsc_t *dsc,
                                                         EPIC_LayerConfigTypeDef *mask);
 bool lv_draw_epic_bg_img(lv_draw_task_t *draw_task, const lv_draw_image_dsc_t *dsc,
