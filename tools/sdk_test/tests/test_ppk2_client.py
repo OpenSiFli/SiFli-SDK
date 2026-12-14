@@ -21,6 +21,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import zipfile
 from http.server import BaseHTTPRequestHandler
 from http.server import ThreadingHTTPServer
 from unittest import mock
@@ -690,6 +691,32 @@ class TestCapture(SdkTestCase):
         fields = lines[1].split(",")
         self.assertEqual(fields[0], "0.000000")
         self.assertAlmostEqual(float(fields[1]), 150.0)
+
+    def test_save_ppk2_writes_the_capture_at_its_own_rate(self):
+        client = FakePpk2Client()
+        client.wait_payload["summary"] = dict(SUMMARY, sample_rate_hz=1000)
+        client.artifact = b"".join(
+            struct.pack("<f", value) for value in (0.0, 100.0, 200.0, 300.0)
+        )
+        supply = Ppk2(client, TESTBED)
+        measurement = supply.measure_for(1.0)
+        measurement._artifacts["raw"]["size"] = 16
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "wave.ppk2")
+            measurement.save_ppk2(path)
+            with zipfile.ZipFile(path) as archive:
+                metadata = json.loads(archive.read("metadata.json"))
+                raw = archive.read("session.raw")
+        self.assertEqual(
+            metadata["metadata"]["samplesPerSecond"], 1000
+        )
+        # The full-rate samples must come through as they were fetched, not
+        # resampled or zeroed on the way to the writer.
+        currents = [
+            struct.unpack_from("<f", raw, offset)[0]
+            for offset in range(0, len(raw), 6)
+        ]
+        self.assertEqual(currents, [0.0, 100.0, 200.0, 300.0])
 
 
 class TestErrorTranslation(SdkTestCase):

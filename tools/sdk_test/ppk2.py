@@ -9,9 +9,9 @@ asks this client, which asks the agent.
 
 The wire contract lives in ``tools/lab_agent/server.py`` and
 ``tools/lab_agent/ppk2/service.py``. Only
-:meth:`Measurement.load_samples` and :meth:`Measurement.save_csv` need
-numpy, and it is imported there rather than at module import, so the
-client itself stays usable from a minimal runner.
+:meth:`Measurement.load_samples`, :meth:`Measurement.save_csv` and
+:meth:`Measurement.save_ppk2` need numpy, and it is imported there rather than
+at module import, so the client itself stays usable from a minimal runner.
 """
 
 from __future__ import annotations
@@ -341,6 +341,18 @@ class Measurement:
                 handle.write(
                     f"{start / self.sample_rate_hz:.6f},{value:.3f}\n"
                 )
+
+    def save_ppk2(self, path: str) -> None:
+        """Write the full-rate samples as a Nordic Power Profiler session.
+
+        The app opens the result directly. Digital channels are all low: this
+        SDK does not decode the PPK2's digital inputs yet. For a capture that
+        was already saved as CSV, use
+        :func:`sdk_test.ppk2_file.convert_csv_to_ppk2` instead.
+        """
+        from .ppk2_file import save_ppk2
+
+        save_ppk2(path, self.load_samples(), self.sample_rate_hz, logic=None)
 
     def mean_between(self, start_s: float, end_s: float) -> float:
         """The mean current over ``[start_s, end_s)``, in microamps.
