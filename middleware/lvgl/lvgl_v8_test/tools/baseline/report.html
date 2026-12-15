@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<title>LVGL v8 Static Page Performance Report</title>
+<style>
+  body { font-family: "Segoe UI", Arial, sans-serif; margin: 24px; color: #222; }
+  h1 { color: #2b3a67; margin-bottom: 4px; }
+  .meta { color: #666; font-size: 13px; }
+  table { border-collapse: collapse; width: 100%; margin-top: 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px; text-align: left; font-size: 14px; vertical-align: middle; }
+  th { background: #2b3a67; color: #fff; }
+  tr:nth-child(even) { background: #f8f9fb; }
+  .summary { background: #eef2ff; padding: 12px 16px; border-radius: 6px; margin-top: 12px; }
+  .summary b { color: #2b3a67; margin-right: 4px; }
+  .summary span { margin-right: 18px; }
+  .dim { color: #888; font-size: 12px; }
+  .ok { color: #1a7f37; font-size: 12px; }
+  .warn { color: #9a6700; font-weight: bold; font-size: 12px; }
+  .fail { color: #c0392b; font-weight: bold; font-size: 12px; }
+  img { display: block; border: 1px solid #ccc; }
+  .note { margin-top: 20px; font-size: 12px; color: #777; line-height: 1.6; }
+  .env { margin-top: 14px; border: 1px solid #dbe1f0; border-radius: 6px; padding: 10px 16px; background: #fbfcff; }
+  .env h2 { font-size: 15px; color: #2b3a67; margin: 0 0 8px 0; }
+  .envt { border-collapse: collapse; width: auto; margin-top: 0; font-size: 13px; }
+  .envt th, .envt td { border: 1px solid #e3e7f2; padding: 4px 10px; text-align: left; vertical-align: top; background: none; }
+  .envt th { color: #444; font-weight: 600; background: #f1f4fb; white-space: nowrap; }
+  .envt th.envhead { color: #2b3a67; background: #e6ebf8; }
+  .envnote { margin-top: 6px; font-size: 12px; color: #888; }
+</style></head><body>
+
+<h1>LVGL v8 Static Page Performance Report</h1>
+<p class="meta">Generated: 2026-11-27 22:10:03 &nbsp;|&nbsp; Mode: measure &nbsp;|&nbsp; Rounds: 1 &nbsp;|&nbsp; Pages: 14 &nbsp;|&nbsp; OK: 14</p>
+
+<div class="env">
+<h2>Test environment</h2>
+<table class="envt">
+<tr><th colspan="2" class="envhead">Hardware</th></tr><tr><th>Board</th><td>sf32lb58-lcd_a128r32n1_qspi_hcpu</td></tr><tr><th>SoC</th><td>SF32LB58X</td></tr><tr><th>Display</th><td>390x450</td></tr><tr><th>Console UART</th><td>COM21 @ 1000000 baud</td></tr><tr><th>Reset relay</th><td>COM3 ch1 (power pulse)</td></tr><tr><th>Host</th><td>Windows 11 (AMD64)</td></tr><tr><th>Host Python</th><td>3.14.0 / pyserial 3.5</td></tr><tr><th colspan="2" class="envhead">Software</th></tr><tr><th>LVGL</th><td>v8.3.1</td></tr><tr><th>Render path</th><td>EPIC hardware draw (LV_USE_GPU_SIFLI_EPIC)</td></tr><tr><th>Color depth</th><td>16</td></tr><tr><th>LCD framebuffer</th><td>two uncompressed framebuffers, 50 lines</td></tr><tr><th>FreeType</th><td>on, cache 1000000 B</td></tr><tr><th>Image cache (PSRAM)</th><td>1100000 B</td></tr><tr><th>Firmware</th><td>main.bin 1,597,648 B, built 2026-11-27 22:04</td></tr><tr><th>Build .config</th><td>middleware/lvgl/lvgl_v8_test/project/build_sf32lb58-lcd_a128r32n1_qspi_hcpu/.config (2026-11-26 18:05)</td></tr><tr><th>SDK commit</th><td>8701cb24a on main (worktree modified)</td></tr><tr><th>Collector</th><td>measure/1 round(s)/pages 0-13</td></tr>
+</table>
+<div class="envnote">Generated: 2026-11-27 22:10:03</div>
+</div>
+<script type="application/json" id="lvbench-env">{"meta": {"Generated": "2026-11-27 22:10:03"}, "hardware": {"Board": "sf32lb58-lcd_a128r32n1_qspi_hcpu", "SoC": "SF32LB58X", "Display": "390x450", "Console UART": "COM21 @ 1000000 baud", "Reset relay": "COM3 ch1 (power pulse)", "Host": "Windows 11 (AMD64)", "Host Python": "3.14.0 / pyserial 3.5"}, "software": {"LVGL": "v8.3.1", "Render path": "EPIC hardware draw (LV_USE_GPU_SIFLI_EPIC)", "Color depth": "16", "LCD framebuffer": "two uncompressed framebuffers, 50 lines", "FreeType": "on, cache 1000000 B", "Image cache (PSRAM)": "1100000 B", "Firmware": "main.bin 1,597,648 B, built 2026-11-27 22:04", "Build .config": "middleware/lvgl/lvgl_v8_test/project/build_sf32lb58-lcd_a128r32n1_qspi_hcpu/.config (2026-11-26 18:05)", "SDK commit": "8701cb24a on main (worktree modified)", "Collector": "measure/1 round(s)/pages 0-13"}, "missing": []}</script>
+
+<div class="summary">
+  <span><b>Avg FPS</b>50.0</span>
+  <span><b>Avg CPU usage</b>68.0%</span>
+  <span><b>Avg heap usage</b>86 KB</span>
+  <span><b>Avg memheap usage</b>163 KB</span>
+  
+</div>
+
+<table>
+  <tr>
+    <th style="width:40px">id</th>
+    <th>Page</th>
+    <th>Font</th>
+    <th style="width:60px">Status</th>
+    <th style="width:110px">FPS</th>
+    <th style="width:90px" title="driver-side lcd_ctrl fps statistics (2 s window)">LCD FPS</th>
+    <th style="width:80px">CPU</th>
+    <th style="width:150px">heap used / total</th>
+    <th style="width:90px">heap peak</th>
+    <th style="width:170px">memheap used / pool</th>
+    
+    <th style="width:210px">Snapshot</th>
+  </tr>
+  
+        <tr>
+          <td>0</td>
+          <td>obj/style</td>
+          <td>freetype</td>
+          <td><span class='ok'>OK</span><br><span class='dim'>1/1 rounds</span></td>
+          <td>60.0</td>
+          <td>61</td>
+          <td>88.5%</td>
+          <td>56 KB / 1808 KB</td>
+          <td>61 KB</td>
+          <td>app_ft_m: 104 KB / 976 KB<br>app_imag: 60 KB / 1.0 MB</td>
+          
+          <td><a href="snaps/page_0.png" target="_blank"><img src="snaps/page_0.png" width="195" height="225" loading="lazy" alt="page 0" /></a><br><span class='ok'>CRC OK</span></td>
+        </tr>
+        <tr>
+          <td>1</td>
+          <td>label/span</td>
+          <td>freetype</td>
+          <td><span class='ok'>OK</span><br><span class='dim'>1/1 rounds</span></td>
+          <td>60.0</td>
+          <td>61</td>
+          <td>78.4%</td>
+          <td>61 KB / 1808 KB</td>
+          <td>402 KB</td>
+          <td>app_ft_m: 144 KB / 976 KB<br>app_imag: 0 KB / 1.0 MB</td>
+          
+          <td><a href="snaps/page_1.png" target="_blank"><img src="snaps/page_1.png" width="195" height="225" loading="lazy" alt="page 1" /></a><br><span class='ok'>CRC OK</span></td>
+        </tr>
+        <tr>
+          <td>2</td>
+          <td>image/canvas</td>
+          <td>freetype</td>
+          <td><span class='ok'>OK</span><br><span class='dim'>1/1 rounds</span></td>
+          <td>60.0</td>
+          <td>61</td>
+          <td>32.0%</td>
+          <td>60 KB / 1808 KB</td>
+          <td>404 KB</td>
+          <td>app_ft_m: 144 KB / 976 KB<br>app_imag: 0 KB / 1.0 MB</td>
+          
+          <td><a href="snaps/page_2.png" target="_blank"><img src="snaps/page_2.png" width="195" height="225" loading="lazy" alt="page 2" /></a><br><span class='ok'>CRC OK</span></td>
+        </tr>
+        <tr>
+          <td>3</td>
+          <td>chart/meter</td>
+          <td>freetype</td>
+          <td><span class='ok'>OK</span><br><span class='dim'>1/1 rounds</span></td>
+          <td>35.0</td>
+          <td>37</td>
+          <td>100.0%</td>
+          <td>78 KB / 1808 KB</td>
+          <td>404 KB</td>
+          <td>app_ft_m: 146 KB / 976 KB<br>app_imag: 0 KB / 1.0 MB</td>
+          
+          <td><a href="snaps/page_3.png" target="_blank"><img src="snaps/page_3.png" width="195" height="225" loading="lazy" alt="page 3" /></a><br><span class='ok'>CRC OK</span></td>
+        </tr>
+        <tr>
+          <td>4</td>
+          <td>table/list</td>
+          <td>freetype</td>
+          <td><span class='ok'>OK</span><br><span class='dim'>1/1 rounds</span></td>
+          <td>32.0</td>
+          <td>33</td>
+          <td>100.0%</td>
+          <td>95 KB / 1808 KB</td>
+          <td>422 KB</td>
+          <td>app_ft_m: 147 KB / 976 KB<br>app_imag: 0 KB / 1.0 MB</td>
+          
+          <td><a href="snaps/page_4.png" target="_blank"><img src="snaps/page_4.png" width="195" height="225" loading="lazy" alt="page 4" /></a><br><span class='ok'>CRC OK</span></td>
+        </tr>
+        <tr>
+          <td>5</td>
+          <td>input</td>
+          <td>freetype</td>
+          <td><span class='ok'>OK</span><br><span class='dim'>1/1 rounds</span></td>
+          <td>10.0</td>
+          <td>11</td>
+          <td>100.0%</td>
+          <td>55 KB / 1808 KB</td>
+          <td>437 KB</td>
+          <td>app_ft_m: 148 KB / 976 KB<br>app_imag: 0 KB / 1.0 MB</td>
+          
+          <td><a href="snaps/page_5.png" target="_blank"><img src="snaps/page_5.png" width="195" height="225" loading="lazy" alt="page 5" /></a><br><span class='ok'>CRC OK</span></td>
+        </tr>
+        <tr>
+          <td>6</td>
+          <td>containers</td>
+          <td>freetype</td>
+          <td><span class='ok'>OK</span><br><span class='dim'>1/1 rounds</span></td>
+          <td>60.0</td>
+          <td>61</td>
+          <td>61.4%</td>
+          <td>75 KB / 1808 KB</td>
+          <td>593 KB</td>
+          <td>app_ft_m: 148 KB / 976 KB<br>app_imag: 1 KB / 1.0 MB</td>
+          
+          <td><a href="snaps/page_6.png" target="_blank"><img src="snaps/page_6.png" width="195" height="225" loading="lazy" alt="page 6" /></a><br><span class='ok'>CRC OK</span></td>
+        </tr>
+        <tr>
+          <td>7</td>
+          <td>calendar/msgbox</td>
+          <td>freetype</td>
+          <td><span class='ok'>OK</span><br><span class='dim'>1/1 rounds</span></td>
+          <td>34.0</td>
+          <td>36</td>
+          <td>100.0%</td>
+          <td>85 KB / 1808 KB</td>
+          <td>593 KB</td>
+          <td>app_ft_m: 157 KB / 976 KB<br>app_imag: 0 KB / 1.0 MB</td>
+          
+          <td><a href="snaps/page_7.png" target="_blank"><img src="snaps/page_7.png" width="195" height="225" loading="lazy" alt="page 7" /></a><br><span class='ok'>CRC OK</span></td>
+        </tr>
+        <tr>
+          <td>8</td>
+          <td>layout/anim</td>
+          <td>freetype</td>
+          <td><span class='ok'>OK</span><br><span class='dim'>1/1 rounds</span></td>
+          <td>60.0</td>
+          <td>61</td>
+          <td>76.5%</td>
+          <td>74 KB / 1808 KB</td>
+          <td>593 KB</td>
+          <td>app_ft_m: 157 KB / 976 KB<br>app_imag: 0 KB / 1.0 MB</td>
+          
+          <td><a href="snaps/page_8.png" target="_blank"><img src="snaps/page_8.png" width="195" height="225" loading="lazy" alt="page 8" /></a><br><span class='ok'>CRC OK</span></td>
+        </tr>
+        <tr>
+          <td>9</td>
+          <td>menu/honeycomb</td>
+          <td>freetype</td>
+          <td><span class='ok'>OK</span><br><span class='dim'>1/1 rounds</span></td>
+          <td>60.0</td>
+          <td>61</td>
+          <td>40.2%</td>
+          <td>67 KB / 1808 KB</td>
+          <td>593 KB</td>
+          <td>app_ft_m: 157 KB / 976 KB<br>app_imag: 0 KB / 1.0 MB</td>
+          
+          <td><a href="snaps/page_9.png" target="_blank"><img src="snaps/page_9.png" width="195" height="225" loading="lazy" alt="page 9" /></a><br><span class='ok'>CRC OK</span></td>
+        </tr>
+        <tr>
+          <td>10</td>
+          <td>clock/rotate_bg</td>
+          <td>freetype</td>
+          <td><span class='ok'>OK</span><br><span class='dim'>1/1 rounds</span></td>
+          <td>56.0</td>
+          <td>57</td>
+          <td>21.8%</td>
+          <td>306 KB / 1808 KB</td>
+          <td>593 KB</td>
+          <td>app_ft_m: 158 KB / 976 KB<br>app_imag: 0 KB / 1.0 MB</td>
+          
+          <td><a href="snaps/page_10.png" target="_blank"><img src="snaps/page_10.png" width="195" height="225" loading="lazy" alt="page 10" /></a><br><span class='ok'>CRC OK</span></td>
+        </tr>
+        <tr>
+          <td>11</td>
+          <td>clock/simple</td>
+          <td>freetype</td>
+          <td><span class='ok'>OK</span><br><span class='dim'>1/1 rounds</span></td>
+          <td>60.0</td>
+          <td>61</td>
+          <td>25.9%</td>
+          <td>55 KB / 1808 KB</td>
+          <td>649 KB</td>
+          <td>app_ft_m: 158 KB / 976 KB<br>app_imag: 0 KB / 1.0 MB</td>
+          
+          <td><a href="snaps/page_11.png" target="_blank"><img src="snaps/page_11.png" width="195" height="225" loading="lazy" alt="page 11" /></a><br><span class='ok'>CRC OK</span></td>
+        </tr>
+        <tr>
+          <td>12</td>
+          <td>clock/dial</td>
+          <td>freetype</td>
+          <td><span class='ok'>OK</span><br><span class='dim'>1/1 rounds</span></td>
+          <td>60.0</td>
+          <td>61</td>
+          <td>26.9%</td>
+          <td>55 KB / 1808 KB</td>
+          <td>649 KB</td>
+          <td>app_ft_m: 158 KB / 976 KB<br>app_imag: 0 KB / 1.0 MB</td>
+          
+          <td><a href="snaps/page_12.png" target="_blank"><img src="snaps/page_12.png" width="195" height="225" loading="lazy" alt="page 12" /></a><br><span class='ok'>CRC OK</span></td>
+        </tr>
+        <tr>
+          <td>13</td>
+          <td>msg/dropdown</td>
+          <td>freetype</td>
+          <td><span class='ok'>OK</span><br><span class='dim'>1/1 rounds</span></td>
+          <td>53.0</td>
+          <td>54</td>
+          <td>100.0%</td>
+          <td>79 KB / 1808 KB</td>
+          <td>649 KB</td>
+          <td>app_ft_m: 290 KB / 976 KB<br>app_imag: 0 KB / 1.0 MB</td>
+          
+          <td><a href="snaps/page_13.png" target="_blank"><img src="snaps/page_13.png" width="195" height="225" loading="lazy" alt="page 13" /></a><br><span class='ok'>CRC OK</span></td>
+        </tr>
+</table>
+
+<p class="note">
+Measurement basis: FPS is the average frame rate within a continuous 6-second window (each frame fully redraws the screen via <code>lv_refr_now()</code>);
+after each <code>lv_task_handler()</code> the firmware invalidates the whole screen, guaranteeing a full-redraw basis and not relying on <code>gpu_cfg force_full</code>;
+LCD FPS comes from the LCD driver's own statistics (the script sends <code>lcd_ctrl fps 1</code> before measuring; the driver prints one line every 2 s,
+and the report takes the last window of each measurement to avoid page-switch transients); it is the number of frames actually pushed by the driver, with a small difference from the full-redraw FPS above;
+CPU is the cpu_usage_profiler sample; heap comes from <code>rt_memory_info()</code> (system heap),
+memheap comes from registered memheap objects (e.g. PSRAM pool), and the peak is the maximum since boot.
+Snapshots are generated on the board by <code>lv_snapshot_take()</code> as RGB565 pixels, transferred over serial and converted to PNG by this script;
+the board CRC is a pixel-sum checksum that the script recomputes and compares; MISMATCH means dropped serial bytes (the script automatically resends the snapshot).
+</p>
+</body></html>

@@ -1,0 +1,10 @@
+config CUSTOM_MEM_MAP
+    bool
+        select custom_mem_map
+        default y if !SOC_SIMULATOR
+
+# Skip SDK default FreeType builtin registration. We only load fonts from
+# /font/*.ttf at boot and pick our DroidSans as default.
+config FREETYPE_FONT_NAME
+    bool
+    default y

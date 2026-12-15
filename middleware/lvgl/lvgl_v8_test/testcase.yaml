@@ -1,0 +1,39 @@
+# SPDX-FileCopyrightText: 2026 SiFli Technologies(Nanjing) Co., Ltd
+# SPDX-License-Identifier: Apache-2.0
+#
+# LVGL v8 static-page benchmark, driven through the `pytest` harness.
+#
+# Why pytest and not `console`: one page of this benchmark is a conversation --
+# send `lvbench measure <id>`, wait for the PAGE/FPS/CPU/MEM/MEMHEAP lines, then
+# sit through a binary snapshot transfer until `@@LVB END` resynchronises the
+# stream. Fourteen pages of that is control flow, not a list of expectations.
+#
+# The firmware speaks a line protocol on the console (see src/main.c):
+#   @@LVB READY <pages> <w>x<h>
+#   @@LVB PAGE <id> <name> font=<freetype|montserrat>
+#   @@LVB FPS <fps> ms=6000          -- 6-second window, full-screen redraw
+#   @@LVB CPU <pct>
+#   @@LVB MEM <total> <used> <max>
+#   @@LVB MEMHEAP pool=<n> used=<n> max=<n> name=<name>
+#   @@LVB SNAP <w>x<h> crc=0xXXXX len=<n>   -- binary RGB565 follows
+#   @@LVB END sent=<n>
+#
+# The snapshot payload is binary and the framework console is UTF-8 text, so
+# this suite validates the SNAP header (size + CRC + byte count echoed in END)
+# rather than the pixels. Pixel-level checks stay with tools/lvgl_v8_collect.py,
+# which owns a raw serial port for exactly that reason.
+tests:
+  - id: lvgl_v8.fps
+    description: >
+      Measure per-page LVGL v8 refresh FPS (6s full-screen redraw window),
+      CPU usage, heap and memheap occupancy on all 14 static pages.
+    harness: pytest
+    tags: [lvgl, fps, pytest]
+    platform_allow:
+      - sf32lb58-lcd_a128r32n1_qspi
+      - sf32lb58-lcd_a128r32n1_qspi_hcpu
+    integration_platforms: [sf32lb58-lcd_a128r32n1_qspi]
+    # 14 pages x (1s settle + 6s FPS window + ~4s snapshot) plus build/flash.
+    timeout: 600
+    harness_config:
+      pytest_root: .

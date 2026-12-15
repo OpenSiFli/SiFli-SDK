@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<title>LVGL v8 Static Page Performance Report</title>
+<style>
+  body { font-family: "Segoe UI", Arial, sans-serif; margin: 24px; color: #222; }
+  h1 { color: #2b3a67; margin-bottom: 4px; }
+  .meta { color: #666; font-size: 13px; }
+  table { border-collapse: collapse; width: 100%; margin-top: 16px; }
+  th, td { border: 1px solid #ddd; padding: 8px; text-align: left; font-size: 14px; vertical-align: middle; }
+  th { background: #2b3a67; color: #fff; }
+  tr:nth-child(even) { background: #f8f9fb; }
+  .summary { background: #eef2ff; padding: 12px 16px; border-radius: 6px; margin-top: 12px; }
+  .summary b { color: #2b3a67; margin-right: 4px; }
+  .summary span { margin-right: 18px; }
+  .dim { color: #888; font-size: 12px; }
+  .ok { color: #1a7f37; font-size: 12px; }
+  .fail { color: #c0392b; font-weight: bold; font-size: 12px; }
+  img { display: block; border: 1px solid #ccc; }
+  .note { margin-top: 20px; font-size: 12px; color: #777; line-height: 1.6; }
+</style></head><body>
+
+<h1>LVGL v8 Static Page Performance Report</h1>
+<p class="meta">Generated: 2026-11-06 15:49:16 &nbsp;|&nbsp; Mode: measure &nbsp;|&nbsp; Rounds: 1 &nbsp;|&nbsp; Pages: 14 &nbsp;|&nbsp; Passed: 14</p>
+
+<div class="summary">
+  <span><b>Avg FPS</b>35.1</span>
+  <span><b>Avg CPU usage</b>79.8%</span>
+  <span><b>Avg heap usage</b>70 KB</span>
+  <span><b>Avg memheap usage</b>154 KB</span>
+  
+</div>
+
+<table>
+  <tr>
+    <th style="width:40px">id</th>
+    <th>Page</th>
+    <th>Font</th>
+    <th style="width:60px">Status</th>
+    <th style="width:110px">FPS</th>
+    <th style="width:90px" title="Driver-side lcd_ctrl fps statistics (2 s window)">LCD FPS</th>
+    <th style="width:80px">CPU</th>
+    <th style="width:150px">heap used / total</th>
+    <th style="width:90px">heap peak</th>
+    <th style="width:170px">memheap used / pool</th>
+    
+    <th style="width:210px">Screenshot</th>
+  </tr>
+  
+        <tr>
+          <td>0</td>
+          <td>obj/style</td>
+          <td>freetype</td>
+          <td><span class='ok'>OK</span></td>
+          <td>60.0</td>
+          <td>61</td>
+          <td>85.3%</td>
+          <td>51 KB / 1866 KB</td>
+          <td>56 KB</td>
+          <td>app_ft_m: 103 KB / 976 KB<br>app_imag: 0 KB / 1.0 MB</td>
+          
+          <td><a href="snaps/page_0.png" target="_blank"><img src="snaps/page_0.png" width="195" height="225" loading="lazy" alt="page 0" /></a><br><span class='ok'>CRC OK</span></td>
+        </tr>
+        <tr>
+          <td>1</td>
+          <td>label/span</td>
+          <td>freetype</td>
+          <td><span class='ok'>OK</span></td>
+          <td>30.0</td>
+          <td>31</td>
+          <td>72.0%</td>
+          <td>52 KB / 1866 KB</td>
+          <td>395 KB</td>
+          <td>app_ft_m: 143 KB / 976 KB<br>app_imag: 0 KB / 1.0 MB</td>
+          
+          <td><a href="snaps/page_1.png" target="_blank"><img src="snaps/page_1.png" width="195" height="225" loading="lazy" alt="page 1" /></a><br><span class='ok'>CRC OK</span></td>
+        </tr>
+        <tr>
+          <td>2</td>
+          <td>image/canvas</td>
+          <td>freetype</td>
+          <td><span class='ok'>OK</span></td>
+          <td>60.0</td>
+          <td>61</td>
+          <td>89.5%</td>
+          <td>50 KB / 1866 KB</td>
+          <td>396 KB</td>
+          <td>app_ft_m: 143 KB / 976 KB<br>app_imag: 0 KB / 1.0 MB</td>
+          
+          <td><a href="snaps/page_2.png" target="_blank"><img src="snaps/page_2.png" width="195" height="225" loading="lazy" alt="page 2" /></a><br><span class='ok'>CRC OK</span></td>
+        </tr>
+        <tr>
+          <td>3</td>
+          <td>chart/meter</td>
+          <td>freetype</td>
+          <td><span class='ok'>OK</span></td>
+          <td>20.0</td>
+          <td>21</td>
+          <td>86.0%</td>
+          <td>50 KB / 1866 KB</td>
+          <td>396 KB</td>
+          <td>app_ft_m: 144 KB / 976 KB<br>app_imag: 0 KB / 1.0 MB</td>
+          
+          <td><a href="snaps/page_3.png" target="_blank"><img src="snaps/page_3.png" width="195" height="225" loading="lazy" alt="page 3" /></a><br><span class='ok'>CRC OK</span></td>
+        </tr>
+        <tr>
+          <td>4</td>
+          <td>table/list</td>
+          <td>freetype</td>
+          <td><span class='ok'>OK</span></td>
+          <td>24.0</td>
+          <td>25</td>
+          <td>84.1%</td>
+          <td>56 KB / 1866 KB</td>
+          <td>396 KB</td>
+          <td>app_ft_m: 145 KB / 976 KB<br>app_imag: 0 KB / 1.0 MB</td>
+          
+          <td><a href="snaps/page_4.png" target="_blank"><img src="snaps/page_4.png" width="195" height="225" loading="lazy" alt="page 4" /></a><br><span class='ok'>CRC OK</span></td>
+        </tr>
+        <tr>
+          <td>5</td>
+          <td>input</td>
+          <td>freetype</td>
+          <td><span class='ok'>OK</span></td>
+          <td>15.0</td>
+          <td>16</td>
+          <td>85.4%</td>
+          <td>53 KB / 1866 KB</td>
+          <td>400 KB</td>
+          <td>app_ft_m: 146 KB / 976 KB<br>app_imag: 0 KB / 1.0 MB</td>
+          
+          <td><a href="snaps/page_5.png" target="_blank"><img src="snaps/page_5.png" width="195" height="225" loading="lazy" alt="page 5" /></a><br><span class='ok'>CRC OK</span></td>
+        </tr>
+        <tr>
+          <td>6</td>
+          <td>containers</td>
+          <td>freetype</td>
+          <td><span class='ok'>OK</span></td>
+          <td>59.0</td>
+          <td>61</td>
+          <td>93.9%</td>
+          <td>58 KB / 1866 KB</td>
+          <td>402 KB</td>
+          <td>app_ft_m: 146 KB / 976 KB<br>app_imag: 0 KB / 1.0 MB</td>
+          
+          <td><a href="snaps/page_6.png" target="_blank"><img src="snaps/page_6.png" width="195" height="225" loading="lazy" alt="page 6" /></a><br><span class='ok'>CRC OK</span></td>
+        </tr>
+        <tr>
+          <td>7</td>
+          <td>calendar/msgbox</td>
+          <td>freetype</td>
+          <td><span class='ok'>OK</span></td>
+          <td>20.0</td>
+          <td>21</td>
+          <td>70.2%</td>
+          <td>53 KB / 1866 KB</td>
+          <td>402 KB</td>
+          <td>app_ft_m: 156 KB / 976 KB<br>app_imag: 0 KB / 1.0 MB</td>
+          
+          <td><a href="snaps/page_7.png" target="_blank"><img src="snaps/page_7.png" width="195" height="225" loading="lazy" alt="page 7" /></a><br><span class='ok'>CRC OK</span></td>
+        </tr>
+        <tr>
+          <td>8</td>
+          <td>layout/anim</td>
+          <td>freetype</td>
+          <td><span class='ok'>OK</span></td>
+          <td>30.0</td>
+          <td>31</td>
+          <td>49.9%</td>
+          <td>56 KB / 1866 KB</td>
+          <td>402 KB</td>
+          <td>app_ft_m: 156 KB / 976 KB<br>app_imag: 0 KB / 1.0 MB</td>
+          
+          <td><a href="snaps/page_8.png" target="_blank"><img src="snaps/page_8.png" width="195" height="225" loading="lazy" alt="page 8" /></a><br><span class='ok'>CRC OK</span></td>
+        </tr>
+        <tr>
+          <td>9</td>
+          <td>menu/honeycomb</td>
+          <td>freetype</td>
+          <td><span class='ok'>OK</span></td>
+          <td>60.0</td>
+          <td>61</td>
+          <td>41.9%</td>
+          <td>53 KB / 1866 KB</td>
+          <td>402 KB</td>
+          <td>app_ft_m: 156 KB / 976 KB<br>app_imag: 0 KB / 1.0 MB</td>
+          
+          <td><a href="snaps/page_9.png" target="_blank"><img src="snaps/page_9.png" width="195" height="225" loading="lazy" alt="page 9" /></a><br><span class='ok'>CRC OK</span></td>
+        </tr>
+        <tr>
+          <td>10</td>
+          <td>clock/rotate_bg</td>
+          <td>freetype</td>
+          <td><span class='ok'>OK</span></td>
+          <td>4.0</td>
+          <td>5</td>
+          <td>99.7%</td>
+          <td>300 KB / 1866 KB</td>
+          <td>402 KB</td>
+          <td>app_ft_m: 156 KB / 976 KB<br>app_imag: 0 KB / 1.0 MB</td>
+          
+          <td><a href="snaps/page_10.png" target="_blank"><img src="snaps/page_10.png" width="195" height="225" loading="lazy" alt="page 10" /></a><br><span class='ok'>CRC OK</span></td>
+        </tr>
+        <tr>
+          <td>11</td>
+          <td>clock/simple</td>
+          <td>freetype</td>
+          <td><span class='ok'>OK</span></td>
+          <td>60.0</td>
+          <td>61</td>
+          <td>71.2%</td>
+          <td>49 KB / 1866 KB</td>
+          <td>644 KB</td>
+          <td>app_ft_m: 156 KB / 976 KB<br>app_imag: 0 KB / 1.0 MB</td>
+          
+          <td><a href="snaps/page_11.png" target="_blank"><img src="snaps/page_11.png" width="195" height="225" loading="lazy" alt="page 11" /></a><br><span class='ok'>CRC OK</span></td>
+        </tr>
+        <tr>
+          <td>12</td>
+          <td>clock/dial</td>
+          <td>freetype</td>
+          <td><span class='ok'>OK</span></td>
+          <td>30.0</td>
+          <td>31</td>
+          <td>91.8%</td>
+          <td>49 KB / 1866 KB</td>
+          <td>644 KB</td>
+          <td>app_ft_m: 156 KB / 976 KB<br>app_imag: 0 KB / 1.0 MB</td>
+          
+          <td><a href="snaps/page_12.png" target="_blank"><img src="snaps/page_12.png" width="195" height="225" loading="lazy" alt="page 12" /></a><br><span class='ok'>CRC OK</span></td>
+        </tr>
+        <tr>
+          <td>13</td>
+          <td>msg/dropdown</td>
+          <td>freetype</td>
+          <td><span class='ok'>OK</span></td>
+          <td>20.0</td>
+          <td>21</td>
+          <td>96.7%</td>
+          <td>54 KB / 1866 KB</td>
+          <td>644 KB</td>
+          <td>app_ft_m: 257 KB / 976 KB<br>app_imag: 0 KB / 1.0 MB</td>
+          
+          <td><a href="snaps/page_13.png" target="_blank"><img src="snaps/page_13.png" width="195" height="225" loading="lazy" alt="page 13" /></a><br><span class='ok'>CRC OK</span></td>
+        </tr>
+</table>
+
+<p class="note">
+Measurement basis: FPS is the average frame rate within a continuous 6 s window (each frame does a full-screen redraw via <code>lv_refr_now()</code>);
+the firmware invalidates the whole screen after every <code>lv_task_handler()</code>, keeping the full-screen redraw basis without relying on <code>gpu_cfg force_full</code>;
+LCD FPS comes from the LCD driver's own statistics (the script sends <code>lcd_ctrl fps 1</code> before measuring; the driver prints one line every 2 s,
+and the report takes the last window of each measurement to avoid page-switch transients); its basis is the number of frames actually pushed by the driver, which differs slightly from the full-screen redraw FPS above;
+CPU is the cpu_usage_profiler sample; heap comes from <code>rt_memory_info()</code> (system heap),
+memheap comes from registered memheap objects (such as the PSRAM pool), and the peak is the maximum value since boot.
+Screenshots are generated on the board by <code>lv_snapshot_take()</code> as RGB565 pixels, transferred over serial and converted to PNG by this script;
+the board-side CRC is a pixel-sum checksum, recomputed and compared by the script; MISMATCH means serial byte loss (the script automatically re-sends the screenshot request).
+</p>
+</body></html>
