@@ -686,6 +686,35 @@ endif
         bool "Enable LCD screen sized framebuffer manager module"
         default n
 
+if BSP_USING_LCD_FRAMEBUFFER && SOC_SF32LB57X && BF0_HCPU
+    choice
+        prompt "Preferred DMA1 channel type for LCD framebuffer copies"
+        default BSP_LCD_FB_DMA_FAST
+        help
+            Channels 1 and 2 provide higher SRAM-to-PSRAM copy performance.
+            Select standard channels if the display needs less bandwidth
+            and other peripherals need the faster channels.
+
+            The driver requests channel 1 for high performance or channel 3
+            for standard performance. If the requested channel is busy,
+            the HAL may allocate any free channel, even outside the group.
+
+            To select standard channels in proj.conf, set
+            CONFIG_BSP_LCD_FB_DMA_STANDARD=y. Kconfig generates
+            BSP_LCD_FB_DMA_CHANNEL automatically. Do not set it directly.
+
+        config BSP_LCD_FB_DMA_FAST
+            bool "High-performance channels (CH1-CH2)"
+
+        config BSP_LCD_FB_DMA_STANDARD
+            bool "Standard channels (CH3-CH8)"
+    endchoice
+
+    config BSP_LCD_FB_DMA_CHANNEL
+        int
+        default 1 if BSP_LCD_FB_DMA_FAST
+        default 3 if BSP_LCD_FB_DMA_STANDARD
+endif
 
     config BSP_USING_TOUCHD
         bool "Enable touch device"

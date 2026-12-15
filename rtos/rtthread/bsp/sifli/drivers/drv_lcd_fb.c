@@ -26,7 +26,12 @@
     On 57x, GPDMA channel 1&2 have better performance than other channels when copy SRAM to PSRAM.
     */
     #define ENABLE_GP_DMA_COPY //Copy with normal DMA
-    #define GP_DMA_CHANNEL   DMA1_Channel1
+    #ifndef BSP_LCD_FB_DMA_CHANNEL
+        #define BSP_LCD_FB_DMA_CHANNEL 1
+    #endif
+    #define GP_DMA_INSTANCE_(n) DMA1_Channel##n
+    #define GP_DMA_INSTANCE(n) GP_DMA_INSTANCE_(n)
+    #define GP_DMA_CHANNEL GP_DMA_INSTANCE(BSP_LCD_FB_DMA_CHANNEL)
 #endif /* SF32LB57X */
 
 #ifdef BSP_USING_HW_AES
@@ -789,12 +794,23 @@ static rt_err_t write_fb_async(LCD_AreaDef *clip_area, LCD_AreaDef *src_area, co
 
 
         HAL_DMA_RegisterCallback(&drv_lcd_fb.gpdma, HAL_DMA_XFER_CPLT_CB_ID, (void (*)(struct __DMA_HandleTypeDef *))drv_lcd_fb.dma_cb);
-        HAL_DMA_Start_IT(&drv_lcd_fb.gpdma, drv_lcd_fb.src, drv_lcd_fb.dst, counts);
-        if (drv_lcd_fb.gpdma.Instance != DMA1_Channel2 && drv_lcd_fb.gpdma.Instance != DMA1_Channel1)
+        HAL_StatusTypeDef status = HAL_DMA_Start_IT(&drv_lcd_fb.gpdma, drv_lcd_fb.src, drv_lcd_fb.dst, counts);
+        uint32_t channel = (drv_lcd_fb.gpdma.ChannelIndex >> 2) + 1;
+        if (status != HAL_OK)
         {
-            //Only DMA1_Channel2 and DMA1_Channel1 have good performance on PSRAM read
-            LOG_W("Can't allocate DMA1_Channel2 or DMA1_Channel1. Using channel %d(base 1).", (drv_lcd_fb.gpdma.ChannelIndex >> 2) + 1);
+            RT_ASSERT(status == HAL_OK);
         }
+#if BSP_LCD_FB_DMA_CHANNEL <= 2
+        else if (channel > 2)
+        {
+            LOG_W("Can't allocate DMA1_Channel2 or DMA1_Channel1. Using channel %d(base 1).", channel);
+        }
+#else
+        else if (channel != BSP_LCD_FB_DMA_CHANNEL)
+        {
+            LOG_D("Framebuffer DMA1 preferred channel %d, using channel %d.", BSP_LCD_FB_DMA_CHANNEL, channel);
+        }
+#endif
 
 #ifdef DRV_LCD_FB_STATISTICS
         drv_lcd_fb.gpdma_copy_cnt++;
