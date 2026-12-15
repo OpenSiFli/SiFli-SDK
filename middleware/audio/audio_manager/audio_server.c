@@ -2544,6 +2544,10 @@ tx_mix_check:
     server->only_one_client = client;
     RT_ASSERT(!device->is_busy);
 #endif
+    if (server->current_audio_type_listener)
+    {
+        server->current_audio_type_listener(client->audio_type, 0);
+    }
 
     device->rx_samplerate = client->parameter.read_samplerate;
 
@@ -4488,7 +4492,10 @@ AUDIO_API void audio_server_register_listener(audio_server_listener_func func, u
     RT_ASSERT(g_server.is_server_inited);
 
     lock();
-    g_server.local_music_listener = func;
+    if (what_to_listen == 0)
+        g_server.local_music_listener = func;
+    else
+        g_server.current_audio_type_listener = func;
     unlock();
 }
 

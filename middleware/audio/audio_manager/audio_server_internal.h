@@ -278,6 +278,7 @@ typedef struct _audio_device_ctrl_t
 typedef struct
 {
     audio_server_listener_func  local_music_listener;
+    audio_server_listener_func  current_audio_type_listener;
     struct rt_event     event;
     struct rt_event     down_event;
     struct rt_mutex     mutex;

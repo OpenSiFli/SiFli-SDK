@@ -311,12 +311,14 @@ typedef void (*audio_server_listener_func)(uint32_t message, uint32_t reserved);
 /**
   * @brief  register server message listener. must not be called before INIT_ENV_EXPORT(audio_server_init) was ran;
   * @param  func callback
-  * @param  what_to_listen the messages what to listen, 0--local music message
+  * @param  what_to_listen the messages what to listen, 0--local music message 1--current audio type message
   * @param  reserved
   * @retval void
   *          if what_to_listen is 0, message parameter in audio_server_listener_func is:
   *            0: local music can't play
   *            1: local music can play
+  *          if what_to_listen is 1, message parameter in audio_server_listener_func is audio_type_t
+  *
   *          other what_to_listen is not defined now
   */
 void audio_server_register_listener(audio_server_listener_func func, uint32_t what_to_listen, uint32_t reserved);
