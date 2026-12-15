@@ -3,6 +3,7 @@ BasedOnStyle: LLVM
 AccessModifierOffset: -4
 AllowShortFunctionsOnASingleLine: None
 BreakBeforeBraces: Allman
+BreakBeforeBinaryOperators: NonAssignment
 IndentWidth: 4
 PPIndentWidth: 4
 TabWidth: 4
