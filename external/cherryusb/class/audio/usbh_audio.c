@@ -693,12 +693,16 @@ static int usbh_audio_ctrl_connect(struct usbh_hubport *hport, uint8_t intf)
                         case AUDIO_STREAMING_FORMAT_TYPE: {
                             struct audio_cs_if_as_format_type_descriptor *desc = (struct audio_cs_if_as_format_type_descriptor *)p;
 
-                            USB_ASSERT(desc->bSamFreqType == 1);
-                            USB_ASSERT(desc->bNrChannels <= CONFIG_USBHOST_AUDIO_MAX_CHANNELS);
-                            USB_ASSERT(cur_alt_setting < CONFIG_USBHOST_MAX_INTF_ALTSETTINGS);
+                            if (desc->bLength < AUDIO_SIZEOF_FORMAT_TYPE_DESC(0) || desc->bSamFreqType == 0 ||
+                                desc->bSamFreqType > CONFIG_USBHOST_AUDIO_MAX_SAMPLE_FREQ_NUM ||
+                                desc->bNrChannels == 0 || desc->bNrChannels > CONFIG_USBHOST_AUDIO_MAX_CHANNELS ||
+                                cur_alt_setting >= CONFIG_USBHOST_MAX_INTF_ALTSETTINGS ||
+                                desc->bLength < AUDIO_SIZEOF_FORMAT_TYPE_DESC(desc->bSamFreqType)) {
+                                goto invalid_format;
+                            }
 
                             audio_class->as_msg_table[cur_iface - audio_class->ctrl_intf - 1].bNrChannels = desc->bNrChannels;
-                            memcpy(&audio_class->as_msg_table[cur_iface - audio_class->ctrl_intf - 1].as_format[cur_alt_setting], desc, desc->bLength);
+                            memcpy(&audio_class->as_msg_table[cur_iface - audio_class->ctrl_intf - 1].as_format[cur_alt_setting], desc, AUDIO_SIZEOF_FORMAT_TYPE_DESC(desc->bSamFreqType));
                         } break;
                         default:
                             break;
@@ -753,6 +757,11 @@ static int usbh_audio_ctrl_connect(struct usbh_hubport *hport, uint8_t intf)
 
     usbh_audio_run(audio_class);
     return 0;
+
+invalid_format:
+    hport->config.intf[intf].priv = NULL;
+    usbh_audio_class_free(audio_class);
+    return -USB_ERR_INVAL;
 }
 
 static int usbh_audio_ctrl_disconnect(struct usbh_hubport *hport, uint8_t intf)
