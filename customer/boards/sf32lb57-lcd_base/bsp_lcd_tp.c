@@ -45,7 +45,7 @@ static void QSPI_PIN_Set(int pad, pin_function func, int flags, int hcpu)
 
 void BSP_LCD_PowerUp(void)
 {
-#if defined(BSP_USING_DCMI) && defined(BSP_USING_AW9523) && !defined(SOC_BF0_ACPU)
+#if !defined(BSP_DPI_RGB565_DVP) && defined(BSP_USING_DCMI) && defined(BSP_USING_AW9523) && !defined(SOC_BF0_ACPU)
     /*
      * The panel and the DVP camera share PA32/PA33/PA43/PA44/PA45 on this
      * devkit, so only one of them can own those pads. Power the camera down
@@ -56,9 +56,11 @@ void BSP_LCD_PowerUp(void)
 
 #ifdef BSP_LCDC_USING_DPI
     /* R channel */
+#ifndef BSP_DPI_RGB565_DVP
     HAL_PIN_Set(PAD_PA24, LCDC1_DPI_R0, PIN_NOPULL, 1);
     HAL_PIN_Set(PAD_PA25, LCDC1_DPI_R1, PIN_NOPULL, 1);
     HAL_PIN_Set(PAD_PA26, LCDC1_DPI_R2, PIN_NOPULL, 1);
+#endif
     HAL_PIN_Set(PAD_PA27, LCDC1_DPI_R3, PIN_NOPULL, 1);
     HAL_PIN_Set(PAD_PA28, LCDC1_DPI_R4, PIN_NOPULL, 1);
     HAL_PIN_Set(PAD_PA29, LCDC1_DPI_R5, PIN_NOPULL, 1);
@@ -66,8 +68,10 @@ void BSP_LCD_PowerUp(void)
     HAL_PIN_Set(PAD_PA31, LCDC1_DPI_R7, PIN_NOPULL, 1);
 
     /* G channel */
+#ifndef BSP_DPI_RGB565_DVP
     HAL_PIN_Set(PAD_PA32, LCDC1_DPI_G0, PIN_NOPULL, 1);
     HAL_PIN_Set(PAD_PA33, LCDC1_DPI_G1, PIN_NOPULL, 1);
+#endif
     HAL_PIN_Set(PAD_PA37, LCDC1_DPI_G2, PIN_NOPULL, 1);
     HAL_PIN_Set(PAD_PA38, LCDC1_DPI_G3, PIN_NOPULL, 1);
     HAL_PIN_Set(PAD_PA39, LCDC1_DPI_G4, PIN_NOPULL, 1);
@@ -76,9 +80,11 @@ void BSP_LCD_PowerUp(void)
     HAL_PIN_Set(PAD_PA42, LCDC1_DPI_G7, PIN_NOPULL, 1);
 
     /* B channel */
+#ifndef BSP_DPI_RGB565_DVP
     HAL_PIN_Set(PAD_PA43, LCDC1_DPI_B0, PIN_NOPULL, 1);
     HAL_PIN_Set(PAD_PA44, LCDC1_DPI_B1, PIN_NOPULL, 1);
     HAL_PIN_Set(PAD_PA45, LCDC1_DPI_B2, PIN_NOPULL, 1);
+#endif
     HAL_PIN_Set(PAD_PA52, LCDC1_DPI_B3, PIN_NOPULL, 1);
     HAL_PIN_Set(PAD_PA53, LCDC1_DPI_B4, PIN_NOPULL, 1);
     HAL_PIN_Set(PAD_PA54, LCDC1_DPI_B5, PIN_NOPULL, 1);
@@ -94,7 +100,7 @@ void BSP_LCD_PowerUp(void)
     HAL_PIN_Set(PAD_PA50, LCDC1_DPI_DE,    PIN_NOPULL, 1);
 
     /* Backlight */
-    HAL_PIN_Set(PAD_PA11, GPTIM2_CH2, PIN_NOPULL, 1);   // LCDC1_BL_PWM_CTRL, LCD backlight PWM (pwmt2 CH2)
+    HAL_PIN_Set(PAD_PA11, GPTIM1_CH4, PIN_NOPULL, 1);
 
 #elif defined(BSP_LCDC_USING_DBI)
     HAL_PIN_Set(PAD_PA24, LCDC1_8080_TE,    PIN_NOPULL, 1);

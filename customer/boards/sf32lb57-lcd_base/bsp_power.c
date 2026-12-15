@@ -86,16 +86,9 @@ void BSP_IO_Power_Down(int coreid, bool is_deep_sleep)
 void BSP_CAMERA_PowerUp(void)
 {
 #ifdef BSP_USING_DCMI
-    /*
-     * The DVP camera shares PA32/PA33/PA43/PA44/PA45 with the DPI/QADSPI
-     * panel. The LCD may have taken those pads over since BSP_PIN_Init()
-     * ran, so release the panel and install the DCMI function again before
-     * the sensor starts streaming. The two interfaces are mutually
-     * exclusive, the panel has to be powered on again afterwards.
-     */
-#ifdef BSP_USING_LCD
+#if defined(BSP_USING_LCD) && !defined(BSP_DPI_RGB565_DVP)
     BSP_LCD_PowerDown();
-#endif /* BSP_USING_LCD */
+#endif
     BSP_CAMERA_Pinmux();
 #endif /* BSP_USING_DCMI */
 

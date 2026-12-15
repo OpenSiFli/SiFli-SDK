@@ -13,10 +13,12 @@ config TOUCH_IRQ_PIN
 
 config LCD_PWM_BACKLIGHT_INTERFACE_NAME
     string
+    default "pwmt1" if BSP_LCDC_USING_DPI
     default "pwmt2"
 
 config LCD_PWM_BACKLIGHT_CHANEL_NUM
     int
+    default 4 if BSP_LCDC_USING_DPI
     default 2
 
 config LCD_BACKLIGHT_CONTROL_PIN
@@ -45,6 +47,12 @@ config EPD_TPS_PWRUP_PIN
     default 26
 
 menu "SF32LB57-LCD Configuration"
+
+config BSP_DPI_RGB565_DVP
+    bool "RGB565 FPC with concurrent DVP capture"
+    depends on BSP_USING_BOARD_SF32LB57_LCD_N16R16_DPI && BSP_LCDC_USING_DPI && BSP_USING_DCMI
+    help
+        Requires an FPC disconnecting R0-R2, G0-G1 and B0-B2.
 
 config BSP_USING_CAMERA1
     bool "Camera 1"
