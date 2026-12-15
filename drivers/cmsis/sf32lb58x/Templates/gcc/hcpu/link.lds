@@ -373,6 +373,14 @@ SECTIONS
 #include "zbt_rom.lds"
 #endif
 
+#ifdef FLASH_TABLE_ONLY
+  /DISCARD/ :
+  {
+    *(.init)
+    *(.fini)
+  }
+#endif
+
 #ifndef FLASH_TABLE_ONLY
   .rom_ex :
   {
