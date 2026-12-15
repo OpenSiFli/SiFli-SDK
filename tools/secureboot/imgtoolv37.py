@@ -22,6 +22,7 @@ from Crypto.PublicKey import RSA
 from Crypto.Random import get_random_bytes
 from Crypto.Cipher import AES, PKCS1_OAEP
 from Crypto.Hash import SHA256
+from Crypto.Hash import CMAC
 from Crypto.Signature import pkcs1_15
 from Crypto.Util import Counter
 from crccheck.crc import Crc32Mpeg2
@@ -337,7 +338,34 @@ def gen_root() :
     session_key = get_random_bytes(32) 
     file_out = open(FLAGS.key+".bin", "wb")
     file_out.write(session_key)
-    
+
+def cmac_sign_data(key, data):
+    c = CMAC.new(key, ciphermod=AES)
+    c.update(data)
+    return c.digest()
+
+def append_cmac_sign():
+    """Append a 16-byte AES-CMAC of the image to <img>_signed<ext>.
+
+    The boot ROM reads ftab/image bytes and the CMAC from the bytes that
+    follow them, so the signature must cover exactly the bytes that are
+    downloaded. ``--key`` is a prefix; the key is read from <key>.bin.
+    """
+    with open(FLAGS.key+".bin", "rb") as file_key:
+        root_key = file_key.read()
+
+    with open(FLAGS.img, "rb") as file_img:
+        data = bytearray(file_img.read())
+
+    signature = cmac_sign_data(root_key, data)
+
+    base_name, ext = os.path.splitext(FLAGS.img)
+    signed_filename = base_name + "_signed" + ext
+    with open(signed_filename, "wb") as file_out:
+        file_out.write(data)
+        file_out.write(signature)
+    print("signed image: " + signed_filename)
+
 def enc_ftab() :
     #1. Open key
     file_in=open(FLAGS.key+".bin", "rb")
@@ -851,6 +879,7 @@ if __name__ == '__main__':
          Encrypt image:     python imgtool.py enc --key=<keyname> --img=<plain image> --eimg=<encrypted image> --bksize=<block size>
          Encrypt flashtable: python imgtool.py enctab --key=<keyname> --table=<flash table>
          NonEncrypt flashtable: python imgtool.py ftab --table=<flash table>
+         Append CMAC:       python imgtool.py append_cmac_sign --key=<keyname> --img=<plain image>
          
          Validate commands:
          Decrypt image:     python imgtool.py dec --key=<keyname> --img=<plain image> --eimg=<encrypted image> --bksize=<block size>  
@@ -858,7 +887,7 @@ if __name__ == '__main__':
          Print Non-ecnrypted: python imgtool.py rftab --table=<flash table>
          '''))
 
-    parser.add_argument('action', choices=['enc', 'dec', 'uid', 'root','dumproot', 'enctab', 'dectab','ftab','rftab','gensig','dumpsig', 'test', 'compress', 'gen_dfu'], default='enc')
+    parser.add_argument('action', choices=['enc', 'dec', 'uid', 'root','dumproot', 'enctab', 'dectab','ftab','rftab','gensig','dumpsig', 'test', 'compress', 'gen_dfu', 'append_cmac_sign'], default='enc')
     parser.add_argument(
         '--img',
         type=str,
@@ -987,3 +1016,5 @@ if __name__ == '__main__':
         compress_and_sign_image()
     if (FLAGS.action == 'gen_dfu'):
         dfu_generation()
+    if (FLAGS.action == 'append_cmac_sign'):
+        append_cmac_sign()
