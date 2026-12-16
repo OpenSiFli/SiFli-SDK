@@ -23,7 +23,7 @@ sudo apt-get install git wget flex bison gperf python3 python3-pip python3-venv 
 
 :::
 
-:::{tab-item} CentOS 7 & 8
+:::{tab-item} CentOS Stream 8 & 9
 
 ```bash
 sudo yum -y update && sudo yum install git wget flex bison gperf python3 python3-setuptools cmake ninja-build ccache dfu-util libusbx
@@ -40,6 +40,14 @@ sudo pacman -S --needed gcc git make flex bison gperf python cmake ninja ccache 
 :::
 
 ::::
+
+:::{note}
+Linux hosts need glibc 2.27 or newer. In the locked default Python
+environment, NumPy and Pillow only publish `manylinux_2_27`/`manylinux_2_28`
+wheels (and argon2-cffi-bindings `manylinux_2_26`/`manylinux_2_28`), so older
+distributions such as CentOS 7 (glibc 2.17) cannot install the default
+environment from wheels.
+:::
 
 :::::
 

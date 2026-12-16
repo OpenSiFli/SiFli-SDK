@@ -23,7 +23,7 @@ sudo apt-get install git wget flex bison gperf cmake ninja-build ccache libffi-d
 
 :::
 
-:::{tab-item} CentOS 7 & 8
+:::{tab-item} CentOS Stream 8 & 9
 
 ```bash
 sudo yum -y update && sudo yum install git wget flex bison gperf cmake ninja-build ccache dfu-util libusbx
@@ -40,6 +40,13 @@ sudo pacman -S --needed gcc git make flex bison gperf cmake ninja ccache dfu-uti
 :::
 
 ::::
+
+:::{note}
+Linux 主机需要 glibc 2.27 及以上。默认 Python 环境锁定的包中，NumPy 和 Pillow
+只提供 `manylinux_2_27`/`manylinux_2_28` 轮子（argon2-cffi-bindings 为
+`manylinux_2_26`/`manylinux_2_28`），因此 CentOS 7（glibc 2.17）这类较老的发行版
+无法从轮子安装默认环境。
+:::
 
 :::::
 
