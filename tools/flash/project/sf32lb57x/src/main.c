@@ -20,6 +20,8 @@ static uint16_t flash1_div = 2;
 static uint16_t flash2_div = 2;
 static uint16_t flash3_div = 2;
 static uint16_t flash4_div = 2;
+static uint8_t chip_pkgid;
+static bool chip_efuse_valid;
 
 static void SystemClock_Config(void);
 static void Error_Handler(void);
@@ -92,20 +94,111 @@ void BSP_SetFlash4DIV(uint16_t div)
     flash4_div = div;
 }
 
+uint8_t BSP_GetPkgId(void)
+{
+    return chip_pkgid;
+}
+
+bool BSP_IsEfuseValid(void)
+{
+    return chip_efuse_valid;
+}
+
+static bool JLINK_DRV_ReadSsenAndPkgId(uint8_t *ssen, uint8_t *pkgid)
+{
+    uint32_t bank0_data[HAL_EFUSE_BANK_WORD_SIZE];
+    int32_t r;
+
+    *ssen = 0;
+    *pkgid = 0;
+
+    HAL_RCC_EnableModule(RCC_MOD_EFUSEC);
+    HAL_EFUSE_Init();
+
+    r = HAL_EFUSE_Read(0, (uint8_t *)bank0_data, HAL_EFUSE_BANK_SIZE);
+    if (HAL_EFUSE_BANK_SIZE != r)
+    {
+        return false;
+    }
+
+    if ((EFUSE_SSEN_SIZE != HAL_EFUSE_Extract(bank0_data, EFUSE_SSEN_OFFSET, ssen, EFUSE_SSEN_SIZE))
+            || (EFUSE_PKGID_SIZE != HAL_EFUSE_Extract(bank0_data, EFUSE_PKGID_OFFSET, pkgid, EFUSE_PKGID_SIZE)))
+    {
+        *ssen = 0;
+        *pkgid = 0;
+        return false;
+    }
+
+    return true;
+}
+
 static void JLINK_DRV_BSP_PIN_Init(void)
 {
     //MODIFY_REG(hwp_qspi1->WDTR, QSPI_WDTR_TIMEOUT_Msk, QSPI_WDTR_TIMEOUT_Msk);
     //MODIFY_REG(hwp_qspi2->WDTR, QSPI_WDTR_TIMEOUT_Msk, QSPI_WDTR_TIMEOUT_Msk);
     //MODIFY_REG(hwp_qspi3->WDTR, QSPI_WDTR_TIMEOUT_Msk, QSPI_WDTR_TIMEOUT_Msk);
 
-#ifdef JLINK_FLASH_1
-    //TODO
-    HAL_PIN_Set(PAD_SA01, MPI1_CS,   PIN_NOPULL, 1);
-    HAL_PIN_Set(PAD_SA09, MPI1_CLK,  PIN_NOPULL, 1);
-    HAL_PIN_Set(PAD_SA07, MPI1_DIO0, PIN_PULLDOWN, 1);
-    HAL_PIN_Set(PAD_SA02, MPI1_DIO1, PIN_PULLDOWN, 1);
-    HAL_PIN_Set(PAD_SA10, MPI1_DIO3, PIN_NOPULL, 1);
-    HAL_PIN_Set(PAD_SA00, MPI1_DIO2, PIN_PULLUP, 1);
+    uint8_t ssen;
+    uint8_t pkgid;
+    uint32_t val;
+
+    /* Initialize HAL_Delay_us internal sysclk_m before any HAL call that delays */
+    HAL_Delay_us(0);
+
+    chip_efuse_valid = JLINK_DRV_ReadSsenAndPkgId(&ssen, &pkgid);
+    chip_pkgid = pkgid;
+
+    val = MAKE_REG_VAL2(GET_REG_VAL2(ssen, SSEN_LDO18), PMUC_PERI_LDO_LDO18_EN_SS);
+    MODIFY_REG(hwp_pmuc->PERI_LDO, PMUC_PERI_LDO_LDO18_EN_SS_Msk, val);
+
+    val = MAKE_REG_VAL2(GET_REG_VAL2(ssen, SSEN_VDD33_LDO2), PMUC_PERI_LDO_VDD33_LDO2_EN_SS);
+    MODIFY_REG(hwp_pmuc->PERI_LDO, PMUC_PERI_LDO_VDD33_LDO2_EN_SS_Msk, val);
+
+    if (0 == GET_REG_VAL2(pkgid, PKGID_LDO18_EN))
+    {
+        HAL_PMU_ConfigPeriLdo(PMU_PERI_LDO_1V8, true, true);
+    }
+    if (0 == GET_REG_VAL2(pkgid, PKGID_LDO33_EN))
+    {
+        HAL_PMU_ConfigPeriLdo(PMU_PERI_LDO2_3V3, true, true);
+    }
+
+#if !defined(JLINK) || defined(JLINK_FLASH_1)
+    {
+        uint32_t boot_device = GET_REG_VAL2(pkgid, PKGID_BOOT_DEVICE);
+
+        if (PKGID_BOOT_DEVICE_MPI1_TYPE1 == boot_device)
+        {
+            HAL_PIN_Set(PAD_SA10, MPI1_FLASH_CLK,  PIN_NOPULL, 1);
+            HAL_PIN_Set(PAD_SA00, MPI1_FLASH_CS,   PIN_NOPULL, 1);
+            HAL_PIN_Set(PAD_SA12, MPI1_FLASH_DIO0, PIN_PULLDOWN, 1);
+            HAL_PIN_Set(PAD_SA02, MPI1_FLASH_DIO1, PIN_PULLDOWN, 1);
+            HAL_PIN_Set(PAD_SA04, MPI1_FLASH_DIO2, PIN_PULLUP, 1);
+            HAL_PIN_Set(PAD_SA11, MPI1_FLASH_DIO3, PIN_PULLUP, 1);
+        }
+        else if (PKGID_BOOT_DEVICE_MPI1_TYPE2 == boot_device)
+        {
+            HAL_PIN_Set(PAD_SA10, MPI1_FLASH_CLK,  PIN_NOPULL, 1);
+            HAL_PIN_Set(PAD_SA03, MPI1_FLASH_CS,   PIN_NOPULL, 1);
+            HAL_PIN_Set(PAD_SA12, MPI1_FLASH_DIO0, PIN_PULLDOWN, 1);
+            HAL_PIN_Set(PAD_SA02, MPI1_FLASH_DIO1, PIN_PULLDOWN, 1);
+            HAL_PIN_Set(PAD_SA01, MPI1_FLASH_DIO2, PIN_PULLUP, 1);
+            HAL_PIN_Set(PAD_SA09, MPI1_FLASH_DIO3, PIN_PULLUP, 1);
+        }
+
+        if ((PKGID_BOOT_DEVICE_MPI1_TYPE1 == boot_device)
+                || (PKGID_BOOT_DEVICE_MPI1_TYPE2 == boot_device))
+        {
+            uint32_t i;
+
+            /* DS1=0, DS0=1 (8mA drive) */
+            for (i = 0; i < (PAD_SA12 - PAD_SA00 + 1); i++)
+            {
+                HAL_PIN_Set_DS0(PAD_SA00 + i, 1, 1);
+                HAL_PIN_Set_DS1(PAD_SA00 + i, 1, 0);
+            }
+        }
+    }
 #endif
 
 #ifdef JLINK_FLASH_2
@@ -192,11 +285,6 @@ void HAL_MspInit(void)
     //debug_print("Init\r\n");
 }
 
-
-HAL_StatusTypeDef HAL_EFUSE_Init()
-{
-    return HAL_OK;
-}
 
 int BSP_CONFIG_get(int type, uint8_t *buf, int length)
 {

@@ -185,6 +185,8 @@ extern void BSP_SetFlash1DIV(uint16_t div);
 extern void BSP_SetFlash2DIV(uint16_t div);
 extern void BSP_SetFlash3DIV(uint16_t div);
 extern void BSP_SetFlash4DIV(uint16_t div);
+extern uint8_t BSP_GetPkgId(void);
+extern bool BSP_IsEfuseValid(void);
 
 int rt_hw_flash1_init()
 {
@@ -195,36 +197,34 @@ int rt_hw_flash1_init()
     qspi_configure_t flash_cfg1 = FLASH1_CONFIG;
     struct dma_config flash_dma1 = FLASH1_DMA_CONFIG;
     uint16_t div = BSP_GetFlash1DIV();
+    uint8_t pkgid = BSP_GetPkgId();
+    uint32_t boot_device = GET_REG_VAL2(pkgid, PKGID_BOOT_DEVICE);
 
-    uint32_t pid = (hwp_hpsys_cfg->IDR & HPSYS_CFG_IDR_PID_Msk) >> HPSYS_CFG_IDR_PID_Pos;
-
-    flash_cfg1.line = HAL_FLASH_NOR_MODE;
-    if (pid == 0)
-    {
-        board_pinmux_mpi1_puya_base();
-    }
-    else if (pid == 1)
-    {
-        board_pinmux_mpi1_gd();
-        flash_cfg1.line = HAL_FLASH_QMODE;
-    }
-    else 
+    if (!BSP_IsEfuseValid()
+            || ((PKGID_BOOT_DEVICE_MPI1_TYPE1 != boot_device)
+                && (PKGID_BOOT_DEVICE_MPI1_TYPE2 != boot_device)))
     {
 #if (DEBUG_JLINK+DEFAULT_TRACE)
         uint8_t hex[16];
-        debug_print("\r\nInvliad pid for SIP 1 flash: ");
-        debug_print((char *)htoa(hex, pid));
+        debug_print("\r\nInvalid pkgid for SIP 1 flash: efuse_valid ");
+        debug_print((char *)htoa(hex, BSP_IsEfuseValid()));
+        debug_print(" ,pkgid 0x");
+        debug_print((char *)htoa(hex, pkgid));
         debug_print("\r\n");
 #endif
         return 0;
     }
+
+    flash_cfg1.line = HAL_FLASH_QMODE;
 
     //flash_cfg1.base = HCPU_MPI_SBUS_ADDR(flash_cfg3.base);
     // init hardware, set dma, clock
     res = HAL_FLASH_Init(&(spi_flash_handle[0]), &flash_cfg1, &spi_flash_dma_handle[0], &flash_dma1, div);
 #if (DEBUG_JLINK+DEFAULT_TRACE)
     uint8_t hex[16];
-    debug_print("\r\nFLASH1 INIT : ID 0x");
+    debug_print("\r\nFLASH1 INIT : PKGID 0x");
+    debug_print((char *)htoa(hex, pkgid));
+    debug_print(" ,ID 0x");
     debug_print((char *)htoa(hex, spi_flash_handle[0].dev_id));
     debug_print(" ,res ");
     debug_print((char *)htoa(hex, res));
@@ -232,12 +232,6 @@ int rt_hw_flash1_init()
 #endif
     if (res == HAL_OK)
     {
-        if(pid == 0)    // for puya, need configure dio2 for diff memory
-        {
-            board_pinmux_mpi1_puya_ext(spi_flash_handle[0].dev_id == 0x176085);
-            HAL_FLASH_SET_QUAL_SPI((FLASH_HandleTypeDef *) & (spi_flash_handle[0].handle), true);
-            spi_flash_handle[0].handle.Mode = HAL_FLASH_QMODE;
-        }
         return 1;
     }
 #endif  // BSP_ENABLE_QSPI1
