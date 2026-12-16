@@ -1,0 +1,38 @@
+import os
+import rtconfig
+
+# Check SDK
+SIFLI_SDK = os.getenv('SIFLI_SDK')
+if not SIFLI_SDK:
+    print("Please run set_env.bat or export.ps1 in root folder of SIFLI SDK to set environment.")
+    exit()
+from building import *
+
+# Prepare environment
+PrepareEnv()
+
+# Add unmodified SDK bootloader project
+AddBootLoader(SIFLI_SDK, rtconfig.CHIP)
+
+# Set default compile options
+SifliEnv()
+
+TARGET = rtconfig.OUTPUT_DIR + rtconfig.TARGET_NAME + '.' + rtconfig.TARGET_EXT
+
+# Prepare building environment
+objs = PrepareBuilding(None)
+env = GetCurrentEnv()
+
+# Build user application
+DoBuilding(TARGET, objs)
+
+# Build standalone USB MSC OTA loader subproject into the 'dfu' slot.
+# Must be registered before AddFTAB() so ftab and download scripts include dfu.bin.
+loader_proj_path = os.path.abspath('../../loader/project')
+AddChildProj('dfu', loader_proj_path, False)
+
+# Add flash table build
+AddFTAB(SIFLI_SDK, rtconfig.CHIP, env)
+
+# Generate download scripts
+GenDownloadScript(env)

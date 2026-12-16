@@ -1,0 +1,34 @@
+import os
+import rtconfig
+
+# Check SDK
+SIFLI_SDK = os.getenv('SIFLI_SDK')
+if not SIFLI_SDK:
+    print("Please run set_env.bat or export.ps1 in root folder of SIFLI SDK to set environment.")
+    exit()
+from building import *
+
+PrepareEnv()
+SifliEnv()
+
+# Link standalone loader builds into the 'dfu' partition rather than 'main' (HCPU_FLASH_CODE).
+rtconfig.TARGET_NAME = 'dfu'
+TARGET = rtconfig.OUTPUT_DIR + rtconfig.TARGET_NAME + '.' + rtconfig.TARGET_EXT
+
+dfu_env = Environment(tools=['mingw'],
+                      AS=rtconfig.AS, ASFLAGS=rtconfig.AFLAGS,
+                      CC=rtconfig.CC, CFLAGS=rtconfig.CFLAGS,
+                      CXX=rtconfig.CXX, CXXFLAGS=rtconfig.CXXFLAGS,
+                      AR=rtconfig.AR, ARFLAGS='-rc', LIBPATH=['.'],
+                      RANLIB=rtconfig.RANLIB,
+                      LINK=rtconfig.LINK, LINKFLAGS=rtconfig.LFLAGS)
+dfu_env.PrependENVPath('PATH', rtconfig.EXEC_PATH)
+dfu_env['name'] = 'dfu'
+dfu_env['full_name'] = 'dfu'
+dfu_env['parent'] = ''
+
+objs = PrepareBuilding(dfu_env)
+env = GetCurrentEnv()
+DoBuilding(TARGET, objs)
+
+GenDownloadScript(env)

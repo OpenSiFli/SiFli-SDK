@@ -1,0 +1,10 @@
+import os
+from building import *
+
+cwd = GetCurrentDir()
+path = [cwd, os.path.abspath(os.path.join(cwd, '../../common'))]
+
+src = Glob('*.c')
+group = DefineGroup('Applications', src, CPPPATH=path, depend=[''])
+
+Return('group')

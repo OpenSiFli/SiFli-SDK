@@ -1,0 +1,1 @@
+# Inherits board rtconfig.py.

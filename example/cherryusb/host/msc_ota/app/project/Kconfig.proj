@@ -1,0 +1,23 @@
+# Application specific configuration.
+config CUSTOM_MEM_MAP
+    bool
+    select custom_mem_map
+    default y if !SOC_SIMULATOR
+
+menu "USB MSC OTA Example Configuration"
+
+config EXAMPLE_APP_VERSION
+    string "Application firmware version string"
+    default "1.0.0"
+
+config EXAMPLE_AUTO_DETECT_UDISK
+    bool "Auto-detect U-disk /update.bin in application and reboot into loader"
+    depends on PKG_CHERRYUSB_HOST && PKG_CHERRYUSB_HOST_MUSB_SIFLI && PKG_CHERRYUSB_HOST_MSC && RT_USING_DFS_ELMFAT
+    default n
+    help
+        When enabled, the user application initializes CherryUSB Host MSC and
+        listens for U-disk mount events. If /update.bin is valid and its CRC32
+        differs from the running firmware in NOR Flash, the application sets
+        the bootloader trigger flag and reboots into the USB OTA loader.
+
+endmenu
