@@ -338,7 +338,7 @@
             <v6Rtti>0</v6Rtti>
             <VariousControls>
               <MiscControls>-march=armv8-m.main+cdecp1</MiscControls>
-              <Define>SOC_BF0_HCPU, USE_HAL_DRIVER, SF32LB57X, ARM_MATH_LOOPUNROLL,JLINK,JLINK_FLASH_1,_USE_PRODUCTLINE</Define>
+              <Define>SOC_BF0_HCPU, USE_HAL_DRIVER, SF32LB57X, ARM_MATH_LOOPUNROLL,JLINK,JLINK_FLASH_1,_USE_PRODUCTLINE,HAL_TICK_PER_SECOND=1000</Define>
               <Undefine></Undefine>
               <IncludePath>.;.\src;..\..\..\..\customer\boards\include;..\..\..\..\drivers\cmsis\sf32lb57x;..\..\..\..\drivers\cmsis\Include;..\..\..\..\external\CMSIS\Include;..\..\..\..\drivers\Include;..\..\..\..\customer\boards\include\config\sf32lb57x;..\..\src;..\..\..\..\middleware\sifli_matrix</IncludePath>
             </VariousControls>
@@ -503,6 +503,16 @@
               <FileName>bf0_hal_hlp.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\..\..\drivers\hal\bf0_hal_hlp.c</FilePath>
+            </File>
+            <File>
+              <FileName>bf0_hal_efuse.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\..\..\drivers\hal\bf0_hal_efuse.c</FilePath>
+            </File>
+            <File>
+              <FileName>pmu_ldo_update.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\..\..\drivers\cmsis\sf32lb57x\pmu_ldo_update.c</FilePath>
             </File>
           </Files>
         </Group>
@@ -1006,6 +1016,16 @@
               <FileType>1</FileType>
               <FilePath>..\..\..\..\drivers\hal\bf0_hal_hlp.c</FilePath>
             </File>
+            <File>
+              <FileName>bf0_hal_efuse.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\..\..\drivers\hal\bf0_hal_efuse.c</FilePath>
+            </File>
+            <File>
+              <FileName>pmu_ldo_update.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\..\..\drivers\cmsis\sf32lb57x\pmu_ldo_update.c</FilePath>
+            </File>
           </Files>
         </Group>
       </Groups>
@@ -1508,6 +1528,16 @@
               <FileType>1</FileType>
               <FilePath>..\..\..\..\drivers\hal\bf0_hal_hlp.c</FilePath>
             </File>
+            <File>
+              <FileName>bf0_hal_efuse.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\..\..\drivers\hal\bf0_hal_efuse.c</FilePath>
+            </File>
+            <File>
+              <FileName>pmu_ldo_update.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\..\..\drivers\cmsis\sf32lb57x\pmu_ldo_update.c</FilePath>
+            </File>
           </Files>
         </Group>
       </Groups>
@@ -2009,6 +2039,16 @@
               <FileName>bf0_hal_hlp.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\..\..\drivers\hal\bf0_hal_hlp.c</FilePath>
+            </File>
+            <File>
+              <FileName>bf0_hal_efuse.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\..\..\drivers\hal\bf0_hal_efuse.c</FilePath>
+            </File>
+            <File>
+              <FileName>pmu_ldo_update.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\..\..\drivers\cmsis\sf32lb57x\pmu_ldo_update.c</FilePath>
             </File>
           </Files>
         </Group>
