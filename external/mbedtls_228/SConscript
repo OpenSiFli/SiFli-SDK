@@ -80,7 +80,7 @@ if GetDepend(['PKG_USING_MBEDTLS_EXAMPLE']):
         ROOT_CA_FILE += [path]
 
 if GetDepend(['PKG_USING_MBEDTLS_USE_ALL_CERTS']):
-    file_list = os.listdir(certs_default_dir)
+    file_list = sorted(os.listdir(certs_default_dir))
     if len(file_list):
         for i in range(0, len(file_list)):
             path = os.path.join(certs_default_dir, file_list[i])
@@ -88,7 +88,7 @@ if GetDepend(['PKG_USING_MBEDTLS_USE_ALL_CERTS']):
                 ROOT_CA_FILE += [path]
 
 if GetDepend(['PKG_USING_MBEDTLS_USER_CERTS']):
-    file_list = os.listdir(certs_user_dir)
+    file_list = sorted(os.listdir(certs_user_dir))
     if len(file_list):
         for i in range(0, len(file_list)):
             path = os.path.join(certs_user_dir, file_list[i])
@@ -134,7 +134,7 @@ if extra_dirs_cfg:
         if not os.path.isdir(entry):
             print("[mbedtls] Warning: extra cert dir not found, skipped:", entry)
             continue
-        for fname in os.listdir(entry):
+        for fname in sorted(os.listdir(entry)):
             fpath = os.path.join(entry, fname)
             if not os.path.isfile(fpath):
                 continue
@@ -143,7 +143,8 @@ if extra_dirs_cfg:
                 continue
             ROOT_CA_FILE += [fpath]
 
-ROOT_CA_FILE = list(set(ROOT_CA_FILE))
+# Preserve discovery order across SCons processes so the bundle stays reproducible.
+ROOT_CA_FILE = list(dict.fromkeys(ROOT_CA_FILE))
 
 file_content = ""
 
@@ -164,9 +165,16 @@ if len(ROOT_CA_FILE) > 0:
 # 7. Populate certificate template content
 cert_content = cert_subs.substitute(CERT_CONTENT = file_content)
 
-# 8. Write certificate template content to tls_certificate.c
-with open(output_cert_file, 'w') as f:
-    f.write(cert_content)
+# 8. Preserve the source timestamp when the certificate bundle is unchanged.
+try:
+    with open(output_cert_file, 'r', encoding='utf-8') as f:
+        previous_content = f.read()
+except FileNotFoundError:
+    previous_content = None
+
+if previous_content != cert_content:
+    with open(output_cert_file, 'w', encoding='utf-8') as f:
+        f.write(cert_content)
 
 
 src = Glob('mbedtls/library/*.c')
