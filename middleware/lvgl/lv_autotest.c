@@ -83,7 +83,7 @@
 #define AT_MAX_WRAPPED_INDEVS           8U
 #define AT_SERVICE_PERIOD_MS            20U
 #define AT_QUERY_TIMEOUT_MS             10000U
-#define AT_SNAP_TIMEOUT_MS              25000U
+#define AT_SNAP_TIMEOUT_MS              120000U
 #define AT_NODE_TEXT_INLINE_MAX         32U
 #define AT_NODE_PREFIX_MAX              16U
 #define AT_B64_LINE_CHARS               72U
@@ -208,11 +208,10 @@ static bool s_key_sent_press = false;
 static volatile uint32_t s_render_frames = 0;
 static volatile uint32_t s_render_pixels = 0;
 static volatile uint32_t s_last_refr_tick = 0;
-#ifndef LVGL_V9
-static void (*s_orig_monitor_cb)(struct _lv_disp_drv_t *disp_drv, uint32_t time, uint32_t px) = NULL;
-static bool s_monitor_hooked = false;
+#ifdef LVGL_V9
+static lv_display_t *s_hooked_disp = NULL;
 #else
-static bool s_refr_event_hooked = false;
+static void (*s_orig_monitor_cb)(struct _lv_disp_drv_t *disp_drv, uint32_t time, uint32_t px) = NULL;
 #endif
 
 static const char s_b64_table[] =
@@ -965,29 +964,28 @@ static void _autotest_v8_monitor_cb(struct _lv_disp_drv_t *disp_drv, uint32_t ti
 #endif
 
 /**
- * @brief    Attach the silent frame counter hook to the default display.
+ * @brief    Attach (or re-attach if overwritten by an app such as lv_demo_benchmark)
+ *           the silent frame counter hook on the default display.
  */
 static void _hook_display_monitor(void)
 {
 #ifdef LVGL_V9
-    if (!s_refr_event_hooked)
     {
         lv_display_t *disp = lv_display_get_default();
-        if (disp != NULL)
+        if (disp != NULL && disp != s_hooked_disp)
         {
             lv_display_add_event_cb(disp, _autotest_v9_refr_ready_cb, LV_EVENT_REFR_READY, NULL);
-            s_refr_event_hooked = true;
+            s_hooked_disp = disp;
         }
     }
 #else
-    if (!s_monitor_hooked)
     {
         lv_disp_t *disp = lv_disp_get_default();
-        if (disp != NULL && disp->driver != NULL)
+        if (disp != NULL && disp->driver != NULL
+            && disp->driver->monitor_cb != _autotest_v8_monitor_cb)
         {
             s_orig_monitor_cb = disp->driver->monitor_cb;
             disp->driver->monitor_cb = _autotest_v8_monitor_cb;
-            s_monitor_hooked = true;
         }
     }
 #endif
