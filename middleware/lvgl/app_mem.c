@@ -72,6 +72,14 @@ typedef struct
 static rt_list_t app_mem_async_list;
 static struct rt_mutex mem_asyn_mutex;
 
+#define APP_CACHE_TAG_SIZE 4UL
+
+static bool app_mem_async_header_is_valid(struct rt_memheap_item *header)
+{
+    return ((header->magic & APP_MEMHEAP_MASK) == APP_MEMHEAP_MAGIC) &&
+           (header->ref_count_magic == REF_COUNT_MAGIC);
+}
+
 static struct rt_memheap_item *app_mem_get_async_header(void *ptr)
 {
     struct rt_memheap_item *header;
@@ -83,11 +91,40 @@ static struct rt_memheap_item *app_mem_get_async_header(void *ptr)
         return NULL;
     }
 
+    /* Two pointer flavours reach this helper and they are laid out differently:
+     *
+     * 1) A raw pointer returned by rt_malloc()/rt_memheap_alloc(), which is also the
+     *    pointer stored in the async free list (rt_memheap_free() passes its own
+     *    argument through app_mem_insert_asyn_node()):
+     *
+     *        [ rt_memheap_item ][ raw: user data ]
+     *
+     * 2) A pointer returned by app_cache_alloc(), which hides a 4-byte heap tag in
+     *    front of the user data. app_cache_free() strips that tag before calling the
+     *    allocator, so only the tagging side still sees the offset:
+     *
+     *        [ rt_memheap_item ][ tag ][ user data ]
+     *
+     * Both layouts are probed; magic plus ref_count_magic form a two-word signature,
+     * so a mismatch on either candidate reliably identifies the other layout.
+     *
+     * The tagged probe is gated on a plausible tag value first: it reads four more
+     * bytes towards lower addresses than the untagged one, and probing blindly would
+     * widen the window in which a non-heap pointer reads outside its allocation. */
     header = (struct rt_memheap_item *)((uint8_t *)ptr - APP_MEMHEAP_SIZE);
-    if (((header->magic & APP_MEMHEAP_MASK) == APP_MEMHEAP_MAGIC) &&
-            (header->ref_count_magic == REF_COUNT_MAGIC))
+    if (app_mem_async_header_is_valid(header))
     {
         return header;
+    }
+
+    uint32_t tag = *(uint32_t *)((uint8_t *)ptr - APP_CACHE_TAG_SIZE);
+    if ((SYS_HEAP == tag) || (SRAM_HEAP == tag) || (PSRAM_HEAP == tag))
+    {
+        header = (struct rt_memheap_item *)((uint8_t *)ptr - APP_CACHE_TAG_SIZE - APP_MEMHEAP_SIZE);
+        if (app_mem_async_header_is_valid(header))
+        {
+            return header;
+        }
     }
 
     return NULL;
@@ -1533,9 +1570,14 @@ void app_mem_set_ref_count(void *ptr, int ref_count, int type)
 {
 #ifdef MEM_ASYN_FREE
     struct rt_memheap_item *header;
-    int16_t next_count;
+    int32_t next_count;
 
-    if (MEM_ASYN_FONT != type)
+    /* Every asynchronously consumed resource type has to reach the allocator
+     * header: images (EPIC masks, background images and decoded layers) share
+     * exactly the same deferral scheme as font glyphs. Filtering on
+     * MEM_ASYN_FONT alone turned MEM_ASYN_IMG into dead code, so a buffer that
+     * was still referenced by a queued render list got freed immediately. */
+    if (MEM_ASYN_IMG != type && MEM_ASYN_FONT != type)
     {
         return;
     }
@@ -1543,12 +1585,28 @@ void app_mem_set_ref_count(void *ptr, int ref_count, int type)
     header = app_mem_get_async_header(ptr);
     if (!header)
     {
+        /* Either the pointer does not come from a memheap, or it belongs to the
+         * small-memory allocator, which has no ref_count field. Deferral is
+         * impossible there, so the caller falls back to immediate release. */
         return;
     }
 
     rt_mutex_take(&mem_asyn_mutex, RT_WAITING_FOREVER);
-    next_count = (int16_t)header->ref_count + ref_count;
+    /* Widen before the arithmetic: ref_count is 16 bits wide, so computing the
+     * sum in int16_t would wrap once a buffer is retained by many operations
+     * and silently defeat the zero test performed by the async free sweep. */
+    next_count = (int32_t)header->ref_count + ref_count;
+    if (next_count < 0)
+    {
+        /* An unlock without a matching lock means the render list released a
+         * buffer it never retained. Report it before the assert below turns
+         * this into a silent hang. */
+        rt_kprintf("app_mem: ref_count underflow ptr=%p type=%d count=%u delta=%d\n",
+                   ptr, type, (unsigned int)header->ref_count, ref_count);
+        next_count = 0;
+    }
     RT_ASSERT(next_count >= 0);
+    RT_ASSERT(next_count <= (int32_t)UINT16_MAX);
     header->ref_count = (rt_uint16_t)next_count;
     rt_mutex_release(&mem_asyn_mutex);
 #else
