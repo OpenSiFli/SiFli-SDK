@@ -1,4 +1,11 @@
 menu "SiFli extend"
+        config LV_EPIC_3DTEXTURE
+            bool "Display static LVGL 3D textures with the EPIC render list"
+            depends on LVGL_V9 && DRV_EPIC_NEW_API && !LV_USE_OPENGLES
+            help
+                Use a persistent lv_image_dsc_t pointer as the texture ID.
+                The descriptor and pixels must outlive asynchronous rendering.
+
         config USING_BLOCK_MEM
             bool "Enable application block memory allocator"
             default n

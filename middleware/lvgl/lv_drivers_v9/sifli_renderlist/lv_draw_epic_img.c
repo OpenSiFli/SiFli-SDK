@@ -31,7 +31,6 @@
 #include "../../stdlib/lv_string.h"
 #include "../../core/lv_global.h"
 
-static void img_draw_transform(lv_draw_task_t *task);
 
 /*********************
  *      DEFINES
@@ -241,7 +240,10 @@ void lv_draw_epic_img(lv_draw_task_t *draw_task, const lv_draw_image_dsc_t *draw
 {
     if (draw_dsc->src == NULL && draw_dsc->base.user_data != NULL)
     {
-        img_draw_transform(draw_task);
+        lv_draw_epic_transform_dsc_t *transform = draw_dsc->base.user_data;
+        ((lv_draw_image_dsc_t *)draw_task->draw_dsc)->base.user_data = NULL;
+        lv_epic_submit_transform(draw_task, transform);
+        lv_free(transform);
         return;
     }
 
@@ -306,19 +308,18 @@ rt_err_t lv_draw_epic_transform(lv_layer_t *target, const EPIC_LayerConfigTypeDe
     return RT_EOK;
 }
 
-static void img_draw_transform(lv_draw_task_t *task)
+void lv_epic_submit_transform(lv_draw_task_t *task, const lv_draw_epic_transform_dsc_t *dsc)
 {
-    lv_draw_image_dsc_t *image_dsc = task->draw_dsc;
-    lv_draw_epic_transform_dsc_t *dsc = image_dsc->base.user_data;
-    image_dsc->base.user_data = NULL;
     drv_epic_render_buf *render_buf = render_list_get_current_buf();
-    if (render_buf == NULL) goto done;
+    if (render_buf == NULL) return;
 
     int32_t offset_x, offset_y;
     lv_epic_get_coord_offset(task, &offset_x, &offset_y, NULL);
     lv_area_t draw_area;
-    lv_epic_area_to_render_coords(&task->area, offset_x, offset_y, &draw_area);
-    if (!lv_epic_clip_area_by_render_buf(&draw_area, render_buf)) goto done;
+    lv_area_t clipped;
+    if (!lv_area_intersect(&clipped, &task->area, &task->clip_area)) return;
+    lv_epic_area_to_render_coords(&clipped, offset_x, offset_y, &draw_area);
+    if (!lv_epic_clip_area_by_render_buf(&draw_area, render_buf)) return;
 
     EPIC_LayerConfigTypeDef layer = dsc->layer;
 
@@ -328,7 +329,7 @@ static void img_draw_transform(lv_draw_task_t *task)
     {
         matrix = lv_malloc(sizeof(*matrix));
         LV_ASSERT_MALLOC(matrix);
-        if (matrix == NULL) goto done;
+        if (matrix == NULL) return;
         /* Move the projected destination from display to layer-buffer space. */
         sifli_matrix_3x3_t translation;
         sifli_identity_3x3(&translation);
@@ -338,7 +339,7 @@ static void img_draw_transform(lv_draw_task_t *task)
         {
             lv_free(matrix);
             LV_ASSERT(0);
-            goto done;
+            return;
         }
     }
     else
@@ -350,7 +351,7 @@ static void img_draw_transform(lv_draw_task_t *task)
 
     drv_epic_operation *op = drv_epic_alloc_op(render_buf);
     LV_ASSERT_NULL(op);
-    if (op == NULL) goto done;
+    if (op == NULL) return;
 
     op->op = DRV_EPIC_DRAW_IMAGE;
     op->clip_area.x0 = draw_area.x1;
@@ -367,9 +368,6 @@ static void img_draw_transform(lv_draw_task_t *task)
     op->desc.blend.use_dest_as_bg = EPIC_BLEND_MODE_NORMAL;
     rt_err_t err = drv_epic_commit_op(op);
     RT_ASSERT(err == RT_EOK);
-
-done:
-    lv_free(dsc);
 }
 
 /**********************

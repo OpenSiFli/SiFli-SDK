@@ -891,6 +891,9 @@ static int32_t evaluate(lv_draw_unit_t *draw_unit, lv_draw_task_t *t)
         }
         break;
 
+#ifdef LV_EPIC_3DTEXTURE
+    case LV_DRAW_TASK_TYPE_3D:
+#endif
     case LV_DRAW_TASK_TYPE_IMAGE:
         if (t->preference_score > 80)
             t->preference_score = 80;
@@ -960,6 +963,11 @@ static void execute_drawing(lv_draw_epic_unit_t *u)
         lv_draw_epic_layer(t, t->draw_dsc, &t->area);
         break;
     }
+#ifdef LV_EPIC_3DTEXTURE
+    case LV_DRAW_TASK_TYPE_3D:
+        lv_draw_epic_3d_execute(t);
+        break;
+#endif
     case LV_DRAW_TASK_TYPE_IMAGE:
         lv_draw_epic_img(t, t->draw_dsc, &t->area);
         break;

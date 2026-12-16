@@ -136,6 +136,11 @@
 
     #define LV_USE_GPU       LV_USE_GPU_SIFLI_EPIC
     #define LV_USE_DRAW_EPIC LV_USE_GPU_SIFLI_EPIC
+#ifdef LV_EPIC_3DTEXTURE
+    #define LV_USE_3DTEXTURE 1
+    #define LV_3DTEXTURE_ID_NULL 0
+    typedef const void *lv_3dtexture_id_t;
+#endif
 
     /*
     Enable dithering for YUV420 images when output format is RGB565

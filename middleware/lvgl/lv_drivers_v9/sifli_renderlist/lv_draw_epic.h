@@ -42,6 +42,22 @@ typedef struct
 #endif
 } lv_draw_epic_transform_dsc_t;
 
+#if defined(LV_EPIC_3DTEXTURE) && defined(EPIC_SUPPORT_TRANS_MATRIX)
+/* Persistent, unpacked RGB565/RGB888/ARGB8565/ARGB8888 source. */
+typedef struct
+{
+    const lv_image_dsc_t *src;
+    lv_point_t pivot;           /* Relative to the untransformed destination, in pixels */
+    int16_t pivot_z, z_offset;  /* Positive Z points towards the viewer */
+    int16_t angle_x, angle_y, angle_z; /* Tenths of a degree, applied X then Y then Z */
+    uint16_t zoom;              /* 256 = 1x */
+    uint8_t fov;                /* Vertical field of view over destination height, degrees */
+    lv_opa_t opa;
+    bool h_flip, v_flip;
+    const lv_point_t *quad;     /* Optional absolute TL, BL, BR, TR corners override pose */
+} lv_epic_3d_dsc_t;
+#endif
+
 /**********************
  * GLOBAL PROTOTYPES
  **********************/
@@ -95,6 +111,16 @@ bool lv_draw_epic_retain_mask_data(void *mask);
 bool lv_draw_epic_retain_image_data(void *image_data);
 
 bool lv_draw_epic_retain_transform(sifli_matrix_3x3_t *matrix);
+
+#ifdef LV_EPIC_3DTEXTURE
+void lv_draw_epic_3d_execute(lv_draw_task_t *task);
+#ifdef EPIC_SUPPORT_TRANS_MATRIX
+void lv_epic_3d_dsc_init(lv_epic_3d_dsc_t *dsc);
+rt_err_t lv_draw_epic_3d(lv_layer_t *layer, const lv_epic_3d_dsc_t *dsc, const lv_area_t *coords);
+#endif
+#endif
+
+void lv_epic_submit_transform(lv_draw_task_t *task, const lv_draw_epic_transform_dsc_t *dsc);
 
 /* Queue a private EPIC image task on the target LVGL layer. */
 rt_err_t lv_draw_epic_transform(lv_layer_t *target, const EPIC_LayerConfigTypeDef *layer,

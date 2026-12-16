@@ -19,8 +19,14 @@
 #include "app_mem.h"
 
 
-/* This demo draws directly into the framebuffer through the legacy EPIC API. */
-#if (1 == LV_USE_GPU) && !defined(SF32LB55X) && !defined(DRV_EPIC_NEW_API)
+#if defined(DRV_EPIC_NEW_API) && defined(LV_EPIC_3DTEXTURE)
+#include "lv_draw_epic.h"
+#ifdef EPIC_SUPPORT_TRANS_MATRIX
+#define ROTATION_3D_MATRIX
+#endif
+#endif
+
+#if (1 == LV_USE_GPU) && !defined(SF32LB55X) && (!defined(DRV_EPIC_NEW_API) || defined(ROTATION_3D_MATRIX))
 #include "drv_epic.h"
 #if (IMAGE_CACHE_IN_SRAM_SIZE >= 258*1000)
     #define ROTATE_BG_IMG_VARIABLE clock_rotate_bg_bg   //Image size 257766 bytes, 359x359
@@ -58,7 +64,9 @@ LV_IMG_DECLARE(d3d_rotate);
 **/
 
 
+#ifndef ROTATION_3D_MATRIX
 #define ROTATION_3D_CACHE_SRC
+#endif
 
 typedef struct
 {
@@ -75,6 +83,9 @@ typedef struct
     lv_timer_t *redraw_task;
     lv_timer_t *auto_rotate_task;
 
+#ifdef ROTATION_3D_MATRIX
+    bool manual;
+#endif
     uint32_t log_level;
 } rotation3d_ctx_t;
 
@@ -117,6 +128,9 @@ static void redraw_task_handler(lv_timer_t *task)
 }
 static void auto_rotate_task_handler(lv_timer_t *task)
 {
+#ifdef ROTATION_3D_MATRIX
+    if (rotation3d.manual) return;
+#endif
     static int16_t d = 10;
 
     //  if((rotation3d.image_rotate_degree + d > 900) || (rotation3d.image_rotate_degree + d < 0))
@@ -135,6 +149,9 @@ static void img_event_handler(lv_event_t *e)
 
     if (LV_EVENT_LONG_PRESSED == event)
     {
+#ifdef ROTATION_3D_MATRIX
+        rotation3d.manual = false;
+#endif
         if (rotation3d.auto_rotate_task)
         {
             lv_timer_del(rotation3d.auto_rotate_task);
@@ -172,6 +189,40 @@ static void img_event_handler(lv_event_t *e)
     }
     else if (LV_EVENT_DRAW_MAIN == event)
     {
+#ifdef ROTATION_3D_MATRIX
+        lv_layer_t *layer = lv_event_get_layer(e);
+        lv_area_t box;
+        lv_obj_get_coords(lv_event_get_target_obj(e), &box);
+        lv_draw_rect_dsc_t bg;
+        lv_draw_rect_dsc_init(&bg);
+        bg.bg_color = lv_color_black();
+        lv_draw_rect(layer, &bg, &box);
+
+        lv_epic_3d_dsc_t face;
+        lv_epic_3d_dsc_init(&face);
+        int w = rotation3d.src_image[0]->header.w;
+        int h = rotation3d.src_image[0]->header.h;
+        int x = box.x1 + (lv_area_get_width(&box) - w) / 2;
+        int y = box.y1 + (lv_area_get_height(&box) - h) / 2;
+        lv_area_t area = {x, y, x + w - 1, y + h - 1};
+        face.pivot = (lv_point_t){w / 2, h / 2};
+        /* The new API places the source plane at Z=0. */
+        face.pivot_z = pivot_z - src_img_z;
+        face.zoom = src_zoom;
+        int degree = rotation3d.image_rotate_degree;
+        for (int i = 0; i < 2; i++)
+        {
+            int index = degree > 450 ? i : 1 - i;
+            int angle = degree - index * 900;
+            /* Draw the more oblique face first. */
+            face.src = rotation3d.src_image[index];
+            if (rotation3d.rotation_dir) face.angle_y = angle;
+            else face.angle_x = -angle;
+            rt_err_t err = lv_draw_epic_3d(layer, &face, &area);
+            if (rotation3d.log_level & ROTATE3D_LOG_DETAL)
+                rt_kprintf("rotation3d axis=%c angle=%d submit=%d\n", rotation3d.rotation_dir ? 'Y' : 'X', angle, err);
+        }
+#else
         uint32_t start_tick = rt_tick_get();
         uint32_t prev_epic_cnt = drv_get_epic_handle()->PerfCnt;
 
@@ -283,6 +334,7 @@ static void img_event_handler(lv_event_t *e)
                        cost_cnt / (HAL_RCC_GetHCLKFreq(CORE_ID_HCPU) / 1000));
         }
 
+#endif
         e->stop_processing = 1;
     }
 }
@@ -312,6 +364,10 @@ static void on_start(void)
     }
     src_zoom = LV_MIN((LV_IMG_ZOOM_NONE * LV_HOR_RES_MAX) / rotation3d.src_image[0]->header.w,
                       (LV_IMG_ZOOM_NONE * LV_VER_RES_MAX) / rotation3d.src_image[0]->header.h);
+#ifdef ROTATION_3D_MATRIX
+    /* Leave space for the approaching edge of the rotating faces. */
+    src_zoom = LV_MIN(src_zoom, LV_IMG_ZOOM_NONE);
+#endif
 
     rt_kprintf("last_dir=%d cur=%d %d,%d,%d\n", last_dir, rotation3d.rotation_dir, src_img_z, pivot_z, src_zoom);
 
@@ -435,7 +491,14 @@ static rt_err_t rotate_run(int argc, char **argv)
 {
     if (argc > 1)
     {
+#ifdef ROTATION_3D_MATRIX
+        int angle = strtol(argv[1], NULL, 10);
+        if (angle < -1 || angle > 900) return -RT_EINVAL;
+        rotation3d.manual = angle >= 0;
+        if (rotation3d.manual) rotation3d.image_rotate_degree = angle;
+#else
         rotation3d.image_rotate_degree = ((int16_t)strtol(argv[1], 0, 10));
+#endif
     }
     if (argc > 4)
     {
@@ -447,6 +510,9 @@ static rt_err_t rotate_run(int argc, char **argv)
     {
         rotation3d.log_level = strtoul(argv[5], 0, 10);
     }
+#ifdef ROTATION_3D_MATRIX
+    rotation3d.last_degree = -1;
+#endif
 
     return RT_EOK;
 }
