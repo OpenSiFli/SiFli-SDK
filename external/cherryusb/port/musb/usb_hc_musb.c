@@ -21,7 +21,7 @@
 #define MUSB_SIFLI_SWCNTL1_OFFSET 0x03b9
 #endif
 
-#if defined(CONFIG_USB_MUSB_SIFLI) && (defined(SF32LB52X) || defined(SF32LB56X))
+#if defined(CONFIG_USB_MUSB_SIFLI) && (defined(SF32LB52X) || defined(SF32LB56X) || defined(SF32LB57X))
 /* Host channel/slot layout on the 52/56 series:
  * IN pool = ch1..ch4, OUT pool = ch5..ch7 (ch0 is reserved for EP0). */
 #define MUSB_IN_SLOT_NUM  (4)
@@ -183,7 +183,7 @@ struct musb_hcd {
     volatile bool port_pec;
     volatile bool port_pe;
     struct musb_pipe pipe_pool[CONFIG_USB_MUSB_PIPE_NUM];
-#if defined(CONFIG_USB_MUSB_SIFLI) && (defined(SF32LB52X) || defined(SF32LB56X))
+#if defined(CONFIG_USB_MUSB_SIFLI) && (defined(SF32LB52X) || defined(SF32LB56X) || defined(SF32LB57X))
     uint8_t sifli_ep_map[MUSB_EP_SLOT_NUM]; /* slot layout: 0-3 = IN (ch1..ch4), 4-6 = OUT (ch5..ch7) */
 #endif
 } g_musb_hcd[CONFIG_USBHOST_MAX_BUS];
@@ -672,7 +672,7 @@ static int musb_pipe_alloc(struct usbh_bus *bus)
     return -1;
 }
 
-#if defined(CONFIG_USB_MUSB_SIFLI) && (defined(SF32LB52X) || defined(SF32LB56X))
+#if defined(CONFIG_USB_MUSB_SIFLI) && (defined(SF32LB52X) || defined(SF32LB56X) || defined(SF32LB57X))
 static int sifli_ep_map_take_slot(struct musb_hcd *hcd, uint8_t map_base, uint8_t ch_base, uint8_t ep_num)
 {
     uint8_t slot_cnt = (map_base == 0U) ? MUSB_IN_SLOT_NUM : MUSB_OUT_SLOT_NUM;
@@ -728,7 +728,7 @@ static void musb_pipe_free(struct musb_pipe *pipe)
     uintptr_t flags;
 
     flags = usb_osal_enter_critical_section();
-#if defined(CONFIG_USB_MUSB_SIFLI) && (defined(SF32LB52X) || defined(SF32LB56X))
+#if defined(CONFIG_USB_MUSB_SIFLI) && (defined(SF32LB52X) || defined(SF32LB56X) || defined(SF32LB57X))
     if (pipe->urb && pipe->urb->ep && pipe->urb->hport && pipe->urb->hport->bus &&
         (USB_GET_ENDPOINT_TYPE(pipe->urb->ep->bmAttributes) != USB_ENDPOINT_TYPE_CONTROL)) {
         sifli_ep_map_free(pipe->urb->hport->bus, pipe->chidx);
@@ -764,7 +764,7 @@ int usb_hc_init(struct usbh_bus *bus)
 
     memset(&g_musb_hcd[bus->hcd.hcd_id], 0, sizeof(struct musb_hcd));
 
-#if defined(CONFIG_USB_MUSB_SIFLI) && (defined(SF32LB52X) || defined(SF32LB56X))
+#if defined(CONFIG_USB_MUSB_SIFLI) && (defined(SF32LB52X) || defined(SF32LB56X) || defined(SF32LB57X))
     for (uint8_t i = 0; i < MUSB_EP_SLOT_NUM; i++) {
         g_musb_hcd[bus->hcd.hcd_id].sifli_ep_map[i] = 0xFF;
     }
@@ -967,7 +967,7 @@ int usbh_submit_urb(struct usbh_urb *urb)
     if (USB_GET_ENDPOINT_TYPE(urb->ep->bmAttributes) == USB_ENDPOINT_TYPE_CONTROL) {
         chidx = 0;
     } else {
-#if defined(CONFIG_USB_MUSB_SIFLI) && (defined(SF32LB52X) || defined(SF32LB56X))
+#if defined(CONFIG_USB_MUSB_SIFLI) && (defined(SF32LB52X) || defined(SF32LB56X) || defined(SF32LB57X))
         bool in = (urb->ep->bEndpointAddress & 0x80) ? true : false;
         uint8_t ep_num = (urb->ep->bEndpointAddress & 0x0f);
         size_t alloc_flags;
