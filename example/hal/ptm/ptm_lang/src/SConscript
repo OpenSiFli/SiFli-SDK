@@ -1,0 +1,10 @@
+from building import *
+
+env = GetCurrentEnv()
+
+# Add source code; each PTM program adds its generated .c, and its header to the include path
+src = Glob('*.c') + env.PtmProgram('count.ptm') + env.PtmProgram('pace.ptm') + env.PtmProgram('steps.ptm') \
+    + env.PtmProgram('checksum.ptm')
+group = DefineGroup('Applications', src, depend = [''])
+
+Return('group')

@@ -1,0 +1,22 @@
+// Steps a value by a constant wider than 16 bits, ROUNDS times, and counts
+// the rounds that leave it above LIMIT.  The CPU writes the entry value of
+// `value`; `hits` keeps the 0 the reset at the end of the load leaves in it.
+//
+// No variable names a register: ptmc picks them, and the header and the
+// listing say which.  It also expands the wide constants and the comparison
+// with LIMIT into the instructions the machine has, borrowing the registers
+// they need.
+const ROUNDS = 12
+const STEP = 0x12345
+const LIMIT = 0x80000
+
+proc step_and_count() {
+    pub let value: u32
+    pub let hits: u16
+    repeat ROUNDS {
+        value += STEP
+        if value > LIMIT { hits += 1 }
+    }
+}
+
+instance steps = step_and_count()

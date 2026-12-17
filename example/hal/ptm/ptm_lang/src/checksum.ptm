@@ -1,0 +1,26 @@
+// A 16 bit checksum of a table the CPU fills, computed again every round.
+// The CPU writes the address of the table to `table` before the start.  Each
+// round adds up the WORDS words of the table, writes the sum to the word after
+// them and adds one to `rounds`, which the CPU reads to time the rounds.
+//
+// The loads are unrolled, so the program takes more words than a TCM window
+// holds and ptmc places it in RAM: neither this file nor the C side says so.
+const WORDS = 8
+
+proc sum_table() {
+    pub let table: u32
+    // a u16: entering RAM takes one of X and Y, and `table` holds the other
+    pub let rounds: u16
+    loop {
+        let sum: u16 = 0
+        comptime for i in 0..WORDS {
+            let w: u32 = mem[table + 4 * i]
+            // into a u16, so only the low halves of the words count
+            sum += w
+        }
+        mem[table + 4 * WORDS] = sum
+        rounds += 1
+    }
+}
+
+instance checksum = sum_table()

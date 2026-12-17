@@ -1,0 +1,10 @@
+// P10: whether ADD sign extends its 16 bit immediate for a 32 bit register.
+// `sum -= 1` is ADD with the immediate 0xffff:
+//   X = 0xffffffff when it is sign extended, 0x0000ffff when not.
+proc add_minus_one() {
+    pub let sum: u32 in X
+    sum = 0
+    sum -= 1
+}
+
+instance add = add_minus_one()

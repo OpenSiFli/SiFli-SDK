@@ -1,0 +1,18 @@
+// P23: what XOR and AND do to the upper half of a 32 bit register: see 0
+// above their 16 bit immediate, sign extend it, or (AND) leave the upper half
+// alone.  probe_value.c writes 0xffffffff to Y before the start.
+//   X = 0 ^ 0x8000:          0x00008000 with 0 above the immediate,
+//   0xffff8000 sign extended;
+//   Y = 0xffffffff & 0x8000: 0xffff8000 when AND leaves the upper half alone
+//   or sign extends, 0x00008000 with 0 above the immediate.  `keep &= 0xFFFF8000` is that
+//   SET: a 32 bit mask is written as the value AND gives it.
+// The OR is in logic2.ptm: two results need the two 32 bit registers.
+proc logic_xor_and() {
+    pub let flip: u32
+    pub let keep: u32 in Y
+    flip = 0
+    flip ^= 0x8000
+    keep &= 0xFFFF8000
+}
+
+instance logic = logic_xor_and()

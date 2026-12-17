@@ -1,0 +1,16 @@
+// Timing loop L2: L1 with a second SET.  L2 - L1 is the cycles of a SET, and
+// 2 x L1 - L2 those of a taken JMP (P1: 1 when it takes one cycle like a SET;
+// 2 if a taken JMP takes two cycles).
+proc count_set() {
+    pub let rounds: u32 in X
+    let other: u16
+    let go: u16
+    other = 0
+    go = 0
+    loop {
+        rounds += 1
+        other += 1
+    } while go == 0
+}
+
+instance loop_set = count_set()

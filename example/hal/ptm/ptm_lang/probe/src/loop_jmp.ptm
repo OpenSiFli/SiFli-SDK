@@ -1,0 +1,11 @@
+// Timing loop L1, the reference of the other loops: one SET and one taken
+// JMP per round.  probe_time.c counts the rounds in a measured window, so a round
+// lasts the cycles of a SET and of a taken JMP.
+proc count_jmp() {
+    pub let rounds: u32 in X
+    let go: u16 in B
+    go = 0
+    loop { rounds += 1 } while go == 0
+}
+
+instance loop_jmp = count_jmp()

@@ -1,0 +1,14 @@
+// P23, continued from logic.ptm.  probe_value.c writes 0xffffffff to Y before the start.
+//   X = 0 | 0x8000:          0x00008000 with 0 above the immediate,
+//   0xffff8000 sign extended;
+//   Y = 0xffffffff & 0x0f0f: 0xffff0f0f when AND leaves the upper half alone,
+//   0x00000f0f with 0 above the immediate or sign extended (bit 15 is 0).  `keep &= 0xFFFF0F0F` is that SET.
+proc logic_or_and() {
+    pub let bits: u32
+    pub let keep: u32 in Y
+    bits = 0
+    bits |= 0x8000
+    keep &= 0xFFFF0F0F
+}
+
+instance logic2 = logic_or_and()

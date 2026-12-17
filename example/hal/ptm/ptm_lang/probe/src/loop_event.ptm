@@ -1,0 +1,15 @@
+// Timing loop L8: L1 with a WAIT on an event the program set before the loop,
+// so its condition holds every round.  L8 - L1 is the cycles of that WAIT (P7;
+// L7 - L1 for trigger source 0 when an event takes no longer).
+proc count_event(seen: Event) {
+    pub let rounds: u32 in X
+    let go: u16 in B
+    seen.set()
+    go = 0
+    loop {
+        rounds += 1
+        wait seen == 1
+    } while go == 0
+}
+
+instance loop_event = count_event(seen = EVT4)

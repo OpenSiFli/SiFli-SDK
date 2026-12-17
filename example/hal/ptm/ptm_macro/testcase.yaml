@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 SiFli Technologies(Nanjing) Co., Ltd
 # SPDX-License-Identifier: Apache-2.0
 # example/hal/ptm/ptm_macro loads two hand written PTM programs, built with the instruction macros
-# from ptm_ins.h instead of an assembler (ptm_asm.h is deliberately not used).
+# from ptm_ins.h (example/hal/ptm/ptm_lang writes its programs in the PTM language instead).
 # Negative check: change the jump offset in PTM_JMP(-1, ...) to 0; the program then ends early with a
 # different X, so the "X = 18 after 5 jumps" assertion fails.
 
@@ -21,7 +21,7 @@ tests:
     harness_config:
       record:
         - 'PTM example: programs built with the instruction macros'
-        - '\(no assembler, ptm_asm\.h is not used\)'
+        - '\(every instruction word written with a ptm_ins\.h macro\)'
         - '\[1\] straight line program, polling mode'
         - 'completed: X = 0x1234, Y = 0x1235\b'
         - '\[2\] loop with a hand written jump offset'

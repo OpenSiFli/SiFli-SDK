@@ -1,0 +1,22 @@
+// P20: the configuration ptmc derives for a proc that reads the words of an
+// output channel through its FIFO and never emits through it.  ptmc leaves the
+// automatic pop off (OAUTO = 0), so the word the CPU writes stays in the OFIFO
+// until the program, which waits for OEMPTY = 0, takes it with its next SET.
+// The CPU writes 5 and reads A, X and OEMPTY: A = 5, X = 0, OEMPTY = 1.
+// probe_gate_race() runs the same code with OAUTO = 1, where the automatic pop
+// can take the word into X first.
+proc gated32(d: In<8>, rx: ShiftIn<dir = Right, push_every = 32, block = false>,
+             gate: ShiftOut<dir = Right, pop_every = 32, block = false>) {
+    let step: u16
+    loop {
+        wait gate.empty == 0
+        step = gate.fifo
+        if step != 0 {
+            rx.clear()
+        } else {
+            rx.sample(d)
+        }
+    }
+}
+
+instance gate32 = gated32(d = CH[0..8])

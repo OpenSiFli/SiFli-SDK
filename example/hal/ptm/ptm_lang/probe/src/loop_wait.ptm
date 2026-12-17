@@ -1,0 +1,15 @@
+// Timing loop L7: L1 with `idle 1`, a WAIT on trigger source 0 at level 0,
+// which always holds, with no delay.  L7 - L1 is the cycles of a WAIT whose
+// condition already holds (P7: 1 when it takes one cycle like a SET; 2 or
+// more if a WAIT spends a cycle observing before it moves on).
+proc count_wait() {
+    pub let rounds: u32 in X
+    let go: u16 in B
+    go = 0
+    loop {
+        rounds += 1
+        idle 1
+    } while go == 0
+}
+
+instance loop_wait = count_wait()
