@@ -180,7 +180,7 @@ Constraints to keep in mind:
 
 ## Instructions
 
-The instruction words come from the `ptm_ins.h` macros; the HAL only loads them and configures the registers, it does not implement the encoding again:
+The HAL only loads the instruction words and configures the registers; it does not implement the encoding again. The words can be written in three ways: with the `ptm_ins.h` macros in C; in a `.pasm` file, which the [PTM assembler](ptm_asm.md) turns into an array during the build; or in the [PTM language](ptm_lang.md), where the compiler `ptmc` derives the jump offsets, `END0`/`REP` and the FIFO configuration during the build, timing relations are written as assertions the compiler checks, and the C side gets one load function and a set of constants. Here is a program written with the macros:
 
 ```c
 static const uint32_t blink_code[] =
@@ -232,7 +232,8 @@ The automatic event of `IER.EVTAUTOx` is asserted **once, when the task really c
 
 | Example | What it shows |
 | --- | --- |
-| `example/hal/ptm/ptm_macro` | **No assembler**: programs built from the `ptm_ins.h` macros, run in polling mode and read back |
+| `example/hal/ptm/ptm_macro` | **Instruction macros only**: programs built from the `ptm_ins.h` macros, run in polling mode and read back |
+| `example/hal/ptm/ptm_lang` | **PTM language**: programs written in the PTM language, compiled by `ptmc` during the build and loaded through the generated load function |
 | `example/hal/ptm/ptm_multi` | Multiple cores: master and helper started in the same cycle, only the master reports to the CPU, and how to recover from an aborted task |
 | `example/hal/ptm/ptm_io` | CPU side IO output control, the FIFO interface (the caller checks the status) and how it fits with the DMA |
 

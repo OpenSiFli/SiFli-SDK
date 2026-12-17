@@ -36,9 +36,9 @@ PTM 只有一个硬件实例、却可能被多个驱动共用，因此 HAL 分�
 static PTM_CoreHandleTypeDef ptm_core;              /* 静态存储期 */
 
 /* 程序：X 清零后自增，永久循环。
-   与 tests/ptm_selftest 的 test_run_and_count 是同一段程序（那边用汇编器拼，
-   这里直接用 ptm_ins.h 的宏写）。JMP 的相对偏移按"目标 = JMP 自身地址 + Tgt"
-   自己算，这里的 -1 就是从 word 2 回到 word 1。 */
+   这里直接用 ptm_ins.h 的宏写，JMP 的相对偏移
+   按"目标 = JMP 自身地址 + Tgt"自己算，
+   这里的 -1 就是从 word 2 回到 word 1。 */
 static const uint32_t ptm_code[] =
 {
     PTM_SET(PTM_X, PTM_ZERO, OP_ADD, 0),            /* 0: X = 0 */
@@ -180,7 +180,7 @@ HAL_PTM_CoreStartMask(HAL_PTM_GetHandle(), (1U << 0) | (1U << 1), (1U << 0));
 
 ## 指令
 
-指令字由 `ptm_ins.h` 的宏生成，HAL 只负责装载与寄存器配置，不重新实现编码：
+HAL 只负责装载指令字与配置寄存器，不重新实现编码。指令字有三种写法：用 `ptm_ins.h` 的宏在 C 里写；写在 `.pasm` 文件里，由 [PTM 汇编器](ptm_asm.md) 在构建时生成数组；用 [PTM 语言](ptm_lang.md) 写，跳转偏移、`END0`/`REP` 和 FIFO 配置由编译器 `ptmc` 在构建时推出，时间关系写成由编译器核对的断言，C 侧拿到一个装载函数和一组常量。下面是用宏手写的例子：
 
 ```c
 static const uint32_t blink_code[] =
@@ -232,7 +232,8 @@ FIFO 属于核的任务引擎，**核启动过一次（脱离复位态）之后�
 
 | 例程 | 演示内容 |
 | --- | --- |
-| `example/hal/ptm/ptm_macro` | **不用汇编器**：直接用 `ptm_ins.h` 的宏拼程序，轮询模式跑完并读回结果 |
+| `example/hal/ptm/ptm_macro` | **只用指令宏**：直接用 `ptm_ins.h` 的宏拼程序，轮询模式跑完并读回结果 |
+| `example/hal/ptm/ptm_lang` | **PTM 语言**：程序用 PTM 语言写，由 `ptmc` 在构建时编译，经生成的装载函数装载 |
 | `example/hal/ptm/ptm_multi` | 多核：主核/配合核同周期启动、只让主核上报中断、出错后的恢复流程 |
 | `example/hal/ptm/ptm_io` | CPU 侧 IO 输出控制、FIFO 接口（状态由调用者判断）与 DMA 的配合 |
 
