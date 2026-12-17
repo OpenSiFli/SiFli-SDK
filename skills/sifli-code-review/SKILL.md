@@ -277,6 +277,15 @@ Check against the project's `.clang-format` (Allman brace style, 4-space indent)
 - Are type casts safe (especially pointer casts)?
 - Is `const` used where appropriate for pointer parameters?
 - **For arithmetic expressions**: check operator precedence when mixing `*`, `+`, `-`, especially between `freq * time + offset` and `freq * (time + offset)` patterns — verify intent matches execution.
+- **Documentation & design sync (user-visible contract changes)**: when a code diff adds or changes
+  user-visible contracts — public APIs, Kconfig options, CLI flags/subcommands, config/binding
+  schemas, HTTP/wire protocols, or output artifacts — check two things even when no doc files appear
+  in the diff: (1) whether corresponding user docs (`docs/source/{zh_CN,en}/...`, component
+  `README.md` / `README_EN.md`) are updated and consistent (where `{doxygenfile}`, CLI `--help`, or
+  Kconfig `help` is the authoritative source, check that source itself), and (2) whether any existing
+  design doc (`DESIGN.md`, `docs/design/`, or `docs/design/wip/<topic>.md` during Step 0c) remains
+  consistent with the change. Flag missing user docs, missing persistent design docs required by a
+  `(keep)` task or existing `DESIGN.md`, or any contradicted doc as **问题** (`severity: medium`).
 
 ## Step 3: Example README Review (for `README.md` / `README_EN.md` in example directories)
 
