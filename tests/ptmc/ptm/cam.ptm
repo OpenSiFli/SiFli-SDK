@@ -1,0 +1,29 @@
+fn rise(p: In<1>) -> Instant ! { time: 2cyc.., words: 2 } {
+    wait p == 0
+    wait p == 1
+}
+
+fn fall(p: In<1>) -> Instant ! { time: 2cyc.., words: 2 } {
+    wait p == 1
+    wait p == 0
+}
+
+proc dvp8(d: In<8>, pclk: In<1>, hsync: In<1>, vsync: In<1>,
+          rx: ShiftIn<dir = Right, push_every = 32, block = false>)
+{
+    pub let frames: u32
+    loop {
+        rx.clear()
+        fall(vsync)
+        loop {
+            let t = rise(pclk)
+            if vsync == 1 { break }
+            if hsync == 0 { continue }
+            static_assert(now - t == 3cyc)
+            rx.sample(d)
+        }
+        frames += 1
+    }
+}
+
+instance cam = dvp8(d = CH[0..8], pclk = CH8, hsync = CH9, vsync = CH10) on core 1

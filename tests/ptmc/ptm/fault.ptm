@@ -1,0 +1,7 @@
+// ptm_multi/src/main.c, program_fault: PTM_LDM(PTM_X, 0xDEADBEEFU) reaches the address below
+proc fault() {
+    let x: u32 in X
+    x = mem[0x5EAD_BEEC]
+}
+
+instance main = fault() on core 0

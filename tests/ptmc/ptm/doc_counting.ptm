@@ -1,0 +1,10 @@
+// docs/source/zh_CN/hal/ptm.md, ptm_code
+proc doc_counting() psc 255 {
+    pub let x: u32 in X
+    x = 0
+    loop {
+        x += 1
+    }
+}
+
+instance main = doc_counting() on core 0

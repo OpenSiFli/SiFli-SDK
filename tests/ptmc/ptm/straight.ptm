@@ -1,0 +1,9 @@
+// ptm_macro/src/main.c, program_straight
+proc straight() {
+    let x: u32 in X
+    let y: u32
+    x = 0x1234
+    y = x + 1
+}
+
+instance main = straight() on core 0

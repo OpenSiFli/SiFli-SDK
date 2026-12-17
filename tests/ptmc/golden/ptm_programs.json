@@ -1,0 +1,16 @@
+{
+  "header": "drivers/Include/ptm_ins.h",
+  "header_fingerprint": "a26d245593697365d0bb5cf5025e118b6be370655a4c9c05fc2a830dc2590064",
+  "programs": [
+    {"source": "rtos/rtthread/bsp/sifli/drivers/drv_dcmi.c", "array": "core_code", "fingerprint": "9bf4924b60d032458c7827a97cc745f1ab17bea0b6c58587ba0be603e7cb3b85", "words": ["361F0000", "01EA0000", "00EA0000", "00E80000", "01E80000", "22EA0004", "22F903FD", "40000028", "20FF03FB", "36000001"]},
+    {"source": "example/hal/ptm/ptm_macro/src/main.c", "array": "program_straight", "fingerprint": "2b8b2226794126e3b463a8974fd4e3e9367b9c96bdc2090226a2af17cf367d47", "words": ["360F1234", "36100001"]},
+    {"source": "example/hal/ptm/ptm_macro/src/main.c", "array": "program_loop", "fingerprint": "bd18e93659996efc668fd659a3c1e7b392966f43b22701a235045e551b830fd3", "words": ["363F0005", "36000003", "25F303FF", "00000000"]},
+    {"source": "example/hal/ptm/ptm_io/src/main.c", "array": "program_loop", "fingerprint": "4d4ba110695a93089def899b3a2e78de686d16d86a9cf550d675c2b7a787a463", "words": ["00000064", "20FF03FF"]},
+    {"source": "example/hal/ptm/ptm_io/src/main.c", "array": "program_sample", "fingerprint": "56f570afc822cb5d7bede7c936fb896bf31d68efcfd214d5ea7c03433f38ddcd", "words": ["40000028", "00000000"]},
+    {"source": "example/hal/ptm/ptm_multi/src/main.c", "array": "program_master", "fingerprint": "8045492a2c011d9de1f0cb5f0b4f9fb6ff910bcb4b896fae1cf7d400c78b6bea", "words": ["360F0022", "01F10000", "00000000"]},
+    {"source": "example/hal/ptm/ptm_multi/src/main.c", "array": "program_helper", "fingerprint": "47e9a8ef40529aa3baa57fedcf7dfb17c874491899309819cca4aae5c8c35465", "words": ["33DF0002", "360F0001", "36110001"]},
+    {"source": "example/hal/ptm/ptm_multi/src/main.c", "array": "program_fault", "fingerprint": "3c051ec4c8f75d549c26734ba8060add01536fa6e21e1419cd4e7a1307362ddb", "words": ["97AB6FBB", "00000000"]},
+    {"source": "example/hal/ptm/ptm_multi/src/main.c", "array": "program_ok", "fingerprint": "46c5e58aa1985768cc9d555489386c43874120df11e1abb5cce77b1c5e6886dc", "words": ["360F0022", "00000000"]},
+    {"source": "docs/source/zh_CN/hal/ptm.md", "array": "ptm_code", "fingerprint": "eaa80789623b4e2222fdf366de86a8a4dc1b1b2bab715a149975f2661697bd09", "words": ["360F0000", "36000001", "20FF03FF"]}
+  ]
+}

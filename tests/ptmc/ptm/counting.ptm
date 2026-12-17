@@ -1,0 +1,11 @@
+// ptm_macro/src/main.c, program_loop
+proc counting() {
+    let n: u16 in B
+    pub let x: u32 in X
+    n = 5
+    loop {
+        x += 3
+    } while n-- != 0
+}
+
+instance main = counting() on core 0

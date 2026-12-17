@@ -1,0 +1,6 @@
+// ptm_io/src/main.c, program_sample
+proc sample(d: In<8>, rx: ShiftIn<dir = Right, push_every = 8, block = false>) {
+    rx.sample(d)
+}
+
+instance main = sample(d = CH[0..8]) on core 0
