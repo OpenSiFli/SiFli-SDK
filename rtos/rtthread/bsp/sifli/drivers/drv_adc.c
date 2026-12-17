@@ -63,6 +63,27 @@ static HAL_ADC_CalibContextTypeDef g_adc_calib_ctx;
 
 static struct rt_semaphore         gpadc_lock;
 #ifdef BSP_GPADC_SUPPORT_MULTI_CH_SAMPLING
+/*
+ * The chip's adc_config.h maps the selected timer to its HAL_ADC_SRC_TIME_T
+ * source, RCC module and timer instance.
+ * GPTIM, ATIM and BTIM share the time-base/TRGO register layout up to ARR
+ * (BTIM just has no compare channels), so every selected timer is driven
+ * through the GPT HAL API with a GPT_TypeDef pointer cast.
+ */
+#define GPADC_TIMER_SET(_inst, _irqn, _core, _name) \
+    do                                              \
+    {                                               \
+        hw_gptimer.tim_handle.Instance = (GPT_TypeDef *)(_inst); \
+        hw_gptimer.tim_irqn            = (_irqn);   \
+        hw_gptimer.name                = (_name);   \
+        hw_gptimer.core                = (_core);   \
+    }                                               \
+    while (0)
+
+#ifndef GPADC_TIMER_TRIG_SRC
+    #error "GPADC multi-channel sampling requires a supported timer trigger source"
+#endif
+
 struct bf0_hwtimer
 {
     rt_hwtimer_t time_device;           /*!< HW timer os device */
@@ -80,16 +101,6 @@ static const struct rt_hwtimer_info hwtimer_info = {                            
 };
 GPT_HandleTypeDef tim;
 struct bf0_hwtimer hw_gptimer;
-extern void pin_debug_toggle();
-
-void GPTIM1_IRQHandler(void)
-{
-    /* enter interrupt */
-    rt_interrupt_enter();
-    HAL_GPT_IRQHandler(&tim);
-    /* leave interrupt */
-    rt_interrupt_leave();
-}
 
 static rt_uint32_t time_calc(rt_hwtimer_t *timer, rt_hwtimerval_t *tv)
 {
@@ -157,48 +168,11 @@ static rt_uint32_t time_calc(rt_hwtimer_t *timer, rt_hwtimerval_t *tv)
 static rt_err_t sifli_adc_use_gptime_init()
 {
 
-    /*Init gptime*/
-#if BSP_GPADC_USE_GPTIME1
-    {
-        hw_gptimer.tim_handle.Instance     = GPTIM1;
-        hw_gptimer.tim_irqn                = GPTIM1_IRQn;
-        hw_gptimer.name                    = "gptim1";
-        hw_gptimer.core                    = GPTIM1_CORE;
-    }
-#endif
-#if BSP_GPADC_USE_GPTIME2
-    {
-        hw_gptimer.tim_handle.Instance     = GPTIM2;
-        hw_gptimer.tim_irqn                = GPTIM2_IRQn;
-        hw_gptimer.name                    = "gptim2";
-        hw_gptimer.core                    = GPTIM2_CORE;
-    }
-#endif
-
-#if BSP_GPADC_USE_GPTIME3
-    {
-        hw_gptimer.tim_handle.Instance     = GPTIM3;
-        hw_gptimer.tim_irqn                = GPTIM3_IRQn;
-        hw_gptimer.name                    = "gptim3";
-        hw_gptimer.core                    = GPTIM3_CORE;
-    }
-#endif
-#if BSP_GPADC_USE_GPTIME5
-    {
-        hw_gptimer.tim_handle.Instance     = GPTIM4;
-        hw_gptimer.tim_irqn                = GPTIM4_IRQn;
-        hw_gptimer.name                    = "gptim4";
-        hw_gptimer.core                    = GPTIM4_CORE;
-    }
-#endif
-#if BSP_GPADC_USE_GPTIME5
-
-    {
-        hw_gptimer.tim_handle.Instance     = GPTIM5;
-        hw_gptimer.tim_irqn                = GPTIM5_IRQn;
-        hw_gptimer.name                    = "gptim5";
-        hw_gptimer.core                    = GPTIM5_CORE;
-    }
+    /* Init gptimer: GPTIM, ATIM and BTIM all go through the GPT HAL API */
+    GPADC_TIMER_INIT();
+#if defined(GPADC_TIMER_RCC_MODULE)
+    /* Open the timer module clock before accessing its registers */
+    HAL_RCC_EnableModule(GPADC_TIMER_RCC_MODULE);
 #endif
 
     hw_gptimer.time_device.info = &hwtimer_info;
@@ -216,11 +190,14 @@ static rt_err_t sifli_adc_use_gptime_init()
     hw_gptimer.time_device.cycles = 0;
     hw_gptimer.time_device.overflow = 0;
 
-
+#if defined(SF32LB57X)
+    /* SF32LB57x: timers used for GPADC trigger run on the fixed 48 MHz HPSYS peripheral clock */
+    uint32_t  prescaler_value = 48000000;
+#else
     uint32_t  prescaler_value = HAL_RCC_GetPCLKFreq(
                                     hw_gptimer.core,
                                     1);
-
+#endif
     prescaler_value = prescaler_value / 1000 - 1;
     tim.Init.Period            = 10000 - 1;
     tim.Init.Prescaler         = prescaler_value;
@@ -237,10 +214,10 @@ static rt_err_t sifli_adc_use_gptime_init()
     else
     {
         /* set the TIMx priority */
-        HAL_NVIC_SetPriority(hw_gptimer.tim_irqn, 3, 0);
+        // HAL_NVIC_SetPriority(hw_gptimer.tim_irqn, 3, 0);
 
         /* enable the TIMx global Interrupt */
-        HAL_NVIC_EnableIRQ(hw_gptimer.tim_irqn);
+        // HAL_NVIC_EnableIRQ(hw_gptimer.tim_irqn);
 
         /* clear update flag */
         __HAL_GPT_CLEAR_FLAG(&tim, GPT_FLAG_UPDATE);
@@ -254,7 +231,11 @@ static rt_err_t sifli_adc_use_gptime_init()
 
     /*update  prescaler*/
     rt_uint32_t val = 0;
+#if defined(SF32LB57X)
+    val = 48000000;
+#else
     val = HAL_RCC_GetPCLKFreq(tim.core, 1);
+#endif
     val /= 1000000;
     __HAL_GPT_SET_PRESCALER(&tim,  val - 1);
     tim.Instance->EGR |= GPT_EVENTSOURCE_UPDATE; /* Update frequency value */
@@ -269,7 +250,7 @@ static rt_err_t sifli_adc_use_gptime_init()
 
     /* set timer to Repetitive mode */
     tim.Instance->CR1 &= ~GPT_OPMODE_SINGLE;
-    HAL_GPT_Base_Start_IT(&tim);
+    HAL_GPT_Base_Start(&tim);
 
     return RT_EOK;
 }
@@ -486,9 +467,9 @@ static rt_err_t sifli_get_adc_value(struct rt_adc_device *device, rt_uint32_t ch
 
     //LOG_I("ADC vol %d , reg %f, max %d, min %d\n", *value, fave, data[ADC_SW_AVRA_CNT - 1], data[0]);
 #ifdef BSP_GPADC_SUPPORT_MULTI_CH_SAMPLING
-    rt_kprintf("ch[%d]origin:%d, voltage:%d;\n", channel, adc_origin, *value);
+    // rt_kprintf("ch[%d]origin:%d, voltage:%d;\n", channel, adc_origin, *value);
 #else
-    rt_kprintf("ch[%d]voltage=%d;%f\n", channel, *value, fval);
+    // rt_kprintf("ch[%d]voltage=%d;%f\n", channel, *value, fval);
 #endif
 
     r = rt_sem_release(&gpadc_lock);
@@ -537,7 +518,7 @@ static rt_err_t sifli_op_adc_init(struct rt_adc_device *device)
             sifli_adc_use_gptime_init();
 
             /*set timer trigger src to gptimer 1*/
-            HAL_ADC_SetTimer(sifli_adc_handler, HAL_ADC_SRC_GPTIM1);
+            HAL_ADC_SetTimer(sifli_adc_handler, GPADC_TIMER_TRIG_SRC);
 
             HAL_NVIC_EnableIRQ(GPADC_IRQn);
             ADC_ENABLE_TIMER_TRIGER(sifli_adc_handler);
@@ -730,8 +711,8 @@ static int sifli_adc_init(void)
 
                 HAL_ADC_Prepare(&sifli_adc_obj[i].ADC_Handler);
 
-                /*set timer trigger src to gptimer 1*/
-                HAL_ADC_SetTimer(&sifli_adc_obj[i].ADC_Handler, HAL_ADC_SRC_GPTIM1);
+                /*set timer trigger src*/
+                HAL_ADC_SetTimer(&sifli_adc_obj[i].ADC_Handler, GPADC_TIMER_TRIG_SRC);
                 sifli_adc_use_gptime_init();
 
                 HAL_NVIC_EnableIRQ(GPADC_IRQn);

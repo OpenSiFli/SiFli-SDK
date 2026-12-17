@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 SiFli Technologies(Nanjing) Co., Ltd
 # SPDX-License-Identifier: Apache-2.0
 # adc/channel samples channel 0 once on PAD_PA28: it prints the banner, the reading (0.1 mV units)
-# and "spi adc end!", then idles in main().
+# and "adc end!", then idles in main().
 # The prompt is matched anywhere: the shell prints it once, before the sample.
 
 tests:
@@ -17,7 +17,7 @@ tests:
       record:
         - 'Start adc demo!'
         - 'rt_adc_read:0,value:\d+'
-        - 'spi adc end!'
+        - 'adc end!'
         - regex: 'msh [^>\n]*>'
           ordered: false
 

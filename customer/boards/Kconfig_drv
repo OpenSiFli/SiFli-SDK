@@ -18,31 +18,101 @@ menu "On-chip Peripherals"
             config BSP_GPADC_USING_DMA
                 bool "Enable GPADC DMA mode"
                 default n
+            config BSP_GPADC_GPTIM1_AVAILABLE
+                def_bool BF0_HCPU && SOC_SF32LB52X
+                depends on !BSP_USING_GPTIM1 && !BSP_USING_PWMT1 && !BSP_USING_INPUT_CAPTURE_GPTIM1
+                depends on !BSP_USING_ENCODER_GPTIM1
+
+            config BSP_GPADC_GPTIM2_AVAILABLE
+                def_bool BF0_HCPU && SOC_SF32LB57X
+                depends on !BSP_USING_GPTIM2 && !BSP_USING_PWMT2 && !BSP_USING_INPUT_CAPTURE_GPTIM2
+                depends on !BSP_USING_ENCODER_GPTIM2
+
+            config BSP_GPADC_ATIM1_AVAILABLE
+                def_bool BF0_HCPU && SOC_SF32LB52X
+                depends on !BSP_USING_ATIM1 && !BSP_USING_PWMA1 && !BSP_USING_ENCODER_ATIM1
+
+            config BSP_GPADC_BTIM1_AVAILABLE
+                def_bool BF0_HCPU && SOC_SF32LB52X
+                depends on !BSP_USING_BTIM1
+
+            config BSP_GPADC_BTIM2_AVAILABLE
+                def_bool BF0_HCPU && SOC_SF32LB57X
+                depends on !BSP_USING_BTIM2
+
+            config BSP_GPADC_GPTIM3_AVAILABLE
+                def_bool SOC_SF32LB55X || SOC_SF32LB56X || SOC_SF32LB58X
+                depends on !BSP_USING_GPTIM3 && !BSP_USING_PWMT3 && !BSP_USING_INPUT_CAPTURE_GPTIM3 && !BSP_SDADC_USE_TIMER_TRIGGER
+                depends on !BSP_USING_ENCODER_GPTIM3
+
+            config BSP_GPADC_GPTIM4_AVAILABLE
+                def_bool SOC_SF32LB55X || SOC_SF32LB56X || SOC_SF32LB58X
+                depends on !BSP_USING_GPTIM4 && !BSP_USING_PWMT4 && !BSP_USING_INPUT_CAPTURE_GPTIM4
+                depends on !BSP_USING_ENCODER_GPTIM4
+
+            config BSP_GPADC_GPTIM5_AVAILABLE
+                def_bool SOC_SF32LB55X || SOC_SF32LB56X || SOC_SF32LB58X
+                depends on !BSP_USING_GPTIM5 && !BSP_USING_PWMT5 && !BSP_USING_INPUT_CAPTURE_GPTIM5
+                depends on !BSP_USING_ENCODER_GPTIM5
+
+            config BSP_GPADC_BTIM3_AVAILABLE
+                def_bool SOC_SF32LB55X || SOC_SF32LB56X || SOC_SF32LB58X
+                depends on !BSP_USING_BTIM3
+
+            config BSP_GPADC_BTIM4_AVAILABLE
+                def_bool SOC_SF32LB55X || SOC_SF32LB56X || SOC_SF32LB58X
+                depends on !BSP_USING_BTIM4
+
             config BSP_GPADC_SUPPORT_MULTI_CH_SAMPLING
-                bool "Enable GPADC support multi channel sampling"
-                default n       
-            if BSP_GPADC_SUPPORT_MULTI_CH_SAMPLING    
-                    config BSP_GPADC_GPTIME_PEROID
-                        int "GPADC gptimer trigger peroid,uint:us"
-                        default 100
-                    choice
-                        prompt "gpadc use gptimer  select"
-                        default BSP_GPADC_USE_GPTIME1
-                        
-                        config BSP_GPADC_USE_GPTIME1
-                            bool "gpadc use gptimer1"
-                        config BSP_GPADC_USE_GPTIME2
-                            bool "gpadc use gptimer2"
-                        config BSP_GPADC_USE_GPTIME3
-                            depends on !SOC_SF32LB52X
-                            bool "gpadc use gptimer3"
-                        config BSP_GPADC_USE_GPTIME4
-                            depends on !SOC_SF32LB52X
-                            bool "gpadc use gptimer4"
-                        config BSP_GPADC_USE_GPTIME5
-                            depends on !SOC_SF32LB52X
-                            bool "gpadc use gptimer5"
-                    endchoice
+                bool "Enable GPADC multi-channel timer sampling"
+                default n
+                depends on BSP_USING_ADC1
+                depends on BSP_GPADC_GPTIM1_AVAILABLE || BSP_GPADC_GPTIM2_AVAILABLE || BSP_GPADC_GPTIM3_AVAILABLE || BSP_GPADC_GPTIM4_AVAILABLE || BSP_GPADC_GPTIM5_AVAILABLE || BSP_GPADC_ATIM1_AVAILABLE || BSP_GPADC_BTIM1_AVAILABLE || BSP_GPADC_BTIM2_AVAILABLE || BSP_GPADC_BTIM3_AVAILABLE || BSP_GPADC_BTIM4_AVAILABLE
+                help
+                    Only unused timers sharing the GPADC input clock can be selected.
+                    Do not assign the selected timer to another core or application.
+
+            if BSP_GPADC_SUPPORT_MULTI_CH_SAMPLING
+                config BSP_GPADC_GPTIME_PEROID
+                    int "GPADC timer trigger period (us)"
+                    range 2 65535
+                    default 100
+
+                choice
+                    prompt "GPADC timer trigger source"
+                    default BSP_GPADC_USE_GPTIME1 if BSP_GPADC_GPTIM1_AVAILABLE
+                    default BSP_GPADC_USE_GPTIME2 if BSP_GPADC_GPTIM2_AVAILABLE
+                    config BSP_GPADC_USE_GPTIME1
+                        bool "GPTIM1 (HPSYS PCLK)"
+                        depends on BSP_GPADC_GPTIM1_AVAILABLE
+                    config BSP_GPADC_USE_GPTIME2
+                        bool "GPTIM2 (48 MHz peripheral clock)"
+                        depends on BSP_GPADC_GPTIM2_AVAILABLE
+                    config BSP_GPADC_USE_GPTIME3
+                        bool "GPTIM3 (LPSYS PCLK)"
+                        depends on BSP_GPADC_GPTIM3_AVAILABLE
+                    config BSP_GPADC_USE_GPTIME4
+                        bool "GPTIM4 (LPSYS PCLK)"
+                        depends on BSP_GPADC_GPTIM4_AVAILABLE
+                    config BSP_GPADC_USE_GPTIME5
+                        bool "GPTIM5 (LPSYS PCLK)"
+                        depends on BSP_GPADC_GPTIM5_AVAILABLE
+                    config BSP_GPADC_USE_BTIM3
+                        bool "BTIM3 (LPSYS PCLK)"
+                        depends on BSP_GPADC_BTIM3_AVAILABLE
+                    config BSP_GPADC_USE_BTIM4
+                        bool "BTIM4 (LPSYS PCLK)"
+                        depends on BSP_GPADC_BTIM4_AVAILABLE
+                    config BSP_GPADC_USE_ATIM1
+                        bool "ATIM1 (HPSYS PCLK)"
+                        depends on BSP_GPADC_ATIM1_AVAILABLE
+                    config BSP_GPADC_USE_BTIM1
+                        bool "BTIM1 (HPSYS PCLK)"
+                        depends on BSP_GPADC_BTIM1_AVAILABLE
+                    config BSP_GPADC_USE_BTIM2
+                        bool "BTIM2 (48 MHz peripheral clock)"
+                        depends on BSP_GPADC_BTIM2_AVAILABLE
+                endchoice
             endif
         endif
 
@@ -1917,29 +1987,24 @@ menu "On-chip Peripherals"
         select RT_USING_HWTIMER
         if BSP_USING_TIM
             config BSP_USING_GPTIM1
-                depends on !BSP_GPADC_USE_GPTIME1
                 bool "Enable GPTimer1"
                 default n
 
             config BSP_USING_GPTIM2
-                depends on !BSP_GPADC_USE_GPTIME2
                 bool "Enable GPTimer2"
                 default n
 
             config BSP_USING_GPTIM3
-                depends on !BSP_GPADC_USE_GPTIME3
                 bool "Enable GPTimer3"
                 default n
 
             config BSP_USING_GPTIM4
-                depends on !BSP_GPADC_USE_GPTIME4
                 bool "Enable GPTimer4"
                 default n
-                
+
             config BSP_USING_GPTIM5
-                depends on !BSP_GPADC_USE_GPTIME5
                 bool "Enable GPTimer5"
-                default n                
+                default n
                 
             config BSP_USING_ATIM1
                 bool "Enable ATimer1"

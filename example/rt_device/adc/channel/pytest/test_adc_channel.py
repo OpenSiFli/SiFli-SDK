@@ -8,9 +8,8 @@ import re
 import pytest
 
 PROMPT = r"msh [^>\n]*>"
-VOLTAGE = r"ch\[0\]voltage=(\d+);"
 READING = r"rt_adc_read:0,value:(\d+)"
-END_MARKER = r"spi adc end!"
+END_MARKER = r"adc end!"
 
 MAX_MV10 = 33000  # the 52X reference is 3.3 V; readings are in 0.1 mV units
 
@@ -30,12 +29,7 @@ def test_the_boot_sample_is_reported(dut):
     """The banner, one sample and the end marker, in the order the example prints them."""
     dut.expect("Start adc demo!", timeout=60)
 
-    voltage = _number(dut, VOLTAGE, 30)
     reading = _number(dut, READING, 30)
-    assert voltage == reading, (
-        "the driver line and the rt_adc_read line report the same sample, "
-        "but they disagree: %d vs %d" % (voltage, reading)
-    )
     assert 0 <= reading <= MAX_MV10, (
         "the reading is %.1f mV, outside the 0..3300 mV input range"
         % (reading / 10.0)

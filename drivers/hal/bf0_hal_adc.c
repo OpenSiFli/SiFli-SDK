@@ -928,12 +928,23 @@ __HAL_ROM_USED HAL_StatusTypeDef HAL_ADC_SetSource(ADC_HandleTypeDef *hadc, HAL_
 
 __HAL_ROM_USED HAL_StatusTypeDef HAL_ADC_SetTimer(ADC_HandleTypeDef *hadc, HAL_ADC_SRC_TIME_T src)
 {
-    if (hadc == NULL || src >= HAL_ADC_SRC_TIMER_CNT)
+    if (hadc == NULL || hadc->Instance == NULL || (uint32_t)src >= HAL_ADC_SRC_TIMER_CNT)
     {
         return HAL_ERROR;
     }
 
-    hadc->Instance->ADC_CTRL_REG |= (src << GPADC_ADC_CTRL_REG_TIMER_TRIG_SRC_SEL_Pos);
+    /* Reject unsupported mux encodings even when passed as raw values. */
+#if defined(SF32LB52X)
+    if (src != HAL_ADC_SRC_GPTIM1 && src != HAL_ADC_SRC_ATIM1 && src != HAL_ADC_SRC_BTIM1)
+        return HAL_ERROR;
+#elif defined(SF32LB57X)
+    if (src != HAL_ADC_SRC_GPTIM2 && src != HAL_ADC_SRC_BTIM2)
+        return HAL_ERROR;
+#endif
+
+    MODIFY_REG(hadc->Instance->ADC_CTRL_REG,
+               GPADC_ADC_CTRL_REG_TIMER_TRIG_SRC_SEL_Msk,
+               ((uint32_t)src << GPADC_ADC_CTRL_REG_TIMER_TRIG_SRC_SEL_Pos) & GPADC_ADC_CTRL_REG_TIMER_TRIG_SRC_SEL_Msk);
 
     return HAL_OK;
 }

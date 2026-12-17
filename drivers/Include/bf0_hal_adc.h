@@ -71,17 +71,28 @@ extern "C" {
  */
 
 /**
- * @brief  ENUM definition of Timer source for timer triger
- * @note   All timer is hardware timer id.
+ * @brief Supported GPADC timer TRGO sources for each chip series.
+ * @note Values are TIMER_TRIG_SRC_SEL encodings, not timer instance numbers.
+ *       Timer channel outputs are not supported. HAL_ADC_SRC_TIMER_CNT is
+ *       an exclusive upper bound, not the number of supported entries.
  */
 typedef enum
 {
-    HAL_ADC_SRC_GPTIM1 = 0,
-    HAL_ADC_SRC_GPTIM2,
-    HAL_ADC_SRC_GPTIM3,
-    HAL_ADC_SRC_BTIM1,
-    HAL_ADC_SRC_BTIM2,
-    HAL_ADC_SRC_TIMER_CNT
+#if defined(SF32LB52X)
+    HAL_ADC_SRC_GPTIM1 = 0,     /*!< TRGO, HPSYS PCLK */
+    HAL_ADC_SRC_ATIM1  = 2,     /*!< TRGO, HPSYS PCLK */
+    HAL_ADC_SRC_BTIM1  = 3,     /*!< TRGO, HPSYS PCLK */
+#elif defined(SF32LB57X)
+    HAL_ADC_SRC_GPTIM2 = 1,     /*!< TRGO, HPSYS peripheral clock (48 MHz) */
+    HAL_ADC_SRC_BTIM2  = 3,     /*!< TRGO, HPSYS peripheral clock (48 MHz) */
+#else /* SF32LB55X, SF32LB56X, SF32LB58X */
+    HAL_ADC_SRC_GPTIM3 = 0,     /*!< TRGO, LPSYS PCLK */
+    HAL_ADC_SRC_GPTIM4 = 1,     /*!< TRGO, LPSYS PCLK */
+    HAL_ADC_SRC_GPTIM5 = 2,     /*!< TRGO, LPSYS PCLK */
+    HAL_ADC_SRC_BTIM3  = 3,     /*!< TRGO, LPSYS PCLK */
+    HAL_ADC_SRC_BTIM4  = 4,     /*!< TRGO, LPSYS PCLK */
+#endif
+    HAL_ADC_SRC_TIMER_CNT = 5
 } HAL_ADC_SRC_TIME_T;
 
 /**

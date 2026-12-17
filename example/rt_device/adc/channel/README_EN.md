@@ -1,4 +1,4 @@
-# ADC Example
+# ADC Example: Single-Channel Voltage Readout and Timer-Triggered Multi-Channel Sampling
 Source code path: example\rt_device\adc\channel
 
 ```{warning}
@@ -7,14 +7,53 @@ Not verified
 
 ## Supported Platforms
 The example can run on the following development boards.
-* sf32lb52-lcd_n16r8
+* `sf32lb52-lcd_n16r8` (multi-channel test board; the example defaults to single-channel mode)
 * sf32lb52-lcd_52d
+* `sf32lb57-lcd_n16r16_qspi` (multi-channel test board)
 * sf32lb58-lcd_n16r64n4
 
 ## Overview
-* Under RT-Thread operating system, ADC single-channel sampling demonstration
+This example has two modes: single-channel mode reads a voltage; multi-channel mode uses timer update events (TRGO) to trigger GPADC scans and reports GPADC interrupt callbacks per second over the serial console.
 
-## Example Usage
+## Test multi-channel timer sampling
+
+1. From `example/rt_device/adc/channel/project`, run `sdk.py menuconfig --board=sf32lb52-lcd_n16r8`. For the 57x board, use `sf32lb57-lcd_n16r16_qspi` instead.
+2. Under `On-chip Peripherals → ADC`, turn on `Enable GPADC1` and `Enable GPADC multi-channel timer sampling`. Select a free timer under `GPADC timer trigger source` and set `GPADC timer trigger period (us)` (2–65535 µs). Start with a period long enough to finish a full scan.
+
+   | HCPU board | Trigger sources (only free timers are shown) | Example setting | Nominal trigger rate |
+   | --- | --- | --- | --- |
+   | `sf32lb52-lcd_n16r8` | GPTIM1, ATIM1, BTIM1 | BTIM1, 1000 µs (enable multi-channel mode manually; 52x defaults to single-channel) | 1000 Hz |
+   | `sf32lb57-lcd_n16r16_qspi` | GPTIM2, BTIM2 | BTIM2, 100 µs | 10000 Hz |
+
+   **If only ATIM1 is listed on `sf32lb52-lcd_n16r8`:** the board defaults assign GPTIM1 to PWM T1 and BTIM1 to the general-purpose timer driver. Under `On-chip Peripherals`, release the timer you want to test:
+
+   | GPADC trigger | What to change in menuconfig |
+   | --- | --- |
+   | GPTIM1 | Under `PWM`, clear `Using PWM T1(corresponds to HW GPTIM1)` (`BSP_USING_PWMT1`). Leave `Timer → Enable GPTimer1` off. If GPTIM1 input capture (`BSP_USING_INPUT_CAPTURE_GPTIM1`) was enabled, turn it off as well. |
+   | BTIM1 | Under `Timer`, clear `Enable BTimer1` (`BSP_USING_BTIM1`). Leave the Timer subsystem enabled. |
+
+   Return to `ADC → GPADC timer trigger source` and select just one free timer. If a GPTIM is assigned to an encoder, disable that encoder instance first. On 57x, if BTIM2 is missing, check that `On-chip Peripherals → Timer → Enable BTimer2` is off. Hardware TRGO does not require the timer update interrupt.
+
+   The multi-channel example switches PA28–PA34 on 52x or PA28–PA37 on 57x to analog inputs. During the test, do not use board functions or external modules that share these pins.
+3. Save and build for the same board, for example with `scons --board=sf32lb52-lcd_n16r8 -j8`. Check `build_<board>_hcpu/rtconfig.h`. The 52x setting above should produce:
+
+   ```c
+   #define BSP_GPADC_SUPPORT_MULTI_CH_SAMPLING 1
+   #define BSP_GPADC_USE_BTIM1 1
+   #define BSP_GPADC_GPTIME_PEROID 1000
+   ```
+
+4. Flash the image for that board and check the serial console for one report per second. Example format for a 1000 µs period (illustrative, not a measured result):
+
+   ```text
+   ADC IRQ: 1000/s (1000 in 1000 ms), TIM trigger period (cfg): 1000 us
+   ```
+
+   `ADC IRQ` counts GPADC callbacks over the actual reporting interval, not timer interrupts or individual channel samples. `cfg` is the configured period, not a measurement. If every trigger completes a scan and produces one callback, expect about `1000000 / period_us` callbacks per second. Change the period from 1000 to 2000 µs, rebuild and flash: `cfg` should update and the rate should drop from about 1000/s to 500/s.
+
+To return to the single-channel voltage example below, disable `Enable GPADC multi-channel timer sampling`, rebuild and flash.
+
+## Single-Channel Voltage Readout Example
 ### Compilation and Flashing
 * This example uses ADC. Under RT-Thread operating system, ADC peripheral is virtualized as an rt_device for read/write operations. At this time, you need to confirm whether the `rtconfig.h` file in the current path contains the following 2 macros:
 
@@ -23,8 +62,6 @@ The example can run on the following development boards.
 > #define RT_USING_ADC 1
 
 Only when the above three macros are included, the `sifli_adc_init` function will register the `"bat1"` rt_device through the `rt_hw_adc_register` function, and then the device can be successfully found with `rt_device_find` and controlled with `rt_device_control`.<br>
-**Note**<br>
-SiFli series MCUs support timer interrupt to trigger multi-channel simultaneous sampling. You can refer to the definition within macro `BSP_GPADC_SUPPORT_MULTI_CH_SAMPLING` and the chip user manual
 * If the above three macros are missing, you need to enable them through `menuconfig` with the following command  
 
 > sdk.py menuconfig --board=sf32lb52-lcd_n16r8       525 development board
@@ -80,12 +117,10 @@ After successful connection, return to ConEmu and input 'build_sf32lb58-lcd_n16r
    call par CFG1(35bb)
    fc 9, xtal 2000, pll 2051
    Start adc demo!
-   adc control origin data 2783, Voltage 20846
-   [32m][828] I/adc: adc channel:0,value:20846
    [0m]msh />[32m][1567] I/adc: rt_adc_read:0,value:20700
-   [0m]spi adc end!
+   [0m]adc end!
 ```
-The log printed value is in 0.1mV units, 20846 equals 2084.6mV or 2.0846V 
+The logged `value` is in 0.1 mV units; for example, 20700 denotes 2070.0 mV (2.070 V).
 
 #### ADC Configuration Process
 * Ensure the `rtconfig.h` file contains the following 4 macros:

@@ -1,4 +1,4 @@
-# ADC示例
+# ADC 示例：单通道电压读取与多通道定时触发采样
 源码路径：example\rt_device\adc\channel
 
 ```{warning}
@@ -7,14 +7,53 @@
 
 ## 支持的平台
 例程可以运行在以下开发板.
-* sf32lb52-lcd_n16r8
+* `sf32lb52-lcd_n16r8`（多通道测试板，示例默认单通道）
 * sf32lb52-lcd_52d
+* `sf32lb57-lcd_n16r16_qspi`（多通道测试板）
 * sf32lb58-lcd_n16r64n4
 
 ## 概述
-* 在RT-Thread操作系统下，adc单路采样演示
+本例有两种模式：单通道模式读取电压；多通道模式用定时器更新事件（TRGO）触发 GPADC 扫描，并通过串口报告每秒收到的 GPADC 中断回调次数。
 
-## 例程的使用
+## 多通道定时触发测试
+
+1. 在 `example/rt_device/adc/channel/project` 目录运行 `sdk.py menuconfig --board=sf32lb52-lcd_n16r8`。测试 57x 时，将板名换为 `sf32lb57-lcd_n16r16_qspi`。
+2. 进入 `On-chip Peripherals → ADC`，勾选 `Enable GPADC1` 和 `Enable GPADC multi-channel timer sampling`。在 `GPADC timer trigger source` 中选择一个空闲定时器，在 `GPADC timer trigger period (us)` 中设置周期（单位 µs，范围 2–65535）。测试时先选较长的周期，为整组通道的转换留出时间。
+
+   | HCPU 测试板 | 支持的触发源（仅显示空闲项） | 测试配置示例 | 理论触发频率 |
+   | --- | --- | --- | --- |
+   | `sf32lb52-lcd_n16r8` | GPTIM1、ATIM1、BTIM1 | BTIM1，1000 µs（手动开启多通道；52x 默认单通道） | 1000 Hz |
+   | `sf32lb57-lcd_n16r16_qspi` | GPTIM2、BTIM2 | BTIM2，100 µs | 10000 Hz |
+
+   **`sf32lb52-lcd_n16r8`：如果触发源列表只有 ATIM1**，这是因为板级默认配置把 GPTIM1 分给了 PWM T1，把 BTIM1 分给了通用定时器。按要测试的触发源，在 `On-chip Peripherals` 下取消对应选项：
+
+   | 要给 GPADC 使用的 TIM | menuconfig 操作 |
+   | --- | --- |
+   | GPTIM1 | 在 `PWM` 中取消 `Using PWM T1(corresponds to HW GPTIM1)`（`BSP_USING_PWMT1`）。保持 `Timer → Enable GPTimer1` 关闭；如果曾启用 GPTIM1 输入捕获（`BSP_USING_INPUT_CAPTURE_GPTIM1`），也要关闭。 |
+   | BTIM1 | 在 `Timer` 中取消 `Enable BTimer1`（`BSP_USING_BTIM1`）。只关 BTimer1，不要关闭整个 Timer。 |
+
+   返回 `ADC → GPADC timer trigger source`，选择刚释放的 GPTIM1 或 BTIM1；一次只选一个触发源。如果 GPTIM 已被编码器使用，也需要先关闭对应的编码器选项。对于 57x，如果看不到 BTIM2，检查 `On-chip Peripherals → Timer → Enable BTimer2` 是否已关闭。GPADC 使用硬件 TRGO，无需开启 TIM 更新中断。
+
+   多通道演示会将 52x 的 PA28–PA34 或 57x 的 PA28–PA37 切换为模拟输入。测试时不要同时使用复用这些引脚的板载功能或外接模块。
+3. 保存配置，用同一板名编译（例如 `scons --board=sf32lb52-lcd_n16r8 -j8`）。检查 `build_<板名>_hcpu/rtconfig.h`；以 52x 的上述配置为例，应有：
+
+   ```c
+   #define BSP_GPADC_SUPPORT_MULTI_CH_SAMPLING 1
+   #define BSP_GPADC_USE_BTIM1 1
+   #define BSP_GPADC_GPTIME_PEROID 1000
+   ```
+
+4. 烧录对应板型的固件后，打开串口观察每秒一行的统计。例如，周期设为 1000 µs 时，输出格式如下（示意，非实测值）：
+
+   ```text
+   ADC IRQ: 1000/s (1000 in 1000 ms), TIM trigger period (cfg): 1000 us
+   ```
+
+   `ADC IRQ` 是按实际统计窗口换算的 **GPADC 回调次数/秒**，不是 TIM 中断次数，也不是各通道采样点数之和。`cfg` 是配置周期，不是测得的周期。若每次触发都完成一组转换并产生一次回调，回调率应接近 `1000000 / 周期(µs)`。可将周期从 1000 µs 改为 2000 µs，重新编译烧录，检查 `cfg` 是否更新、回调率是否从约 1000/s 降至约 500/s。
+
+关闭 `Enable GPADC multi-channel timer sampling` 后重新编译烧录，即可切回下文的单通道电压读取示例。
+
+## 单通道电压读取示例
 ### 编译和烧录
 * 此例程中用到了adc，在采用RT-Thread操作系统，adc外设会虚拟成了一个rt_device来进行读写操作，此时需要确认所在路径下`rtconfig.h`文件中是否包含了下面2个宏：
 
@@ -23,8 +62,6 @@
 > #define RT_USING_ADC 1
 
 只有包含了上面三个宏，在`sifli_adc_init`函数中才会通过`rt_hw_adc_register`函数注册`"bat1"`这个`rt_device`，后面该设备才能`rt_device_find`和`rt_device_control`成功。<br>
-**注意**<br>
-SiFli系列MCU支持定时器中断来触发多通道同时采样的，可以参考宏`BSP_GPADC_SUPPORT_MULTI_CH_SAMPLING`内定义和芯片用户手册
 * 如果缺失上面三个宏，就需要通过`menuconfig`如下命令进行打开  
 
 > sdk.py menuconfig --board=sf32lb52-lcd_n16r8       525开发板
@@ -80,12 +117,10 @@ sf32lb58-lcd_n16r64n4烧录与52系列烧录不同，需要用到J-link进行烧
    call par CFG1(35bb)
    fc 9, xtal 2000, pll 2051
    Start adc demo!
-   adc control origin data 2783, Voltage 20846
-   [32m][828] I/adc: adc channel:0,value:20846
    [0m]msh />[32m][1567] I/adc: rt_adc_read:0,value:20700
-   [0m]spi adc end!
+   [0m]adc end!
 ```
-log打印的value单位为0.1mV，20846等于2084.6mV或者2.0846V 
+日志中的 `value` 单位为 0.1 mV；例如 20700 表示 2070.0 mV（2.070 V）。
 
 #### adc配置流程
 * 确保`rtconfig.h`文件中是否包含了下面4个宏：
