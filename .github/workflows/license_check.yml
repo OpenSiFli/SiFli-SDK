@@ -16,24 +16,63 @@ jobs:
       uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
       with:
         fetch-depth: 0
-    - name: Scan the code
-      id: scancode
-      uses: zephyrproject-rtos/action_scancode@23ef91ce31cd4b954366a7b71eea47520da9b380 # v4
-      with:
-        directory-to-scan: 'scan/'
+        persist-credentials: false
+
+    - name: Collect added and modified files
+      id: files
+      env:
+        BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      run: |
+        if [[ "$BASE_SHA" == 0000000000000000000000000000000000000000 ]]; then
+          BASE_SHA=''
+        elif ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+          # A force push can leave the previous tip outside the fetched history.
+          git fetch --no-tags --no-recurse-submodules origin "$BASE_SHA" || BASE_SHA=''
+        fi
+
+        if [[ -z "$BASE_SHA" ]]; then
+          if [[ "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" ]] ||
+             ! BASE_SHA=$(git merge-base HEAD "refs/remotes/origin/$DEFAULT_BRANCH"); then
+            BASE_SHA=$(git hash-object -t tree /dev/null)
+          fi
+        fi
+        git diff --no-renames --name-only --diff-filter=AMT -z "$BASE_SHA" HEAD -- > "$RUNNER_TEMP/changed"
+        mkdir "$RUNNER_TEMP/scan"
+        found=false
+        while IFS= read -r -d '' file; do
+          if [[ -f "$file" && ! -L "$file" ]]; then
+            cp --parents -- "$file" "$RUNNER_TEMP/scan/"
+            found=true
+          fi
+        done < "$RUNNER_TEMP/changed"
+        echo "found=$found" >> "$GITHUB_OUTPUT"
+
+    - name: Scan the code and verify licenses
+      if: steps.files.outputs.found == 'true'
+      run: |
+        python3.12 -m venv "$RUNNER_TEMP/venv"
+        source "$RUNNER_TEMP/venv/bin/activate"
+        python -m pip install scancode-toolkit==33.0.0 PyYAML
+
+        artifacts="$RUNNER_TEMP/artifacts"
+        mkdir "$artifacts"
+        scancode -clipeu --license --license-text --license-text-diagnostics \
+          --classify --summary --verbose "$RUNNER_TEMP/scan" --processes 2 \
+          --json "$artifacts/scancode.json" --html "$artifacts/scancode.html"
+        python tools/scancode/license_check.py -c tools/scancode/license_config.yml \
+          -s "$artifacts/scancode.json" -f scan/ -o "$artifacts/report.txt"
+
+    - name: Show license violations
+      if: failure()
+      run: |
+        if [[ -s "$RUNNER_TEMP/artifacts/report.txt" ]]; then
+          cat "$RUNNER_TEMP/artifacts/report.txt"
+        fi
+
     - name: Artifact Upload
+      if: always() && steps.files.outputs.found == 'true'
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
       with:
         name: scancode
-        path: ./artifacts
-
-    - name: Verify
-      run: |
-        if [ -s ./artifacts/report.txt ]; then
-          report=$(cat ./artifacts/report.txt)
-          report="${report//'%'/'%25'}"
-          report="${report//$'\n'/'%0A'}"
-          report="${report//$'\r'/'%0D'}"
-          echo "::error file=./artifacts/report.txt::$report"
-          exit 1
-        fi
+        path: ${{ runner.temp }}/artifacts
