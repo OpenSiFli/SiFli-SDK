@@ -357,6 +357,18 @@ static rt_ubase_t cb_decompress_data(void *dst, const void *src, rt_ubase_t src_
 
 #endif
 
+#if defined(RT_USING_TLSF) || defined(RT_USING_TLSF_HEAP)
+static rt_bool_t cb_tlsf_pool_need_backup(const void *pool_start, rt_size_t pool_size, void *user_data)
+{
+    uint32_t addr = (uint32_t)(uintptr_t)pool_start;
+
+    (void)pool_size;
+    (void)user_data;
+
+    return (CB_IS_IN_SRAM_RANGE(addr) || CB_IS_IN_ITCM_RANGE(addr)) ? RT_TRUE : RT_FALSE;
+}
+#endif
+
 static rt_err_t cb_save_all_heaps(void)
 {
     uint32_t start_addr;
@@ -443,6 +455,49 @@ static rt_err_t cb_save_all_heaps(void)
         }
 
         cb_update_db((void *)mh, rt_memheap_restore, data_buf, used_size, CB_DATA_HEAP, false);
+    }
+#endif
+
+#if defined(RT_USING_TLSF) || defined(RT_USING_TLSF_HEAP)
+    {
+        rt_list_t *tlsf_list = rt_tlsf_get_heap_list();
+        rt_list_t *tnode;
+        rt_compressor_cb_t compressor_cb;
+        bool compressed;
+#ifdef CONTEXT_BACKUP_COMPRESSION_ENABLED
+        compressor_cb = cb_compress_data;
+        compressed = true;
+#else
+        compressor_cb = RT_NULL;
+        compressed = false;
+#endif
+        for (tnode = tlsf_list->next; tnode != tlsf_list; tnode = tnode->next)
+        {
+            struct rt_tlsf_heap *th = rt_list_entry(tnode, struct rt_tlsf_heap, list);
+
+            if (!rt_tlsf_has_pool(th, cb_tlsf_pool_need_backup, RT_NULL))
+            {
+                continue;
+            }
+
+            data_buf = cb_get_block_data_buf(&size);
+            if (RT_NULL == data_buf)
+            {
+                LOG_W("tlsf[%p] backup fail", th);
+                err = RT_EFULL;
+                goto __EXIT;
+            }
+
+            err = rt_tlsf_backup_filtered(th, data_buf, size, &used_size, compressor_cb,
+                                          cb_tlsf_pool_need_backup, RT_NULL);
+            if (RT_EOK != err)
+            {
+                LOG_W("tlsf[%p] backup fail", th);
+                goto __EXIT;
+            }
+
+            cb_update_db((void *)th, rt_tlsf_restore, data_buf, used_size, CB_DATA_HEAP, compressed);
+        }
     }
 #endif
 
