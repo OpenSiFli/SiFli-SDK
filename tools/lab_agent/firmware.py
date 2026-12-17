@@ -25,6 +25,7 @@ import threading
 from collections import OrderedDict
 from typing import Any
 from typing import Dict
+from typing import List
 from typing import Optional
 
 from sdk_test.errors import FirmwareError
@@ -49,6 +50,7 @@ class FirmwareStore:
         root: Optional[str] = None,
         kept: int = DEFAULT_KEPT,
         platform: Optional[str] = None,
+        platforms: Optional[List[str]] = None,
     ) -> None:
         if root is None:
             root = tempfile.mkdtemp(prefix="lab_agent_firmware_")
@@ -57,6 +59,9 @@ class FirmwareStore:
         self.kept = kept
         #: The board these packages are for, when the store knows it.
         self.platform = platform
+        self.platforms = set(platforms or ([platform] if platform else []))
+        if platform:
+            self.platforms.add(platform)
         self._staged: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
         #: Which staged package a caller last named, so the metadata that came
         #: with it (the device name a probe needs) can be read back.
@@ -146,13 +151,13 @@ class FirmwareStore:
         so nothing else can catch this -- and a wrong-platform image flashes
         perfectly well.
         """
-        if not self.platform:
+        if not self.platforms:
             return
         built_for = str(metadata.get("platform") or "")
-        if built_for != self.platform:
+        if built_for not in self.platforms:
             raise FirmwareError(
                 f'Package was built for platform "{built_for}", but this testbed '
-                f'is "{self.platform}"'
+                f'supports {", ".join(sorted(self.platforms))}'
             )
 
     def _evict(self) -> None:

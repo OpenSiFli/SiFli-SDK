@@ -485,6 +485,59 @@ class TestJLinkDeviceResolution(LabTestCase):
 
 
 class TestFlashDispatch(LabTestCase):
+    def test_crossed_switches_are_reserved_in_the_same_order_before_boot(self):
+        runtime = self.make_manager().get("tb_01")
+        events = []
+        transport = mock.Mock()
+        transport.switchon.side_effect = lambda channel: events.append("on")
+        registry = testbed_module._SharedSwitchRegistry(lambda *_: transport)
+        runtime._switch_registry = registry
+        runtime.switches = {"a": {}, "b": {}}
+        for key in runtime.switches:
+            lock = mock.MagicMock()
+            lock.__enter__.side_effect = lambda *args, key=key: events.append(key)
+            registry._pulse_locks[key] = lock
+        for boot, reset in (("a", "b"), ("b", "a"), ("a", "a")):
+            events.clear()
+            with mock.patch.object(runtime, "_boot_options", return_value={
+                "method": "switch", "switch": boot, "channel": 1,
+            }), mock.patch.object(runtime, "_reset_options", return_value={
+                "method": "switch", "switch": reset, "channel": 2, "duration": 0.1,
+            }):
+                runtime.flash("/tmp/build")
+            self.assertEqual(events, sorted({boot, reset}) + ["on", reset])
+
+    def test_flash_log_is_detached_before_releasing_operation_lock(self):
+        runtime = self.make_manager().get("tb_01")
+        with mock.patch.object(runtime, "_flash_locked", return_value="first"):
+            log = runtime.flash_with_log("/tmp/build")
+        self.assertEqual(log["data"], "Zmlyc3Q=")
+        self.assertIsNone(runtime._last_flash_log)
+        with mock.patch.object(runtime, "_flash_locked", side_effect=RuntimeError("failed")):
+            with self.assertRaises(RuntimeError):
+                runtime.flash_with_log("/tmp/build")
+        self.assertIsNone(runtime.prepare(reset=False))
+
+    def test_repeated_prepare_flashes_and_resets(self):
+        manager = self.make_manager()
+        runtime = manager.get("tb_01")
+        first = runtime.prepare("/tmp/build", reset=False, firmware_token="same")
+        self.assertIsNotNone(first)
+        with mock.patch.object(runtime, "reset") as reset:
+            self.assertIsNotNone(runtime.prepare("/tmp/build", firmware_token="same"))
+        reset.assert_called_once_with(requester=None)
+        self.assertEqual(manager.probes["tb_01"].flashed, ["/tmp/build", "/tmp/build"])
+
+    def test_failed_flash_invalidates_the_previous_cached_firmware(self):
+        manager = self.make_manager()
+        runtime = manager.get("tb_01")
+        runtime.flash("/tmp/first", firmware_token="first")
+        with mock.patch.object(runtime, "_flash_locked", side_effect=RuntimeError("failed")):
+            with self.assertRaisesRegex(RuntimeError, "failed"):
+                runtime.flash("/tmp/second", firmware_token="second")
+        runtime.flash("/tmp/first", firmware_token="first")
+        self.assertEqual(manager.probes["tb_01"].flashed, ["/tmp/first", "/tmp/first"])
+
     def test_jlink_is_the_default_transport(self):
         manager = self.make_manager(
             """

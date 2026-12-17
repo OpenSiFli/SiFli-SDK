@@ -30,6 +30,7 @@ every console was open before the suite saw it.
 
 from __future__ import annotations
 
+import base64
 import os
 from typing import Dict
 from typing import List
@@ -47,6 +48,7 @@ from ..model import ConsoleConfig
 from ..model import DutPlan
 from ..model import TestInstance
 from ..platforms import jlink_device
+from ..report import dut_log_names
 from ..version import package_root
 from ..version import revision
 from .base import Backend
@@ -341,6 +343,23 @@ class GroupBoardSession:
         self._released = True
 
 
+def _save_flash_log(result, out_dir: Optional[str], name: str = "burn.log") -> None:
+    if not out_dir or not isinstance(result, dict):
+        return
+    flash_log = result.get("flash_log")
+    if isinstance(flash_log, dict):
+        encoded = flash_log.get("data")
+        if isinstance(encoded, str):
+            try:
+                data = base64.b64decode(encoded, validate=True)
+            except (ValueError, base64.binascii.Error):
+                data = b""
+            if data:
+                os.makedirs(out_dir, exist_ok=True)
+                with open(os.path.join(out_dir, name), "wb") as handle:
+                    handle.write(data)
+
+
 class BoardBackend(Backend):
     """Runs tests on hardware allocated from a Lab Agent."""
 
@@ -387,6 +406,7 @@ class BoardBackend(Backend):
         build_dir: Optional[str] = None,
         holder: Optional[str] = None,
         will_confirm_boot: bool = False,
+        out_dir: Optional[str] = None,
     ) -> BoardSession:
         fixtures = [fixture.spec for fixture in instance.fixtures]
 
@@ -493,7 +513,13 @@ class BoardBackend(Backend):
 
             # Fixtures and flash, but explicitly NOT the reset: the console has
             # to be open first (see the module docstring).
-            self.client.prepare(testbed_id, firmware=token, reset=False)
+            prepare_result = self.client.prepare(
+                testbed_id,
+                firmware=token,
+                reset=False,
+                board=platform,
+            )
+            _save_flash_log(prepare_result, out_dir)
             self.client.console_open(testbed_id)
             console_opened = True
             # Named consoles open next, for the same reason the main one does:
@@ -616,6 +642,7 @@ class BoardBackend(Backend):
         instance: TestInstance,
         duts: Dict[str, DutPlan],
         holder: Optional[str] = None,
+        out_dir: Optional[str] = None,
     ) -> GroupBoardSession:
         """Prepare every role's board as one allocation. No reset, on purpose.
 
@@ -685,10 +712,16 @@ class BoardBackend(Backend):
                 tokens[role] = str(
                     self.client.upload_firmware(testbed_id, packages[role])["token"]
                 )
+            burn_dir = os.path.join(out_dir, "burn") if out_dir else None
+            names = dut_log_names(roles)
             for role in order:
-                self.client.prepare(
-                    str(table[role]["testbed"]), firmware=tokens[role], reset=False
+                prepared = self.client.prepare(
+                    str(table[role]["testbed"]),
+                    firmware=tokens[role],
+                    reset=False,
+                    board=duts[role].platform,
                 )
+                _save_flash_log(prepared, burn_dir, names[role])
             for role in order:
                 self.client.console_open(str(table[role]["testbed"]))
 

@@ -70,6 +70,8 @@ from .transport.jlink import JLinkTransport
 from .transport.serial import SerialTransport
 from .transport.sftool import SftoolTransport
 from .transport.sftool import uart_port_key
+from .transport.switch import SwitchTransport
+from .transport.uartburn import UartburnTransport
 
 from sdk_test.platforms import jlink_device
 from sdk_test.version import PROTOCOL
@@ -479,6 +481,75 @@ class ConsoleStream:
                 self._condition.wait(remaining)
 
 
+class _SharedSwitchRegistry:
+    """Own switch transports and serialize each operation by switch ID."""
+
+    def __init__(self, factory=None):
+        self._factory = factory or self._create_transport
+        self._guard = threading.Lock()
+        self._transports: Dict[str, SwitchTransport] = {}
+        self._pulse_locks: Dict[str, threading.RLock] = {}
+
+    @staticmethod
+    def _create_transport(switch_id: str, config: Dict[str, Any]) -> SwitchTransport:
+        try:
+            return SwitchTransport(
+                switch_id=switch_id,
+                port=config["port"],
+                baud=int(config.get("baud", 9600)),
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            raise TestbedError(
+                f'invalid configuration for switch "{switch_id}" (requires port)'
+            ) from exc
+
+    def _get_locked_transport(self, switch_id: str, config: Dict[str, Any]):
+        with self._guard:
+            transport = self._transports.get(switch_id)
+            if transport is None:
+                transport = self._factory(switch_id, config)
+                self._transports[switch_id] = transport
+            operation_lock = self._pulse_locks.setdefault(switch_id, threading.RLock())
+        return transport, operation_lock
+
+    def pulse(self, switch_id: str, config: Dict[str, Any], channel: int, duration: float):
+        transport, operation_lock = self._get_locked_transport(switch_id, config)
+        with operation_lock:
+            transport.pulse(channel, duration)
+
+    def with_switch_on(
+        self,
+        switch_id: str,
+        config: Dict[str, Any],
+        channel: int,
+        operation,
+        reset_switch: Optional[str] = None,
+    ):
+        transport, operation_lock = self._get_locked_transport(switch_id, config)
+        # Reserve both controllers in the same order even for crossed BOOT/RESET
+        # wiring. The nested reset pulse re-enters its own RLock.
+        locks = {switch_id: operation_lock}
+        if reset_switch is not None and reset_switch != switch_id:
+            with self._guard:
+                locks[reset_switch] = self._pulse_locks.setdefault(reset_switch, threading.RLock())
+        with contextlib.ExitStack() as stack:
+            for key in sorted(locks):
+                stack.enter_context(locks[key])
+            transport.switchon(channel)
+            try:
+                return operation()
+            finally:
+                transport.switchoff(channel)
+
+    def close(self) -> None:
+        with self._guard:
+            transports = list(self._transports.values())
+            self._transports.clear()
+            self._pulse_locks.clear()
+        for transport in transports:
+            transport.close()
+
+
 class TestBedRuntime:
     """One physical testbed: who holds it, and how to drive its hardware."""
 
@@ -493,9 +564,23 @@ class TestBedRuntime:
         fixture_console_factory: Optional[Callable[[TestBed, Any], Any]] = None,
         named_console_factory: Optional[Callable[[TestBed, str], Any]] = None,
         host_factories: Optional[Mapping[str, Callable[[TestBed], Any]]] = None,
+        switch_factory: Optional[Callable[[str, Dict[str, Any]], SwitchTransport]] = None,
+        switches: Optional[Dict[str, Dict[str, Any]]] = None,
+        switch_registry: Optional[_SharedSwitchRegistry] = None,
+        usb_host_factory: Optional[Callable[[TestBed], Any]] = None,
     ) -> None:
         self.testbed = testbed
         self.settings = settings or RunnerSettings()
+        self.switches = switches or {}
+        self._switch_factory = switch_factory or self._create_switch_transport
+        self._switch_registry = switch_registry
+        self._switches: Dict[str, SwitchTransport] = {}
+        self._switch_lock = threading.Lock()
+        self._last_flashed_firmware: Optional[str] = None
+        self._last_flash_log: Optional[Dict[str, str]] = None
+        if usb_host_factory is not None:
+            host_factories = dict(host_factories or {})
+            host_factories.setdefault("usb_host", usb_host_factory)
         self.sdk_root = sdk_root
         self._lock = threading.Lock()
         #: Serializes releases of this board. Held across the teardown, so a
@@ -602,6 +687,7 @@ class TestBedRuntime:
         self.firmware = FirmwareStore(
             root=os.path.join(firmware_root, testbed.id) if firmware_root else None,
             platform=testbed.platform,
+            platforms=testbed.supported_platforms,
         )
         # Seams so the agent can be exercised without hardware: a fake console
         # transport or a stub probe lets the HTTP surface be tested for real.
@@ -1152,6 +1238,7 @@ class TestBedRuntime:
         """Mark what is on the board unknown; called before reimaging it."""
         with self._lock:
             self._program = None
+            self._last_flashed_firmware = None
 
     def record_program(
         self, token: str, sha256: Optional[str] = None, source: str = "prepare"
@@ -1328,6 +1415,12 @@ class TestBedRuntime:
         # powered while its fixtures are being torn down and the PPK2's port
         # stays open either way.
         self.host_release(phase=0)
+        if self._switch_registry is None:
+            with self._switch_lock:
+                switches = list(self._switches.values())
+                self._switches.clear()
+            for switch in switches:
+                switch.close()
         for connection, driver in reversed(self._active_fixtures):
             try:
                 driver.teardown(self.testbed, connection)
@@ -1376,7 +1469,7 @@ class TestBedRuntime:
         resolved = resolve_jlink_device(
             configured=device or options.get("device"),
             from_package=self.firmware.in_use().get("jlink_device"),
-            platform=self.testbed.platform,
+            platform=self.firmware.in_use().get("platform") or self.testbed.platform,
             sdk_root=self.sdk_root,
         )
         if not resolved:
@@ -1446,6 +1539,90 @@ class TestBedRuntime:
             )
         return options
 
+    def _wake_options(self) -> Dict[str, Any]:
+        options = self.testbed.runner_option("wake") or {"method": "auto"}
+        if not isinstance(options, dict):
+            raise TestbedError(
+                f'testbed "{self.testbed.id}": "wake" must be a mapping'
+            )
+        return options
+
+    def _boot_options(self) -> Dict[str, Any]:
+        options = self.testbed.runner_option("boot") or {"method": "auto"}
+        if not isinstance(options, dict):
+            raise TestbedError(
+                f'testbed "{self.testbed.id}": "boot" must be a mapping'
+            )
+        return options
+
+    def boot_mode(self) -> str:
+        method = str(self._boot_options().get("method", "auto")).lower()
+        if method not in ("auto", "switch"):
+            raise TestbedError(
+                f'testbed "{self.testbed.id}": unknown boot method "{method}" '
+                '(use "auto" or "switch")'
+            )
+        return method
+
+    def wake_mode(self) -> str:
+        method = str(self._wake_options().get("method", "auto")).lower()
+        if method not in ("auto", "switch"):
+            raise TestbedError(
+                f'testbed "{self.testbed.id}": unknown wake method "{method}" '
+                '(use "auto" or "switch")'
+            )
+        return method
+
+    def _create_switch_transport(
+        self, switch_id: str, options: Dict[str, Any]
+    ) -> SwitchTransport:
+        try:
+            return SwitchTransport(
+                switch_id=switch_id,
+                port=options["port"],
+                baud=int(options.get("baud", 9600)),
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            raise TestbedError(
+                f'testbed "{self.testbed.id}": invalid configuration for '
+                f'switch "{switch_id}" (requires port)'
+            ) from exc
+
+    def _switch_reset(self, options: Dict[str, Any]) -> None:
+        switch_id = str(options.get("switch", ""))
+        channel = options.get("channel")
+        duration = options.get("duration")
+        switches = self.switches
+        if switch_id not in switches:
+            raise TestbedError(
+                f'testbed "{self.testbed.id}": reset.switch must name an entry '
+                'in the runner "switches" mapping'
+            )
+        try:
+            channel = int(channel)
+            duration = float(duration)
+            if channel < 0 or duration < 0:
+                raise ValueError("negative value")
+        except (TypeError, ValueError) as exc:
+            raise TestbedError(
+                f'testbed "{self.testbed.id}": switch reset requires a '
+                'non-negative channel and duration'
+            ) from exc
+        config = switches[switch_id]
+        if not isinstance(config, dict):
+            raise TestbedError(
+                f'testbed "{self.testbed.id}": switch "{switch_id}" must be a mapping'
+            )
+        if self._switch_registry is not None:
+            self._switch_registry.pulse(switch_id, config, channel, duration)
+            return
+        with self._switch_lock:
+            transport = self._switches.get(switch_id)
+            if transport is None:
+                transport = self._switch_factory(switch_id, config)
+                self._switches[switch_id] = transport
+            transport.pulse(channel, duration)
+
     def reset_mode(self) -> str:
         """How this board is reset: ``jlink`` (the default), ``sftool``, ``auto`` or ``manual``.
 
@@ -1466,10 +1643,10 @@ class TestBedRuntime:
         /testbeds``, whose caller would report it as an unreachable agent.
         """
         method = str(self._reset_options().get("method", "jlink")).lower()
-        if method not in ("jlink", "sftool", "auto", "manual"):
+        if method not in ("jlink", "sftool", "auto", "manual", "switch"):
             raise TestbedError(
                 f'testbed "{self.testbed.id}": unknown reset method "{method}" '
-                '(use "jlink", "sftool", "auto" or "manual")'
+                '(use "jlink", "sftool", "auto", "manual" or "switch")'
             )
         return method
 
@@ -1490,6 +1667,9 @@ class TestBedRuntime:
             self._require_allocation_identity(requester)
             mode = self.reset_mode()
             if mode in ("auto", "manual"):
+                return ""
+            if mode == "switch":
+                self._switch_reset(self._reset_options())
                 return ""
             if mode == "sftool":
                 reset_options = self._reset_options()
@@ -1549,12 +1729,20 @@ class TestBedRuntime:
                         chip=reset_options.get("chip"),
                         memory=reset_options.get("memory"),
                         address=reset_options.get("address"),
-                        platform_name=self.testbed.platform,
+                        platform_name=self.firmware.in_use().get("platform") or self.testbed.platform,
                         sdk_root=self.sdk_root,
                     )
             options = self._jlink_options()
             with self._probe_lock:
                 return self.jlink().reset(extra_script=options.get("wdt_script"))
+
+    def wake(self, requester: Optional[str] = None) -> None:
+        """Wake the board using its configured mechanism under the operation lock."""
+        with self._op_lock:
+            self.require_lease_available(requester)
+            self._require_allocation_identity(requester)
+            if self.wake_mode() == "switch":
+                self._switch_reset(self._wake_options())
 
     def _flash_options(self) -> Dict[str, Any]:
         options = self.testbed.runner_option("flash") or {}
@@ -1565,12 +1753,12 @@ class TestBedRuntime:
         return options
 
     def flash_method(self) -> str:
-        """How images reach this board: ``jlink`` (the default) or ``sftool``."""
+        """How images reach this board through J-Link, sftool, or UARTburn."""
         method = str(self._flash_options().get("method", "jlink")).lower()
-        if method not in ("jlink", "sftool"):
+        if method not in ("jlink", "sftool", "uartburn"):
             raise TestbedError(
                 f'testbed "{self.testbed.id}": unknown flash method "{method}" '
-                '(use "jlink" or "sftool")'
+                '(use "jlink", "sftool" or "uartburn")'
             )
         return method
 
@@ -1599,29 +1787,119 @@ class TestBedRuntime:
                 open_ports.append((f'the DUT console "{name}"', str(config.port)))
         return open_ports
 
-    def flash(self, build_dir: str, requester: Optional[str] = None) -> str:
-        """Program the images built in ``build_dir``.
+    def flash(
+        self,
+        build_dir: str,
+        requester: Optional[str] = None,
+        board: Optional[str] = None,
+        firmware_token: Optional[str] = None,
+    ) -> str:
+        """Program firmware while enforcing the debug lease and allocation identity."""
+        with self._op_lock:
+            self.require_lease_available(requester)
+            self._require_allocation_identity(requester)
+            return self._flash_with_boot(
+                build_dir, board=board, firmware_token=firmware_token,
+                requester=requester,
+            )
 
-        The transport is chosen per testbed, because the same lab can hold a
-        board with a probe and one wired only for UART download.
-
-        ``requester`` re-checks the debug lease and the allocation identity
-        under ``_op_lock`` immediately before the board is written, so a lease
-        taken while this request waited refuses the flash rather than being
-        overwritten, and a request whose allocation was released while it
-        queued does not reach the next owner's board.
-        """
+    def _flash_with_boot(
+        self,
+        build_dir: str,
+        board: Optional[str] = None,
+        firmware_token: Optional[str] = None,
+        requester: Optional[str] = None,
+    ) -> str:
+        """Program images and capture the transport output."""
         if not build_dir:
             raise TestbedError("flash needs a build directory")
 
         with self._op_lock:
-            self.require_lease_available(requester)
-            self._require_allocation_identity(requester)
-            # The board's content is changing: a failed flash leaves it unknown
-            # rather than still describing the previous package. Done after the
-            # binding check so a refused flash does not erase what is known.
             self.forget_program()
-            return self._flash_locked(build_dir)
+            self._last_flash_log = None
+
+            def reset_and_flash():
+                reset_mode = self.reset_mode()
+                if reset_mode == "switch" or (
+                    self.boot_mode() == "switch"
+                    and reset_mode not in ("auto", "manual")
+                ):
+                    self.reset(requester=requester)
+                try:
+                    output = self._flash_locked(build_dir)
+                except Exception as exc:
+                    if self._last_flash_log is None:
+                        self._last_flash_log = {
+                            "name": "flash.log",
+                            "data": base64.b64encode(str(exc).encode("utf-8")).decode("ascii"),
+                        }
+                    raise
+                if self._last_flash_log is None and isinstance(output, str):
+                    self._last_flash_log = {
+                        "name": "flash.log",
+                        "data": base64.b64encode(output.encode("utf-8")).decode("ascii"),
+                    }
+                if firmware_token is not None:
+                    self._last_flashed_firmware = firmware_token
+                return output
+
+            if self.boot_mode() == "auto":
+                return reset_and_flash()
+
+            options = self._boot_options()
+            switch_id = str(options.get("switch", ""))
+            try:
+                channel = int(options.get("channel"))
+                if channel < 0:
+                    raise ValueError("negative channel")
+            except (TypeError, ValueError) as exc:
+                raise TestbedError(
+                    f'testbed "{self.testbed.id}": switch boot requires a non-negative channel'
+                ) from exc
+            if switch_id not in self.switches:
+                raise TestbedError(
+                    f'testbed "{self.testbed.id}": boot.switch must name an entry '
+                    'in the runner "switches" mapping'
+                )
+            config = self.switches[switch_id]
+            if not isinstance(config, dict):
+                raise TestbedError(
+                    f'testbed "{self.testbed.id}": switch "{switch_id}" must be a mapping'
+                )
+            if self._switch_registry is None:
+                raise TestbedError("switch boot requires a shared switch registry")
+            return self._switch_registry.with_switch_on(
+                switch_id,
+                config,
+                channel,
+                reset_and_flash,
+                reset_switch=(str(self._reset_options().get("switch", ""))
+                              if self.reset_mode() == "switch" else None),
+            )
+
+    def _capture_flash_log(self, log_path: str) -> None:
+        """Keep a UARTburn log in memory until the HTTP response is built."""
+        try:
+            with open(log_path, "rb") as handle:
+                data = handle.read()
+        except OSError:
+            return
+        self._last_flash_log = {
+            "name": os.path.basename(log_path),
+            "data": base64.b64encode(data).decode("ascii"),
+        }
+
+    def flash_with_log(
+        self, build_dir: str, requester: Optional[str] = None,
+        board: Optional[str] = None, firmware_token: Optional[str] = None,
+    ) -> Optional[Dict[str, str]]:
+        """Detach this flash's log before another operation can replace it."""
+        with self._op_lock:
+            try:
+                self.flash(build_dir, requester=requester, board=board, firmware_token=firmware_token)
+                return self._last_flash_log
+            finally:
+                self._last_flash_log = None
 
     def _flash_locked(self, build_dir: str) -> str:
         """The flash itself; caller holds ``_op_lock``."""
@@ -1631,14 +1909,14 @@ class TestBedRuntime:
             with self._probe_lock:
                 return self.jlink().flash(build_dir)
 
-        if method == "sftool":
+        if method in ("sftool", "uartburn"):
             flash_options = self._flash_options()
             flash_port = flash_options.get("port")
             if flash_port is None and self.testbed.console is not None:
                 flash_port = self.testbed.console.port
             if flash_port is None:
                 raise TestbedError(
-                    f'testbed "{self.testbed.id}": sftool flashing needs '
+                    f'testbed "{self.testbed.id}": {method} flashing needs '
                     '"flash.port" or a console port to be configured'
                 )
             # The download and a console cannot be open on one port at once. The
@@ -1652,6 +1930,30 @@ class TestBedRuntime:
                         f"{port}, which is also the download port; close the "
                         "console before flashing over UART"
                     )
+            if method == "uartburn":
+                timestamp = time.strftime("%Y%m%d%H%M%S", time.localtime())
+                agent_dir = os.path.dirname(os.path.abspath(__file__))
+                log_path = os.path.join(
+                    agent_dir, f"{self.testbed.id}_{timestamp}.txt"
+                )
+                try:
+                    output = UartburnTransport(
+                        port=flash_port,
+                        baud=int(flash_options.get("baud", 1000000)),
+                        uartburn_exe=flash_options.get("uartburn_exe"),
+                        log_path=log_path,
+                        sdk_root=self.sdk_root,
+                    ).flash(build_dir)
+                    return output
+                except Exception:
+                    self._capture_flash_log(log_path)
+                    raise
+                finally:
+                    self._capture_flash_log(log_path)
+                    try:
+                        os.remove(log_path)
+                    except FileNotFoundError:
+                        pass
             transport = SftoolTransport(
                 port=flash_port,
                 sftool=flash_options.get("sftool"),
@@ -1712,37 +2014,28 @@ class TestBedRuntime:
         build_dir: Optional[str] = None,
         reset: bool = True,
         requester: Optional[str] = None,
-    ) -> None:
-        """Run the whole non-optional preamble: fixtures, flash, reset.
-
-        A test case never calls this; the runner does it between allocation and
-        the test itself, which is what makes it impossible to skip.
-
-        ``requester`` is who asked. A live debug lease refuses anyone but its
-        holder, so a debug session cannot have its board reimaged from under
-        it; the holder itself may reflash.
-
-        The whole preamble runs under ``_op_lock`` and re-checks the lease and
-        the allocation identity there: the HTTP layer checks first for a fast
-        rejection, but a request can wait for the board while a lease is taken
-        or the allocation is released, and only the check made with the
-        operation lock held is binding. ``flash``/``reset`` re-check the same
-        identity under the same lock (re-entrant, same requester), so a request
-        refused here never reaches the probe.
-        """
+        board: Optional[str] = None,
+        firmware_token: Optional[str] = None,
+    ) -> Optional[Dict[str, str]]:
+        """Prepare fixtures and firmware under the allocation and debug guards."""
         with self._op_lock:
             self.require_lease_available(requester)
             self._require_allocation_identity(requester)
-            if build_dir:
-                # The board's content is about to change, so whatever was
-                # recorded before no longer describes it. If the flash or reset
-                # fails below, this stays cleared -- "unknown" is the truth then.
-                self.forget_program()
+            self.forget_program()
             self.setup_fixtures()
+            flash_log = None
             if build_dir:
-                self.flash(build_dir, requester=requester)
-            if reset:
+                flash_log = self.flash_with_log(
+                    build_dir, requester=requester, board=board,
+                    firmware_token=firmware_token,
+                )
+            if reset and (
+                not build_dir
+                or self.reset_mode() in ("auto", "manual")
+                or self.reset_mode() != "switch" and self.boot_mode() != "switch"
+            ):
                 self.reset(requester=requester)
+            return flash_log
 
     # -- debug session -------------------------------------------------------
     #
@@ -2568,6 +2861,7 @@ class TestBedRuntime:
         return {
             "id": testbed.id,
             "platform": testbed.platform,
+            "platforms": testbed.supported_platforms,
             "runner": testbed.runner,
             "fixtures": [fixture.spec for fixture in testbed.fixtures],
             "muxes": [mux.id for mux in testbed.muxes],
@@ -2677,6 +2971,8 @@ class LabManager:
         fixture_console_factory: Optional[Callable[[TestBed, Any], Any]] = None,
         named_console_factory: Optional[Callable[[TestBed, str], Any]] = None,
         host_factories: Optional[Mapping[str, Callable[[TestBed], Any]]] = None,
+        switch_factory: Optional[Callable[[str, Dict[str, Any]], SwitchTransport]] = None,
+        usb_host_factory: Optional[Callable[[TestBed], Any]] = None,
     ) -> None:
         self.config = config
         self.sdk_root = sdk_root
@@ -2686,6 +2982,7 @@ class LabManager:
         #: :mod:`sdk_test.version` for why only the protocol is a gate.
         self.protocol = PROTOCOL
         self.revision = revision(package_root())
+        self._switch_registry = _SharedSwitchRegistry(switch_factory)
         self._runtimes: Dict[str, TestBedRuntime] = {
             testbed.id: TestBedRuntime(
                 testbed,
@@ -2697,6 +2994,10 @@ class LabManager:
                 fixture_console_factory,
                 named_console_factory,
                 host_factories,
+                switch_factory=switch_factory,
+                switches=getattr(config, "switches", {}),
+                switch_registry=self._switch_registry,
+                usb_host_factory=usb_host_factory,
             )
             for testbed in config.testbeds
         }
@@ -3251,6 +3552,7 @@ class LabManager:
                 pass
         with self._lock:
             self._claims.clear()
+        self._switch_registry.close()
 
 
 def allocate_request_from_mapping(data: Dict[str, Any]) -> AllocationRequest:

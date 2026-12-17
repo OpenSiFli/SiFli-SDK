@@ -360,6 +360,14 @@ class Dut:
             )
         self._session.reset(self._client, self.testbed_id)
 
+    def wake(self) -> None:
+        """Wake the board out-of-band through the Lab Agent."""
+        if self._client is None or not self.testbed_id:
+            raise RuntimeError(
+                "wake() needs a Lab Agent connection; this DUT was built without one"
+            )
+        self._client.wake(self.testbed_id)
+
     def flush_console(self) -> str:
         """Force a console read and return an empty string (readability alias)."""
         self._pull(0.0)
@@ -652,6 +660,14 @@ def _resolved_data() -> Dict[str, Any]:
     if not isinstance(data, dict):
         raise RuntimeError(f"{ENV_DATA_FILE} ({path}) must contain a JSON object")
     return data
+
+
+@pytest.fixture(scope="session")
+def task_context() -> Dict[str, Any]:
+    """Scheduler duration_seconds, version and .product fields for this run only."""
+    if not os.environ.get(ENV_DATA_FILE):
+        return {}
+    return dict(_resolved_data().get("task_context") or {})
 
 
 @pytest.fixture(scope="session")

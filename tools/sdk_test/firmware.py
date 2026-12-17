@@ -42,6 +42,7 @@ from .errors import FirmwareError
 
 #: Manifests the build writes, in the order they are looked for.
 MANIFESTS = ("download.jlink", "sftool_param.json")
+OPTIONAL_MANIFESTS = ("downfile.ini",)
 
 #: The package's own manifest, saying what the package is for.
 METADATA = "firmware.json"
@@ -144,6 +145,35 @@ def sftool_images(config: dict) -> List[str]:
     return images
 
 
+def read_uartburn_ini(path: str) -> Tuple[str, List[str]]:
+    """Read the device type and image names from a generated downfile.ini."""
+    import configparser
+
+    parser = configparser.ConfigParser(interpolation=None)
+    try:
+        with open(path, "r", encoding="utf-8-sig", errors="replace") as handle:
+            parser.read_file(handle)
+    except (OSError, configparser.Error) as exc:
+        raise FirmwareError(f"Cannot read {path}: {exc}") from exc
+    if not parser.has_section("FILE_INFO"):
+        raise FirmwareError(f"{path}: missing [FILE_INFO] section")
+    device = parser.get("FILE_INFO", "DEV_TYPE", fallback="").strip()
+    if not device:
+        raise FirmwareError(f"{path}: missing FILE_INFO.DEV_TYPE")
+    names: List[str] = []
+    for key, value in parser.items("FILE_INFO"):
+        if re.fullmatch(r"FILE_NAME_\d+", key, re.IGNORECASE) and value.strip():
+            name = portable(value.strip())
+            if os.path.isabs(name) or re.match(r"^[A-Za-z]:", name):
+                raise FirmwareError(f"{path}: image path must be relative: {value.strip()}")
+            if any(part == ".." for part in name.split("/")):
+                raise FirmwareError(f"{path}: image path escapes package: {value.strip()}")
+            names.append(value.strip())
+    if not names:
+        raise FirmwareError(f"{path}: no FILE_NAME_n entries")
+    return device, names
+
+
 def portable(path: str) -> str:
     """A manifest path as a package member: forward slashes, nothing else changed.
 
@@ -169,18 +199,23 @@ def collect(build_dir: str) -> List[str]:
     members: List[str] = []
     images: List[str] = []
 
-    for name in MANIFESTS:
+    uart_images: List[str] = []
+    for name in MANIFESTS + OPTIONAL_MANIFESTS:
         if not os.path.isfile(os.path.join(build_dir, name)):
             continue
         members.append(name)
-        if name == "download.jlink":
+        if name == "downfile.ini":
+            _, uart_images = read_uartburn_ini(os.path.join(build_dir, name))
+            images += uart_images
+        elif name == "download.jlink":
             images += download_script_images(build_dir)
-        else:
+        elif name == "sftool_param.json":
             images += sftool_images(read_sftool_param(build_dir))
 
     if not members:
+        supported = MANIFESTS + OPTIONAL_MANIFESTS
         raise FirmwareError(
-            f'"{build_dir}" holds none of {", ".join(MANIFESTS)}; '
+            f'"{build_dir}" holds none of {", ".join(supported)}; '
             "build the project first"
         )
 
@@ -190,6 +225,11 @@ def collect(build_dir: str) -> List[str]:
         if os.path.isfile(os.path.join(build_dir, relative)):
             if relative not in members:
                 members.append(relative)
+            if image in uart_images and relative.lower().endswith(".bin"):
+                gzip_image = relative + "_gzip"
+                if os.path.isfile(os.path.join(build_dir, gzip_image)):
+                    if gzip_image not in members:
+                        members.append(gzip_image)
         else:
             missing.append(image)
 

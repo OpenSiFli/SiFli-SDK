@@ -263,6 +263,7 @@ class RunnerConfig:
 
     settings: RunnerSettings = field(default_factory=RunnerSettings)
     testbeds: List[TestBed] = field(default_factory=list)
+    switches: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     #: Testbeds wired to each other, from the config's ``pairs:`` block. Only
     #: pairs whose members are all in service are kept; see ``parse_runner_config``.
     pairs: List[PairGroup] = field(default_factory=list)
@@ -369,7 +370,10 @@ class RunnerConfig:
                     opt_port = (
                         str(opt.get("port", "")).strip()
                         if isinstance(opt, dict)
-                        and str(opt.get("method", "jlink")).lower() == "sftool"
+                        and (
+                            str(opt.get("method", "jlink")).lower() == "sftool"
+                            or (opt_name == "flash" and str(opt.get("method", "jlink")).lower() == "uartburn")
+                        )
                         else ""
                     )
                     if opt_port.startswith("/dev/tty."):
@@ -485,7 +489,7 @@ def _check_ppk2_port_conflicts(testbeds: List[TestBed], source: str) -> None:
                 flash = testbed.runner_option("flash")
                 if (
                     isinstance(flash, dict)
-                    and str(flash.get("method", "jlink")).lower() == "sftool"
+                    and str(flash.get("method", "jlink")).lower() in ("sftool", "uartburn")
                     and flash.get("port") is not None
                     and _same_port(flash["port"], port)
                 ):
@@ -513,12 +517,13 @@ def rule_out_contradictions(
     silence, while an empty one is a claim, and only a claim can disagree.
     """
     for testbed in testbeds:
-        features = declared_features(testbed.platform, root)
-        if features is None:
-            continue
-        problems = wiring_problems([testbed], features)
-        if problems:
-            raise ConfigError(f"{source}: " + "; ".join(problems))
+        for platform in testbed.supported_platforms:
+            features = declared_features(platform, root)
+            if features is None:
+                continue
+            problems = wiring_problems([testbed], features, platform=platform)
+            if problems:
+                raise ConfigError(f"{source}: " + "; ".join(problems))
 
 
 def _find_com_port(serial_number, ports, host_os: Optional[str] = None):
@@ -644,7 +649,7 @@ def _resolve_testbed_serial_ports(testbeds: List[TestBed], source: str) -> None:
             isinstance(flash, dict)
             and flash.get("port") is not None
             and (
-                str(flash.get("method", "jlink")).lower() == "sftool"
+                str(flash.get("method", "jlink")).lower() in ("sftool", "uartburn")
                 or (reset_is_sftool and reset.get("port") is None)
             )
         ):
@@ -679,6 +684,12 @@ def parse_runner_config(
         raise ConfigError(f"{source}: top level must be a mapping")
 
     settings = RunnerSettings.from_mapping(data.get("runner"))
+    switches = data.get("switches", {})
+    if not isinstance(switches, dict):
+        raise ConfigError(f'{source}: "switches" must be a mapping')
+    for switch_id, switch_config in switches.items():
+        if not isinstance(switch_config, dict):
+            raise ConfigError(f'{source}: switch "{switch_id}" must be a mapping')
     # Duplicate testbed ids are already rejected by the shared binding parser.
     testbeds = parse_binding(data, source=source)
     # Pairs are checked against everything the file declares, before any of it
@@ -752,6 +763,7 @@ def parse_runner_config(
     return RunnerConfig(
         settings=settings,
         testbeds=kept,
+        switches=switches,
         pairs=kept_pairs,
         path=path,
         rejected=rejected,

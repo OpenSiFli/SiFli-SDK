@@ -33,9 +33,10 @@ from .version import PROTOCOL
 #: Generous default: flashing over a slow link is not a hung agent.
 DEFAULT_TIMEOUT = 60.0
 
-#: Uploading a package is the one call whose duration follows the payload, so it
-#: gets a floor of its own rather than the request default.
+#: Uploading a package or flashing can outlast the request default. The flash
+#: request gets a small margin over the agent's 300-second UART/sftool timeout.
 UPLOAD_TIMEOUT = 300.0
+FLASH_TIMEOUT = 310.0
 
 #: Opening a CDC port can outlast the default: the OS may wait for the device's
 #: SET_LINE_CODING handler, and some examples take about a minute to answer.
@@ -233,20 +234,34 @@ class LabAgentClient:
         )
 
     def prepare(
-        self, testbed_id: str, firmware: str, reset: bool = True
+        self,
+        testbed_id: str,
+        firmware: str,
+        reset: bool = True,
+        board: Optional[str] = None,
     ) -> Dict[str, Any]:
+        body = {"firmware": firmware, "reset": reset}
+        if board:
+            body["board"] = board
         return self._request(
             "POST",
             f"/testbed/{_quote(testbed_id)}/prepare",
-            {"firmware": firmware, "reset": reset},
+            body,
+            timeout=max(self.timeout, FLASH_TIMEOUT),
         )
 
     def reset(self, testbed_id: str) -> Dict[str, Any]:
         return self._request("POST", f"/testbed/{_quote(testbed_id)}/reset")
 
+    def wake(self, testbed_id: str) -> Dict[str, Any]:
+        return self._request("POST", f"/testbed/{_quote(testbed_id)}/wake")
+
     def flash(self, testbed_id: str, firmware: str) -> Dict[str, Any]:
         return self._request(
-            "POST", f"/testbed/{_quote(testbed_id)}/flash", {"firmware": firmware}
+            "POST",
+            f"/testbed/{_quote(testbed_id)}/flash",
+            {"firmware": firmware},
+            timeout=max(self.timeout, FLASH_TIMEOUT),
         )
 
     def read_memory(self, testbed_id: str, address: int, length: int) -> bytes:

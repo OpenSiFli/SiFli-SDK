@@ -175,6 +175,23 @@ def testbeds_from_descriptions(entries: Any) -> List[TestBed]:
                 f"The Lab Agent returned a {where} without "
                 + ('an "id"' if not testbed_id else 'a "platform"')
             )
+        raw_platforms = entry.get("platforms")
+        if raw_platforms is None:
+            raw_platforms = str(platform).split(",")
+        if not isinstance(raw_platforms, (list, tuple)) or not raw_platforms:
+            raise LabAgentError(
+                f"The Lab Agent returned a malformed {where}.platforms: "
+                "expected a non-empty list of platform names"
+            )
+        platforms = list(dict.fromkeys(
+            name.strip() for name in raw_platforms
+            if isinstance(name, str) and name.strip()
+        ))
+        if not platforms:
+            raise LabAgentError(
+                f"The Lab Agent returned a malformed {where}.platforms: "
+                "expected a non-empty list of platform names"
+            )
 
         specs = entry.get("fixtures") or []
         if not isinstance(specs, (list, tuple)):
@@ -212,7 +229,8 @@ def testbeds_from_descriptions(entries: Any) -> List[TestBed]:
         testbeds.append(
             TestBed(
                 id=str(testbed_id),
-                platform=str(platform),
+                platform=platforms[0],
+                platforms=platforms,
                 runner=entry.get("runner"),
                 console=console,
                 consoles=consoles,
@@ -318,7 +336,7 @@ def fixture_gap(
     hardware is available *now* is the allocation's question, not this one's.
     """
     wanted = list(required)
-    candidates = [testbed for testbed in testbeds if testbed.platform == platform]
+    candidates = [testbed for testbed in testbeds if testbed.supports_platform(platform)]
     if not wanted:
         return None
     if any(all(testbed.offers(ref) for ref in wanted) for testbed in candidates):
@@ -372,7 +390,7 @@ def console_gap(
     opened (loudly, after the build).
     """
     wanted = list(required)
-    candidates = [testbed for testbed in testbeds if testbed.platform == platform]
+    candidates = [testbed for testbed in testbeds if testbed.supports_platform(platform)]
     if not wanted:
         return None
     if any(all(name in testbed.consoles for name in wanted) for testbed in candidates):
@@ -402,9 +420,13 @@ def select_testbeds(
     """
     selected: List[TestBed] = []
     for testbed in testbeds:
-        if platform is not None and testbed.platform != platform:
-            continue
-        if not instance.allows_platform(testbed.platform):
+        if platform is not None:
+            if not testbed.supports_platform(platform) or not instance.allows_platform(platform):
+                continue
+        elif not any(
+            instance.allows_platform(candidate)
+            for candidate in testbed.supported_platforms
+        ):
             continue
         if any(not testbed.offers(fixture) for fixture in instance.fixtures):
             continue
@@ -420,9 +442,12 @@ def testbed_blockers(instance: TestInstance, testbed: TestBed) -> List[str]:
     allocation reports this per role and per member.
     """
     blockers: List[str] = []
-    if not instance.allows_platform(testbed.platform):
+    if not any(
+        instance.allows_platform(candidate)
+        for candidate in testbed.supported_platforms
+    ):
         blockers.append(
-            f"platform {testbed.platform} not allowed "
+            f"platform(s) {', '.join(testbed.supported_platforms)} not allowed "
             f"(allow={instance.platform_allow or 'any'}, "
             f"exclude={instance.platform_exclude or 'none'})"
         )
@@ -468,7 +493,8 @@ def instance_fixtures_from_config(harness_config: Optional[dict]) -> List[Fixtur
 
 
 def wiring_problems(testbeds: Iterable[TestBed],
-                    features: Iterable[str]) -> List[str]:
+                    features: Iterable[str],
+                    platform: Optional[str] = None) -> List[str]:
     """Contradictions between a lab's wiring and a board's declaration.
 
     A connection to ``spi1`` is a claim that the board has ``spi1``. When the
@@ -497,7 +523,7 @@ def wiring_problems(testbeds: Iterable[TestBed],
             if unsatisfied(available, [type_of(bus)]):
                 problems.append(
                     f'{testbed.id}: fixture "{connection.fixture.spec}" is wired '
-                    f"to {bus}, but platform {testbed.platform} declares no "
+                    f"to {bus}, but platform {platform or testbed.platform} declares no "
                     f"{type_of(bus)} instance"
                 )
     return problems

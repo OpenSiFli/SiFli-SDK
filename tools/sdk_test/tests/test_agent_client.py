@@ -172,6 +172,15 @@ class TestRequestShaping(ClientTestCase):
         # which is exactly what sending a package removes the need for.
         self.assertNotIn("build_dir", body)
 
+    def test_prepare_passes_board_and_returns_flash_log(self):
+        response = {"prepared": True, "flash_log": {"name": "flash.log", "data": "b2s="}}
+        self.route("/testbed/tb_01/prepare", response)
+        result = self.client.prepare("tb_01", firmware="abc123", reset=False, board="board_a")
+        self.assertEqual(result, response)
+        self.assertEqual(self.server.requests[-1]["body"], {
+            "firmware": "abc123", "reset": False, "board": "board_a",
+        })
+
     def test_a_firmware_upload_is_a_bare_tar_body(self):
         self.route("/testbed/tb_01/firmware", {"token": "abc123", "platform": "p"})
         self.client.upload_firmware("tb_01", b"a tar")

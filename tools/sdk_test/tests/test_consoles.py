@@ -160,8 +160,9 @@ class FakeAgent:
         self.calls.append(("upload", testbed_id, bytes(payload)))
         return {"token": f"tok_{testbed_id}"}
 
-    def prepare(self, testbed_id: str, firmware: str, reset: bool = True):
+    def prepare(self, testbed_id: str, firmware: str, reset: bool = True, board=None):
         self.calls.append(("prepare", testbed_id, firmware, reset))
+        return {"prepared": True}
 
     def console_open(self, testbed_id: str, stream: str = "dut") -> None:
         self.calls.append(("console_open", testbed_id, stream))

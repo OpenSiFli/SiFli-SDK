@@ -169,6 +169,7 @@ class TestAllocation(ServerTestCase):
         self.assertEqual(
             payload["duts"]["dut"]["platform"], "sf32lb52-lcd_n16r8"
         )
+        self.assertEqual(payload["duts"]["dut"]["platforms"], ["sf32lb52-lcd_n16r8"])
 
         status, payload = self.request(
             "POST", "/release", {"group": "tb_01", "holder": "job-1"}
@@ -1287,7 +1288,12 @@ class TestGroupAllocationOverHttp(ServerTestCase):
         self.assertEqual(payload["holder"], "job-1")
         self.assertEqual(
             payload["duts"]["master"],
-            {"testbed": "tb_52d", "platform": "sf32lb52-lcd_52d", "reset": "jlink"},
+            {
+                "testbed": "tb_52d",
+                "platform": "sf32lb52-lcd_52d",
+                "platforms": ["sf32lb52-lcd_52d"],
+                "reset": "jlink",
+            },
         )
         self.assertEqual(payload["duts"]["slave"]["testbed"], "tb_a128")
         from sdk_test.version import PROTOCOL

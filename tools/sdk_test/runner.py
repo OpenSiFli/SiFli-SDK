@@ -175,6 +175,8 @@ class RunOptions:
     platform: Optional[str] = None
     backend: Optional[str] = None
     build: bool = True
+    #: Prebuilt solution firmware directory; bypasses project discovery/build output.
+    firmware_dir: Optional[str] = None
     jobs: int = 8
     timeout: Optional[int] = None
     #: Legacy spelling: pins the JUnit report's directory and name. Kept because
@@ -485,14 +487,30 @@ class TestRunner:
         # warning names the key only, never the value.
         for warning in resolved.warnings:
             self._echo(f"[warn]  {instance.id}: {warning}")
-        project_dir = find_project_dir(instance)
-        board = canonical_board_name(platform)
+        if self.options.firmware_dir:
+            project_dir = os.path.abspath(self.options.firmware_dir)
+            if not os.path.isdir(project_dir):
+                raise DiscoveryError(
+                    f'Solution firmware directory does not exist: "{project_dir}"'
+                )
+            board = canonical_board_name(platform)
+            build_dir = project_dir
+        else:
+            project_dir = find_project_dir(instance)
+            board = canonical_board_name(platform)
+            build_dir = os.path.join(project_dir, f"build_{board}")
+        backend = self.options.backend or select_backend_name(platform)
+        if self.options.firmware_dir and backend != "board":
+            raise BackendError(
+                f'"{instance.id}": solution firmware requires the board backend, '
+                f'not "{backend}" for platform "{platform}"'
+            )
         planned = PlannedRun(
             instance=instance,
             platform=platform,
-            backend=self.options.backend or select_backend_name(platform),
+            backend=backend,
             project_dir=project_dir,
-            build_dir=os.path.join(project_dir, f"build_{board}"),
+            build_dir=build_dir,
             board=board,
             out_dir=report.instance_log_dir(self._run_dir, platform, instance.id),
             resolved=resolved,
@@ -862,7 +880,7 @@ class TestRunner:
                 seen.append(platform)
                 self._echo(f"platform {platform} consoles:")
                 on_platform = [
-                    testbed for testbed in testbeds if testbed.platform == platform
+                    testbed for testbed in testbeds if testbed.supports_platform(platform)
                 ]
                 if not on_platform:
                     self._echo("  (no testbed on this platform)")
@@ -1029,17 +1047,19 @@ class TestRunner:
             )
             self._echo(f"[run]   {instance.id} via {backend.name}")
             if planned.duts:
+                group_kwargs = {"out_dir": planned.out_dir} if backend.name == "board" else {}
                 session = backend.open_group(
-                    instance, planned.duts, holder=self._holder()
+                    instance, planned.duts, holder=self._holder(), **group_kwargs
                 )
             else:
-                session = backend.open(
-                    instance,
-                    planned.platform,
-                    build_dir=planned.build_dir,
-                    holder=self._holder(),
-                    will_confirm_boot=self._confirm is not None,
-                )
+                open_kwargs = {
+                    "build_dir": planned.build_dir,
+                    "holder": self._holder(),
+                    "will_confirm_boot": self._confirm is not None,
+                }
+                if getattr(backend, "name", "") == "board":
+                    open_kwargs["out_dir"] = planned.out_dir
+                session = backend.open(instance, planned.platform, **open_kwargs)
             result.testbed_id = session.testbed_id or result.testbed_id
             result.platform = session.platform or result.platform
             # One run talks to one agent in practice, so the first session that

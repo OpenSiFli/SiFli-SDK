@@ -386,7 +386,7 @@ def list_fixtures(
         testbeds = testbeds_from_descriptions(client.testbeds())
 
     if platform is not None:
-        testbeds = [testbed for testbed in testbeds if testbed.platform == platform]
+        testbeds = [testbed for testbed in testbeds if testbed.supports_platform(platform)]
 
     if not testbeds:
         echo(f"No testbed on {platform}." if platform else "No testbeds.")
@@ -400,7 +400,8 @@ def list_fixtures(
             else "none"
         )
         busy = "  [busy]" if testbed.runner_option("busy") else ""
-        echo(f"  {testbed.id}  platform={testbed.platform}  console={console}{busy}")
+        platforms = ",".join(testbed.supported_platforms)
+        echo(f"  {testbed.id}  platform={platforms}  console={console}{busy}")
         offers = [ref.spec for ref in testbed.fixtures]
         for spec in offers or ["(no fixtures)"]:
             echo(f"    {spec}")
@@ -488,7 +489,7 @@ def check_fixture_offers(
                 continue
             seen.append(platform)
             echo(f"platform {platform} offers:")
-            on_platform = [tb for tb in testbeds if tb.platform == platform]
+            on_platform = [tb for tb in testbeds if tb.supports_platform(platform)]
             if not on_platform:
                 echo("  (no testbed on this platform)")
             for testbed in on_platform:

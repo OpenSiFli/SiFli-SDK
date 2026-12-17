@@ -228,9 +228,14 @@ def _parse_testbed(value: Any, index: int) -> TestBed:
     testbed_id = mapping.get("id")
     if not testbed_id:
         raise BindingError(f'{where} needs an "id"')
-    platform = mapping.get("platform")
-    if not platform:
+    platform_value = mapping.get("platform")
+    if not platform_value:
         raise BindingError(f'{where} ("{testbed_id}") needs a "platform" (board name)')
+    platforms = list(dict.fromkeys(
+        name.strip() for name in str(platform_value).split(",") if name.strip()
+    ))
+    if not platforms:
+        raise BindingError(f'{where} ("{testbed_id}") needs at least one platform name')
 
     connections = [
         _parse_connection(entry, f"{where}.connections[{position}]")
@@ -258,7 +263,8 @@ def _parse_testbed(value: Any, index: int) -> TestBed:
 
     return TestBed(
         id=str(testbed_id),
-        platform=str(platform),
+        platform=platforms[0],
+        platforms=platforms,
         runner=mapping.get("runner"),
         console=console,
         consoles=consoles,

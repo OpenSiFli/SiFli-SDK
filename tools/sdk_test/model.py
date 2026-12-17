@@ -151,6 +151,7 @@ class TestBed:
     connections: List[Connection] = field(default_factory=list)
     muxes: List[Mux] = field(default_factory=list)
     raw: Dict[str, Any] = field(default_factory=dict)
+    platforms: List[str] = field(default_factory=list)
     """Keys of the binding entry that parsing leaves untouched.
 
     The binding file belongs to the Lab Agent, which owns the hardware details
@@ -169,6 +170,14 @@ class TestBed:
     def runner_option(self, key: str, default: Any = None) -> Any:
         """Read one Lab-Agent-owned setting out of :attr:`raw`."""
         return self.raw.get(key, default)
+
+    @property
+    def supported_platforms(self) -> List[str]:
+        """Platform identities this testbed can execute, including its default."""
+        return list(dict.fromkeys([self.platform, *self.platforms]))
+
+    def supports_platform(self, platform: str) -> bool:
+        return platform in self.supported_platforms
 
 
 @dataclass(frozen=True)

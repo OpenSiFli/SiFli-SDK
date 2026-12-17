@@ -81,10 +81,13 @@ class FakeAgent:
             raise LabAgentError("upload failed")
         return {"token": f"tok_{testbed_id}"}
 
-    def prepare(self, testbed_id: str, firmware: str, reset: bool = True):
+    def prepare(self, testbed_id: str, firmware: str, reset: bool = True, board=None):
         self._record("prepare", testbed_id, firmware, reset)
+        self.prepared_boards = getattr(self, "prepared_boards", {})
+        self.prepared_boards[testbed_id] = board
         if self.fail == ("prepare", testbed_id):
             raise LabAgentError("flash failed")
+        return {"prepared": True}
 
     def console_open(self, testbed_id: str):
         self._record("console_open", testbed_id)
@@ -160,6 +163,16 @@ def duts_table(master="board_a", slave="board_b", reset="jlink"):
 
 
 class GroupOpenTest(unittest.TestCase):
+    def test_group_saves_each_roles_flash_log(self):
+        agent = FakeAgent(duts_table())
+        logs = {"tb_m": "bWFzdGVy", "tb_s": "c2xhdmU="}
+        agent.prepare = lambda testbed, **kw: {"flash_log": {"data": logs[testbed]}}
+        with tempfile.TemporaryDirectory() as out_dir:
+            RecordingBackend(agent).open_group(pair_instance(), pair_plans(), out_dir=out_dir)
+            for role in ("master", "slave"):
+                with open(os.path.join(out_dir, "burn", role + ".log"), "rb") as handle:
+                    self.assertEqual(handle.read(), role.encode())
+
     def test_every_package_is_built_before_hardware_is_claimed(self):
         log = []
         agent = FakeAgent(duts_table(), log=log)
@@ -181,6 +194,7 @@ class GroupOpenTest(unittest.TestCase):
 
         backend = RecordingBackend(agent)
         backend.open_group(pair_instance(), pair_plans())
+        self.assertEqual(agent.prepared_boards, {"tb_m": "board_a", "tb_s": "board_b"})
 
         tail = [
             call
@@ -407,6 +421,7 @@ class SingleBoardRegressionTest(unittest.TestCase):
         backend = RecordingBackend(agent)
 
         session = backend.open(self.instance(), "board_a", build_dir="/p/build")
+        self.assertEqual(agent.prepared_boards, {"tb_01": "board_a"})
 
         self.assertEqual(
             agent.calls[1],

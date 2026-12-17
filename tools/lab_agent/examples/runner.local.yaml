@@ -36,6 +36,18 @@ runner:
     allow_destructive: false  # true = allow probe halt/reset/script and console
                               #        writes; read-only actions never need it
 
+# Optional machine-wide serial relay controllers. Entries are keyed by the ID
+# referenced by reset.switch, boot.switch and wake.switch on each testbed.
+# One controller may serve several boards. Commands sharing an ID are serialized,
+# including the whole boot-held flash operation. Assign channels to match wiring.
+# switches:
+#   switch_01:
+#     port: COM3
+#     baud: 9600
+#   switch_02:
+#     port: COM4
+#     baud: 9600
+
 testbed:
   # ---------------------------------------------------------------- 52x board
   - id: sf32lb52-lcd_n16r8_01
@@ -113,10 +125,20 @@ testbed:
                        #          build's own build_<board>/download.jlink
                        # sftool = UART download; needs the board in download
                        #          mode AND the console closed (same port)
+                       # uartburn = UART download through ImgDownUart.exe using
+                       #            downfile.ini and its images in the firmware
+                       #            directory. Requires download mode and all
+                       #            consoles on the download port to be closed.
 
     reset:
       method: jlink    # jlink  = reset through the probe, before the test runs.
                        #          jlink.wdt_script, if set, runs first.
+                       #
+                       # switch = pulse a relay channel wired to RESET. Set
+                       #          switch, channel and duration as shown below.
+                       #          The channel is turned on, held for duration
+                       #          seconds, then turned off. Match relay contacts
+                       #          and signal polarity to the board's wiring.
                        #
                        # sftool = reset over UART via `sftool` (default_reset +
                        #          soft_reset) for single-USB benches without a
@@ -161,6 +183,29 @@ testbed:
                        #   - a press that lands after this test releases the
                        #     testbed emits its boot log into the next test's
                        #     console.
+                       
+    # BOOT/download-mode control around flashing. Omitted means method auto,
+    # which leaves BOOT untouched. For method switch, the relay is turned on
+    # before an active reset (jlink, sftool or switch), held throughout flashing,
+    # and turned off afterwards, including on failure. With reset auto/manual,
+    # no active reset is issued here. Ensure the board enters download mode.
+    # This operation holds a level throughout flashing and has no duration field.
+    # Use a different channel from RESET when those signals are wired separately.
+    # boot:
+    #   method: switch     # auto | switch
+    #   switch: switch_01
+    #   channel: 1         # non-negative controller channel wired to BOOT
+
+    # Wake control for POST /testbed/{id}/wake. Omitted means method auto,
+    # which performs no hardware action. Method switch pulses the configured
+    # channel on, waits duration seconds, then turns it off, just like reset.
+    # The caller requests wake explicitly. This block does not schedule a wake
+    # automatically at boot or after flashing.
+    # wake:
+    #   method: switch     # auto | switch
+    #   switch: switch_01
+    #   channel: 2         # non-negative controller channel wired to WAKE
+    #   duration: 0.2      # non-negative pulse hold time, in seconds
 
   # ---------------------------------------------------------------- 56x board
   - id: eh-lb563_01

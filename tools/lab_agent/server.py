@@ -22,6 +22,7 @@ Routes::
     POST /testbed/{id}/firmware        body = a firmware package (tar)
     POST /testbed/{id}/prepare         {firmware, reset}
     POST /testbed/{id}/reset
+    POST /testbed/{id}/wake
     POST /testbed/{id}/flash           {firmware}
     GET  /testbed/{id}/memory?address=0x...&length=N
     POST /testbed/{id}/console/open           [?stream=dut|dut:<name>|ble_peer]
@@ -387,7 +388,7 @@ class _Handler(BaseHTTPRequestHandler):
         self._drain_body()
         try:
             self._respond(status, payload)
-        except (BrokenPipeError, ConnectionResetError):
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             # The client went away mid-response; nothing useful to do.
             self.logger.debug("Client disconnected before the response was sent")
 
@@ -440,7 +441,10 @@ class _Handler(BaseHTTPRequestHandler):
                 "duts": {
                     role: {
                         "testbed": runtime.testbed.id,
-                        "platform": runtime.testbed.platform,
+                        "platform": next(
+                            item.platform for item in request.roles if item.role == role
+                        ) or runtime.testbed.platform,
+                        "platforms": runtime.testbed.supported_platforms,
                         # Carried on the allocation, not on the later /reset
                         # call, because the caller has to know before it
                         # flashes: a manual reset only works for a harness that
@@ -814,6 +818,11 @@ class _Handler(BaseHTTPRequestHandler):
             if method != "POST":
                 return 405, {"error": "POST only"}
             body = self._read_body()
+            if "reset" in body and not isinstance(body["reset"], bool):
+                return 400, {"error": '"reset" must be true or false'}
+            board = body.get("board")
+            if board is not None and not isinstance(board, str):
+                return 400, {"error": '"board" must be a string'}
             token = str(body.get("firmware") or "")
             requester = self._requester_for(runtime, body)
             # Refuse before touching the firmware store: a live debug lease is
@@ -821,20 +830,25 @@ class _Handler(BaseHTTPRequestHandler):
             # again under its operation lock, which is the binding one.
             runtime.require_lease_available(requester)
             build_dir = runtime.firmware.path(token)
-            runtime.prepare(
+            flash_log = runtime.prepare(
                 build_dir=build_dir,
                 reset=bool(body.get("reset", True)),
                 requester=requester,
+                board=board,
+                firmware_token=token,
             )
             # The token is the sha256 of the package bytes
             # (sdk_test.firmware.digest), so the identity is recorded under
             # both names: a client may pin firmware by either.
             runtime.record_program(token, sha256=token)
-            return 200, {
+            response = {
                 "prepared": True,
                 "testbed_id": testbed_id,
                 "program": runtime.program_info(),
             }
+            if flash_log is not None:
+                response["flash_log"] = flash_log
+            return 200, response
 
         if name == "reset":
             if method != "POST":
@@ -856,8 +870,16 @@ class _Handler(BaseHTTPRequestHandler):
             return 200, {
                 "testbed_id": testbed_id,
                 "mode": mode,
-                "reset": mode in ("jlink", "sftool"),
+                "reset": mode in ("jlink", "sftool", "switch"),
             }
+
+        if name == "wake":
+            if method != "POST":
+                return 405, {"error": "POST only"}
+            mode = runtime.wake_mode()
+            body = self._read_body()
+            runtime.wake(requester=self._requester_for(runtime, body))
+            return 200, {"testbed_id": testbed_id, "mode": mode, "woken": mode == "switch"}
 
         if name == "flash":
             if method != "POST":
@@ -873,16 +895,19 @@ class _Handler(BaseHTTPRequestHandler):
             # unknown) and re-checks the lease under its operation lock, which
             # is the binding check: a lease taken while this request waited
             # refuses the flash.
-            runtime.flash(build_dir, requester=requester)
+            flash_log = runtime.flash_with_log(build_dir, requester=requester, firmware_token=token)
             # `source` says which entry point did the flash: a reader comparing
             # the recorded program after a test run and a debug session can tell
             # them apart.
             runtime.record_program(token, sha256=token, source="flash")
-            return 200, {
+            response = {
                 "flashed": True,
                 "testbed_id": testbed_id,
                 "program": runtime.program_info(),
             }
+            if flash_log is not None:
+                response["flash_log"] = flash_log
+            return 200, response
 
         if name == "memory":
             if method != "GET":

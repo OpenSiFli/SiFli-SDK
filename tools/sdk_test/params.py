@@ -716,7 +716,8 @@ def unused_keys(all_keys: Iterable[str], used_keys: Iterable[str]) -> List[str]:
 # -- delivery to the pytest subprocess ---------------------------------------
 
 
-def write_data_file(resolved: ResolvedParams, directory: Optional[str] = None) -> str:
+def write_data_file(resolved: ResolvedParams, directory: Optional[str] = None, *,
+                    task_context: Optional[Dict[str, Any]] = None) -> str:
     """Write the resolved values to a short-lived JSON file and return its path.
 
     ``mkstemp`` creates the file with a restrictive mode on POSIX and in the
@@ -730,7 +731,10 @@ def write_data_file(resolved: ResolvedParams, directory: Optional[str] = None) -
     )
     try:
         with os.fdopen(handle_fd, "w", encoding="utf-8") as handle:
-            json.dump(resolved.payload(), handle, ensure_ascii=False, indent=2)
+            payload = resolved.payload()
+            if task_context is not None:
+                payload["task_context"] = task_context
+            json.dump(payload, handle, ensure_ascii=False, indent=2)
     except BaseException:
         # A half-written file must not outlive a failure; the caller reports the
         # write problem instead.

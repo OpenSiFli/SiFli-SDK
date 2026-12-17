@@ -357,7 +357,21 @@ def test_run_callback(
     no_confirm: bool = False,
     params_file: Optional[str] = None,
     param: Optional[List[str]] = None,
+    solution: bool = False,
+    firmware: Optional[str] = None,
 ) -> int:
+    if solution and not firmware:
+        raise click.BadParameter(
+            "--solution requires --firmware", param_hint="--firmware"
+        )
+    if firmware and not solution:
+        raise click.BadParameter(
+            "--firmware can only be used with --solution", param_hint="--solution"
+        )
+    if solution and backend not in (None, "board"):
+        raise click.BadParameter(
+            "--solution requires the board backend", param_hint="--backend"
+        )
     options = RunOptions(
         testsuite_root=_suite_root(testsuite_root),
         testcase_ids=list(testcase or []),
@@ -367,7 +381,8 @@ def test_run_callback(
         backend=backend,
         # `--no-build` is the flag a user types; the library takes the positive
         # form so that its default (build) reads the same as the CLI's.
-        build=not no_build,
+        build=False if solution else not no_build,
+        firmware_dir=firmware if solution else None,
         jobs=jobs,
         timeout=timeout,
         report_path=report,
@@ -556,6 +571,18 @@ def register(registry: CommandRegistry) -> None:
                 "default": None,
             },
             _AGENT_URL_OPTION,
+            {
+                "names": ["--solution"],
+                "help": "Run selected tests against a prebuilt solution firmware package.",
+                "is_flag": True,
+                "default": False,
+            },
+            {
+                "names": ["--firmware"],
+                "help": "Solution firmware directory containing download.jlink, sftool_param.json, or downfile.ini.",
+                "type": str,
+                "default": None,
+            },
             {
                 "names": ["--no-build"],
                 "help": "Skip the build step and use whatever is already in build_<board>/.",

@@ -13,6 +13,8 @@ from __future__ import annotations
 from .jlink import JLinkTransport
 from .relay import RelayTransport
 from .serial import SerialTransport
+from .switch import SwitchTransport
 from .sftool import SftoolTransport
+from .uartburn import UartburnTransport
 
-__all__ = ["JLinkTransport", "RelayTransport", "SerialTransport", "SftoolTransport"]
+__all__ = ["JLinkTransport", "RelayTransport", "SerialTransport", "SftoolTransport", "SwitchTransport", "UartburnTransport"]
