@@ -45,6 +45,7 @@ SDK具有以下特点：
 
 quickstart/index
 app_development/index
+kernel/index
 hal/index
 drivers/index
 app_note/index

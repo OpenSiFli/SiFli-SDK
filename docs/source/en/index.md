@@ -45,6 +45,7 @@ The SDK features the following characteristics:
 
 quickstart/index
 app_development/index
+kernel/index
 hal/index
 drivers/index
 app_note/index
