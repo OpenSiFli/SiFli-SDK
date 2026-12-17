@@ -492,6 +492,17 @@ static rt_err_t coredump_dump_register_list(void)
 #endif  /* COREDUMP_REG_DATA_ENABLED */
 
 #ifdef COREDUMP_HCPU_HEAP_DATA_ENABLED
+#if defined(RT_USING_TLSF) || defined(RT_USING_TLSF_HEAP)
+static rt_bool_t coredump_tlsf_pool_filter(const void *pool_start, rt_size_t pool_size, void *user_data)
+{
+    bool sram_heap = *(const bool *)user_data;
+    bool is_sram = HCPU_IS_SRAM_ADDR((uint32_t)(uintptr_t)pool_start) ? true : false;
+
+    (void)pool_size;
+    return (sram_heap == is_sram) ? RT_TRUE : RT_FALSE;
+}
+#endif /* RT_USING_TLSF || RT_USING_TLSF_HEAP */
+
 static rt_err_t coredump_dump_all_heaps(bool sram_heap)
 {
     rt_err_t ret = RT_EOK;
@@ -550,6 +561,54 @@ static rt_err_t coredump_dump_all_heaps(bool sram_heap)
         }
     }
 #endif /* RT_USING_MEMHEAP */
+
+#if defined(RT_USING_TLSF) || defined(RT_USING_TLSF_HEAP)
+    {
+        rt_list_t *tlsf_list = rt_tlsf_get_heap_list();
+        rt_list_t *tnode;
+
+        for (tnode = tlsf_list->next; tnode != tlsf_list; tnode = tnode->next)
+        {
+            struct rt_tlsf_heap *th = rt_list_entry(tnode, struct rt_tlsf_heap, list);
+
+            if (th->magic != RT_TLSF_HEAP_MAGIC)
+            {
+                continue;
+            }
+
+            if (th->pool_list.next == &th->pool_list)
+            {
+                continue;
+            }
+
+            /* Fast-path single-pool heaps via th->start_addr to avoid touching PSRAM pool_node during SRAM dump */
+            if (th->pool_list.next == th->pool_list.prev)
+            {
+                if (!coredump_tlsf_pool_filter(th->start_addr, th->pool_size, &sram_heap))
+                {
+                    continue;
+                }
+            }
+            else if (!rt_tlsf_has_pool(th, coredump_tlsf_pool_filter, &sram_heap))
+            {
+                continue;
+            }
+
+            {
+                rt_err_t heap_ret = rt_tlsf_dump_filtered(th, coredump_dump_callback, NULL,
+                                                          coredump_tlsf_pool_filter, &sram_heap, NULL, NULL);
+                if (RT_EFULL == heap_ret)
+                {
+                    return heap_ret;
+                }
+                if (RT_EOK != heap_ret && RT_EOK == ret)
+                {
+                    ret = heap_ret;
+                }
+            }
+        }
+    }
+#endif /* RT_USING_TLSF || RT_USING_TLSF_HEAP */
     return ret;
 }
 #endif /* COREDUMP_HCPU_HEAP_DATA_ENABLED */
