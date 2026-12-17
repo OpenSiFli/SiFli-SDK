@@ -1,0 +1,8 @@
+// ptm_io/src/main.c, program_loop
+proc delay() {
+    loop {
+        idle 101
+    }
+}
+
+instance main = delay() on core 0

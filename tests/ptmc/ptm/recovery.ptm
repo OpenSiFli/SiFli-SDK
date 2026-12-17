@@ -1,0 +1,7 @@
+// ptm_multi/src/main.c, program_ok
+proc recovery() {
+    let x: u32 in X
+    x = 0x22
+}
+
+instance main = recovery() on core 0
