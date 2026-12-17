@@ -179,17 +179,6 @@ def _fixture_console_config(connection: Connection) -> ConsoleConfig:
     return ConsoleConfig(port=str(port), baud=baud, dtr=dtr, rts=rts)
 
 
-def _default_fixture_console(testbed: TestBed, connection: Connection) -> SerialTransport:
-    """The real transport for an instrument console, built from its binding entry."""
-    config = _fixture_console_config(connection)
-    return SerialTransport(
-        port=config.port,
-        baud=config.baud,
-        dtr=config.dtr,
-        rts=config.rts,
-    )
-
-
 def _named_console_config(testbed: TestBed, name: str) -> ConsoleConfig:
     """One named DUT console's config, or a message listing what the binding declares.
 
@@ -212,17 +201,6 @@ def _named_console_config(testbed: TestBed, name: str) -> ConsoleConfig:
             f'testbed "{testbed.id}": DUT console "{name}" has no port configured'
         )
     return config
-
-
-def _default_named_console(testbed: TestBed, name: str) -> SerialTransport:
-    """The real transport for a named DUT console, built from its binding entry."""
-    config = _named_console_config(testbed, name)
-    return SerialTransport(
-        port=config.port,
-        baud=config.baud,
-        dtr=config.dtr,
-        rts=config.rts,
-    )
 
 
 def _requests_fixture(entries: List[str], name: str) -> bool:
@@ -691,16 +669,23 @@ class TestBedRuntime:
         )
         # Seams so the agent can be exercised without hardware: a fake console
         # transport or a stub probe lets the HTTP surface be tested for real.
-        self._console_factory = console_factory or (
-            lambda tb: SerialTransport(
-                port=tb.console.port,
-                baud=tb.console.baud,
-                dtr=tb.console.dtr,
-                rts=tb.console.rts,
+        def serial_console(config: ConsoleConfig) -> SerialTransport:
+            # Changing pySerial's timeout on every poll reconfigures the port mid-stream.
+            return SerialTransport(
+                port=config.port,
+                baud=config.baud,
+                read_timeout=self.settings.console_poll,
+                dtr=config.dtr,
+                rts=config.rts,
             )
+
+        self._console_factory = console_factory or (lambda tb: serial_console(tb.console))
+        self._fixture_console_factory = fixture_console_factory or (
+            lambda tb, connection: serial_console(_fixture_console_config(connection))
         )
-        self._fixture_console_factory = fixture_console_factory or _default_fixture_console
-        self._named_console_factory = named_console_factory or _default_named_console
+        self._named_console_factory = named_console_factory or (
+            lambda tb, name: serial_console(_named_console_config(tb, name))
+        )
         self._jlink_factory = jlink_factory
         # The binding's explicit PPK2 port is reserved from construction; the
         # ``auto`` device's interfaces are added once a claim has resolved it.

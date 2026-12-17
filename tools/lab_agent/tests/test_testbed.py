@@ -1248,6 +1248,33 @@ class TestInstrumentConsoles(LabTestCase):
         self.assertIn("ble_peer", str(caught.exception))
 
 
+class TestDefaultConsoleFactories(LabTestCase):
+    def test_read_timeout_matches_console_poll(self):
+        for setting in ("", "console_poll: 0.01"):
+            config = self.make_config(f"""
+                runner:
+                  name: test-runner
+                  {setting}
+                testbed:
+                  - id: tb
+                    platform: board_a
+                    console: {{port: loop://dut}}
+                    consoles: [{{name: lcpu, port: loop://lcpu}}]
+                    connections:
+                      - fixture: ble_peer
+                        console: {{port: loop://peer}}
+            """)
+            runtime = LabManager(config, sdk_root=self.root).get("tb")
+            tb = runtime.testbed
+            for name, transport in (
+                ("dut", runtime._console_factory(tb)),
+                ("named", runtime._named_console_factory(tb, "lcpu")),
+                ("fixture", runtime._fixture_console_factory(tb, tb.connections[0])),
+            ):
+                with self.subTest(console=name, poll=runtime.settings.console_poll):
+                    self.assertEqual(transport.read_timeout, runtime.settings.console_poll)
+
+
 class TestNamedDutConsoles(LabTestCase):
     """``consoles:`` are the board's own extra consoles, not instruments.
 
