@@ -1,5 +1,11 @@
+/*
+ * SPDX-FileCopyrightText: 2025-2026 SiFli Technologies(Nanjing) Co., Ltd
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 .wy-side-nav-search>a {
-    color: #000000; 
+    color: #000000;
 }
 
 .wy-side-nav-search > div[role="search"] {
@@ -159,6 +165,8 @@ width: 120px;
         --submit-bg: #3477f5;
         --submit-color: #fff;
         --submit-hover-bg: #2457c5;
+        --mermaid-text-color: #1e293b;
+        --mermaid-line-color: #475569;
     }
 }
 
@@ -178,6 +186,8 @@ width: 120px;
         --submit-bg: #007acc;
         --submit-color: #fff;
         --submit-hover-bg: #005a9e;
+        --mermaid-text-color: #e2e8f0;
+        --mermaid-line-color: #94a3b8;
     }
 }
 
@@ -197,6 +207,8 @@ html.light {
     --submit-bg: #3477f5;
     --submit-color: #fff;
     --submit-hover-bg: #2457c5;
+    --mermaid-text-color: #1e293b;
+    --mermaid-line-color: #475569;
 }
 
 /* dark mode for manual config */
@@ -215,6 +227,8 @@ html.dark {
     --submit-bg: #007acc;
     --submit-color: #fff;
     --submit-hover-bg: #005a9e;
+    --mermaid-text-color: #e2e8f0;
+    --mermaid-line-color: #94a3b8;
 }
 
 /* apply setting */
@@ -267,3 +281,69 @@ html.dark {
     }
 }
 
+/* Transparent Mermaid diagrams adaptive to light and dark modes */
+.mermaid,
+.mermaid svg {
+    background: transparent !important;
+    background-color: transparent !important;
+}
+
+.mermaid svg .node rect,
+.mermaid svg .node circle,
+.mermaid svg .node ellipse,
+.mermaid svg .node polygon,
+.mermaid svg .node path,
+.mermaid svg .cluster rect,
+.mermaid svg .label-container,
+.mermaid svg rect.basic,
+.mermaid svg rect.actor,
+.mermaid svg .statediagram-state rect {
+    fill: transparent !important;
+    stroke: var(--mermaid-line-color, #64748b) !important;
+    stroke-width: 1.5px !important;
+}
+
+.mermaid svg .edgeLabel,
+.mermaid svg .edgeLabel span,
+.mermaid svg .edgeLabel p,
+.mermaid svg .edgeLabel div,
+.mermaid svg .labelBkg {
+    background: var(--sy-c-background, transparent) !important;
+    background-color: var(--sy-c-background, transparent) !important;
+    color: var(--mermaid-text-color, currentColor) !important;
+    padding: 0 4px;
+}
+
+.mermaid svg .edgeLabel rect {
+    fill: var(--sy-c-background, transparent) !important;
+    stroke: none !important;
+    opacity: 1 !important;
+}
+
+.mermaid svg .label,
+.mermaid svg .nodeLabel,
+.mermaid svg .nodeLabel span,
+.mermaid svg .nodeLabel p,
+.mermaid svg .cluster-label,
+.mermaid svg text,
+.mermaid svg tspan {
+    color: var(--mermaid-text-color, currentColor) !important;
+    fill: var(--mermaid-text-color, currentColor) !important;
+}
+
+.mermaid svg .flowchart-link,
+.mermaid svg .edgePath .path,
+.mermaid svg .messageLine0,
+.mermaid svg .messageLine1,
+.mermaid svg .actor-line,
+.mermaid svg .transition,
+.mermaid svg .relation {
+    stroke: var(--mermaid-line-color, #64748b) !important;
+}
+
+.mermaid svg .marker,
+.mermaid svg marker path,
+.mermaid svg .arrowheadPath {
+    fill: var(--mermaid-line-color, #64748b) !important;
+    stroke: var(--mermaid-line-color, #64748b) !important;
+}
