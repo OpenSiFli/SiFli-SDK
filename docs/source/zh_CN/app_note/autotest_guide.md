@@ -793,6 +793,40 @@ with open(os.path.join(out_dir, "capture.bin"), "wb") as artifact:
 > `pytest` 不是框架的硬依赖：`console` 和 `unity` 以及框架自身的测试都是纯标准库。
 > 装了 `install.ps1` 才会有 pytest（它已在 `tools/locks/default` 里）。
 
+#### 用参考图检查相机采集结果（可选）
+
+`tests/drivers/camera/camera_framework` 中的 `camera_framework.capture` 每次采集一帧。可以用以下两种方式指定参考图。
+
+**通过 YAML 配置。** 在 `testcase.yaml` 的 `camera_framework.capture` 条目中，已有以下默认配置，与 `harness` 同级。`reference_images` 必须是非空路径列表，相对路径以 `testcase.yaml` 所在目录为基准。
+
+```yaml
+image_check:
+  reference_images: ["../bt656/imgcheck/imgcheck.png"]
+```
+
+默认路径与 `bt656_driver.capture` 共用。请保留已有基准图。采集源、场景或分辨率不同时，请为当前用例单独指定路径，例如 `imgcheck/ov2640.png`，并在复测时将参考图放到该路径。
+
+**仅在脚本中指定。** 可以删除该 YAML 配置，在 `pytest/test_camera_capture.py` 中将原有的 `prepare_image_check` 调用替换为以下代码。脚本中的相对路径以当前工作目录为基准，这里用 `__file__` 定位同一张参考图。
+
+```python
+reference = Path(__file__).resolve().parents[2] / "bt656" / "imgcheck" / "imgcheck.png"
+references = prepare_image_check((raw_path, png_path, report_path), reference_images=reference)
+```
+
+显式传入的 `str`、`Path` 或非空路径列表或元组优先。若保留 YAML 配置，它仍须通过发现阶段校验。省略 `reference_images` 或传 `None` 时，函数读取运行器通过 `SIFLI_TEST_IMAGE_CHECK` 传入的配置。两处都未配置时，函数返回 `None`，脚本仍执行采集断言，本次不生成检测报告。
+
+**先检查路径，再写文件。** 将原始帧、PNG 和 JSON 的全部输出路径传给 `prepare_image_check`。空列表、空白路径或输出与参考图指向同一文件（包括符号链接和硬链接）会触发 `ValueError`。保存 PNG 后，若 `references` 不为 `None`，脚本调用 `run_image_check(png_path, references, report_path)`。
+
+**用第二帧复测。** 初始化 SDK 环境并配置好 lab agent 后，在 SDK 根目录运行以下命令。部署参考图后，运行 pytest 的 Python 环境需要安装 Pillow、`camera-health` 和 `vision-anomaly`。
+
+```shell
+python tools/sdk.py test run -T tests/drivers/camera/camera_framework -t camera_framework.capture -p sf32lb57-lcd_n16r16_dpi
+```
+
+1. 使用上面的示例路径，首次运行时让 `imgcheck` 目录为空或不存在。在 `SIFLI_TEST_OUT_DIR` 中查看 `camera_frame.rgb565`、`camera_frame.png` 和 `image_check.json`。此时检测结果应为 `SKIP`。
+2. 确认首帧正常后，创建所需目录，将首帧 PNG 复制为 `tests/drivers/camera/bt656/imgcheck/imgcheck.png`。保持场景不变，重新运行同一命令采集第二帧。不要用待测帧作为自身的参考图。单张参考图适合验证流程，画质验收应使用多张独立采集且已确认正常的参考图。
+3. 查看本次 `image_check.json` 的 `verdict`。`PASS` 表示两阶段均通过。`FAIL` 表示 `camera-health` 未通过（跳过第二阶段）或 `vision-anomaly` 判定异常。仅当所有参考图的父目录均不存在或为空时才记录 `SKIP`，此时只验证采集。目录已有内容却缺图、解码失败或检测异常会得到 `ERROR`。脚本的检测断言只接受 `PASS` 和 `SKIP`。
+
 ### 对端仪表：把第二块板子当对端（BLE / Wi-Fi）{#peer-instrument}
 
 有些用例需要第二个射频：连接、服务发现、读写、通知（蓝牙），或者需要一个自己控制的

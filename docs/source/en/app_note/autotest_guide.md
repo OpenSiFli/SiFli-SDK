@@ -846,6 +846,40 @@ For pure assertions it is only more verbose, and it costs you an extra pytest in
 > `pytest` is not a hard dependency of the framework: `console` and `unity`, and the framework's own tests, are pure standard library.
 > pytest is only there if you installed it with `install.ps1` (it is already in `tools/locks/default`).
 
+#### Check a camera capture against a reference image (optional)
+
+`camera_framework.capture` in `tests/drivers/camera/camera_framework` captures one frame per run. You can supply references in either of two ways.
+
+**Configure YAML.** In the `camera_framework.capture` entry in `testcase.yaml`, the following default configuration appears at the same level as `harness`. `reference_images` must be a nonempty list of paths. Relative paths start in the directory containing `testcase.yaml`.
+
+```yaml
+image_check:
+  reference_images: ["../bt656/imgcheck/imgcheck.png"]
+```
+
+The default path is shared with `bt656_driver.capture`. Preserve any existing baseline. If the source, scene or resolution differs, configure a separate path such as `imgcheck/ov2640.png` for this case and put the reference there for the second run.
+
+**Use the script alone.** You can remove the YAML block and replace the existing `prepare_image_check` call in `pytest/test_camera_capture.py` with the following code. Relative script paths start in the working directory. This example uses `__file__` to locate the same reference image.
+
+```python
+reference = Path(__file__).resolve().parents[2] / "bt656" / "imgcheck" / "imgcheck.png"
+references = prepare_image_check((raw_path, png_path, report_path), reference_images=reference)
+```
+
+An explicit `str`, `Path`, or nonempty list or tuple of paths takes precedence. Any YAML configuration you keep must still pass discovery validation. If you omit `reference_images` or pass `None`, the function reads the runner configuration from `SIFLI_TEST_IMAGE_CHECK`. With neither source configured, it returns `None`. The script still checks the capture and generates no image report for that run.
+
+**Check paths before writing files.** Pass all raw frame, PNG and JSON output paths to `prepare_image_check`. An empty list, a blank path or an output pointing to a reference file (including through a symlink or hard link) raises `ValueError`. After saving the PNG, the script calls `run_image_check(png_path, references, report_path)` if `references` is not `None`.
+
+**Retest with a second frame.** Initialize the SDK environment, configure the lab agent and run the following command from the SDK root. Once references are in place, the Python environment running pytest needs Pillow, `camera-health` and `vision-anomaly`.
+
+```shell
+python tools/sdk.py test run -T tests/drivers/camera/camera_framework -t camera_framework.capture -p sf32lb57-lcd_n16r16_dpi
+```
+
+1. Use the example path above and leave `imgcheck` empty or absent for the first run. Look in `SIFLI_TEST_OUT_DIR` for `camera_frame.rgb565`, `camera_frame.png` and `image_check.json`. Expect `SKIP` for the image check.
+2. Verify that the first frame looks correct, create the directory if needed and copy the first PNG to `tests/drivers/camera/bt656/imgcheck/imgcheck.png`. Keep the scene unchanged and rerun the same command to capture a second frame. Never compare a frame against itself. A single reference exercises the workflow. For image quality acceptance, use several independent, known-good captures.
+3. Read `verdict` in the new `image_check.json`. `PASS` means both stages passed. `FAIL` means `camera-health` failed (skipping stage two) or `vision-anomaly` detected an anomaly. `SKIP` applies only when every reference directory is absent or empty. In that case the script checks only the capture. A missing image in a populated directory, a decode failure or a detector exception yields `ERROR`. The image assertion accepts only `PASS` and `SKIP`.
+
 ### The peer instrument: a second board as a peer (BLE / Wi-Fi) {#peer-instrument}
 
 Some tests need a second radio: connect, service discovery, read/write, notify (Bluetooth), or a
