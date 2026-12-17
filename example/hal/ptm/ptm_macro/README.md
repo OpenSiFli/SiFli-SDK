@@ -4,11 +4,11 @@
 + sf32lb57系列（PTM 仅在 57x 提供，且本 HAL 只在 HCPU 侧使能）
 
 ## 概述
-本例程演示如何**不依赖汇编器**（不使用 `ptm_asm.h`）来构造 PTM(Parallel Task Machine) 任务程序：
+本例程演示如何**只用指令宏**来构造 PTM(Parallel Task Machine) 任务程序：
 程序就是一个普通的 `uint32_t` 数组，每条指令用 `ptm_ins.h` 里的宏拼出来，适合指令很短、
-跳转偏移可以手算的场合；一旦程序里出现标号或前向引用，改用汇编器会更省事：汇编器就是
-`ptm_asm.h`，用法见文档《指令与汇编器》，**例程里的参考程序是 `example/hal/ptm/ptm_asm`**
-（片上自检在 `tests/ptm_selftest`，已不在例程里）。包含：
+跳转偏移可以手算的场合；一旦程序里出现标号、前向引用或时间要求，改用 PTM 语言会更省事：
+跳转偏移和配置由编译器 `ptmc` 在构建时推出，用法见 [PTM 语言](/hal/ptm_lang.md)，
+**例程里的参考程序是 `example/hal/ptm/ptm_lang`**。包含：
 + 直线程序：`PTM_SET()` 拼出两条指令，`CCR.END0` 指向末条指令，任务自然结束
 + 循环程序：`PTM_JMP()` 手写跳转偏移（偏移相对 JMP 自身），`JMP_NEQDEC` 做递减循环
 + 调用到的 HAL 接口：`HAL_PTM_CoreInit()`、`HAL_PTM_CoreConfig()`、`HAL_PTM_CoreLoadCode()`、
@@ -43,7 +43,7 @@ please input the serial port num:5
 例程启动后，串口输出如下（两个程序各自一行结果，最后打印 `done`）：
 ```
 PTM example: programs built with the instruction macros
-(no assembler, ptm_asm.h is not used)
+(every instruction word written with a ptm_ins.h macro)
 
 [1] straight line program, polling mode
     completed: X = 0x1234, Y = 0x1235
@@ -74,4 +74,5 @@ TCM 里原有的内容），上面只是按代码逻辑推出的参考值；只�
 
 | 日期 | 变更 |
 | --- | --- |
-| 2026-05 | 首版，演示不使用汇编器、直接用指令宏构造 PTM 任务程序。 |
+| 2026-05 | 首版，演示直接用指令宏构造 PTM 任务程序。 |
+| 2026-12 | 第二行打印改为 `(every instruction word written with a ptm_ins.h macro)`；概述改为指向 PTM 语言与 `example/hal/ptm/ptm_lang`。 |

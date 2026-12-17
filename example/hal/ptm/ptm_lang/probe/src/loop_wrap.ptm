@@ -1,0 +1,14 @@
+// Timing loop L6: two SETs and no JMP; the compiler closes the loop with the
+// wrap from END0 to address 0 (REP = 255).  L6 - 2 x (L2 - L1) is the cycles
+// the wrap adds (P14: 0 when the wrap is free; 1 if it takes a cycle of its
+// own).
+proc count_wrap() {
+    pub let rounds: u32 in X
+    pub let other: u16
+    loop {
+        rounds += 1
+        other += 1
+    }
+}
+
+instance loop_wrap = count_wrap()

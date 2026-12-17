@@ -1,0 +1,20 @@
+// A count down at a fixed pace.  The CPU writes the entry value of `left`;
+// each round takes one from `left`, adds one to `rounds` and lasts PERIOD
+// cycles, until `left` is 0.
+const PERIOD = 6
+
+proc count_down() {
+    pub let left: u32
+    pub let rounds: u32 in Y
+    loop {
+        let t = now
+        if left == 0 { break }
+        left -= 1
+        rounds += 1
+        idle PERIOD - 4
+        // the jump back to the top of the loop is the last of the PERIOD cycles
+        static_assert(now - t == (PERIOD - 1) * 1cyc)
+    }
+}
+
+instance pace = count_down() on core 1

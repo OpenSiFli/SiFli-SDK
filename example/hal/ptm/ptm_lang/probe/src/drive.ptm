@@ -1,0 +1,20 @@
+// P25: whether the shift and the single output actions of an IO change the
+// output enable of their channels.  probe_value.c leaves CH4..CH6 disabled, CH4 and
+// CH6 high (DO = 0x0050, DOE = 0), and reads DOR / DOER after the run.  The
+// shift moves bit 0 of X out to CH4:
+//   DOE = 0x0000 when they leave the enable alone, 0x0070 when driving a
+//   channel enables it, 0x0010 if only the shift does, 0x0060 if only the
+//   single actions do.
+// The first run writes no OFIFO word, so what reaches CH4 is not defined.
+// The second writes 0x00000001 before the start; that word goes to X at once,
+// and DO = 0x0030 when CH4 carries its bit 0, 0x0020 when it is driven low.
+proc drive_three(bit: Out<1>, up: Out<1>, down: Out<1>,
+                 tx: ShiftOut<dir = Right, pop_every = 32, block = false>) {
+    tick {
+        tx.emit(bit)
+        up = high
+        down = low
+    }
+}
+
+instance drive = drive_three(bit = CH4, up = CH5, down = CH6)

@@ -1,0 +1,25 @@
+// P26: what a 16 bit register is worth next to 32 bits.  probe_value.c writes
+// 0x12345678 to X and 0x0000ffff to Y before the start.
+//   `wide = narrow` is SET X = A + 0 with A = 0xffff: X = 0x0000ffff zero
+//   extended, 0xffffffff sign extended, 0x1234ffff if only the lower
+//   half of X is written.
+//   bit 0 of B: A == Y with Y = 0x0000ffff
+//   bit 1 of B: A == Y with Y = 0xffffffff
+//   B = 0x0001 zero extended, 0x0002 sign extended, 0x0003 when only
+//   the lower halves are compared.
+// Y | 0xffff is 0xffffffff whether OR extends its immediate or not (P23).
+proc widen_narrow() {
+    pub let wide: u32
+    pub let other: u32 in Y
+    pub let taken: u16 in B
+    let narrow: u16
+    taken = 0
+    narrow = 0xFFFF
+    wide = narrow
+    if narrow == other { taken |= 1 }
+    other <<= 16
+    other |= 0xFFFF
+    if narrow == other { taken |= 2 }
+}
+
+instance widen = widen_narrow()

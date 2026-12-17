@@ -1,0 +1,15 @@
+// Timing loop L3: L1 with a JMP whose condition does not hold (`stop` is 0).
+// L3 - L1 is the cycles of a JMP that is not taken (P1).
+proc count_skip() {
+    pub let rounds: u32 in X
+    let stop: u16
+    let go: u16
+    stop = 0
+    go = 0
+    loop {
+        rounds += 1
+        if stop != 0 { break }
+    } while go == 0
+}
+
+instance loop_skip = count_skip()

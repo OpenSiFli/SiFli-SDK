@@ -1,0 +1,13 @@
+// P9: what IO_OUTn_R does.  probe_value.c enables CH7, runs the program once
+// from CH7 high (DO = DOE = 0x0080) and once from CH7 low (DO = 0x0000,
+// DOE = 0x0080), and reads DOR / DOER after each run:
+//   DO = 0x0000, then 0x0080, when _R inverts the output value;
+//   DO = 0x0000 both times when it drives the channel low;
+//   DOE = 0x0000 when it releases the output enable.
+// No pad carries a PTM channel on the boards of testcase.yaml, so enabling CH7
+// drives nothing.
+proc flip(pin: Out<1>) {
+    pin = toggle
+}
+
+instance toggle = flip(pin = CH7)

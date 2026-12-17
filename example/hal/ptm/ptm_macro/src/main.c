@@ -7,11 +7,11 @@
 /*
  * PTM example: a task program written with the ptm_ins.h instruction macros.
  *
- * This example does not use the assembler (ptm_asm.h).  The program is a plain
- * array of instructions, which is the simplest way to use PTM when the code is
- * short and its jump offsets are easy to count by hand.  As soon as a program
- * has labels or forward references, the assembler of example/hal/ptm is much
- * easier to maintain.
+ * The program is a plain array of ptm_ins.h instruction macros, which is the
+ * simplest way to use PTM when the code is short and its jump offsets are easy
+ * to count by hand.  A program with labels, forward references or timing needs
+ * is easier to maintain in the PTM language, whose compiler ptmc derives the
+ * offsets and the configuration during the build (example/hal/ptm/ptm_lang).
  *
  * The flow of a task is always the same, only the mode changes:
  *   HAL_PTM_CoreInit()      claim a core, and take a reference on the module
@@ -159,7 +159,7 @@ static void ptm_run_loop(void)
 int main(void)
 {
     rt_kprintf("PTM example: programs built with the instruction macros\n");
-    rt_kprintf("(no assembler, ptm_asm.h is not used)\n");
+    rt_kprintf("(every instruction word written with a ptm_ins.h macro)\n");
 
     ptm_run_straight();
     ptm_run_loop();
