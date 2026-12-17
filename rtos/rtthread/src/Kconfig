@@ -260,6 +260,32 @@ menu "Memory Management"
             default n
         endif        
 
+    menuconfig RT_USING_TLSF_HEAP
+        bool "Using TLSF memory heap object"
+        select RT_USING_SEMAPHORE
+        default n
+        help
+            Using Two-Level Segregated Fit (TLSF) heap object to manage
+            dynamic memory pools with O(1) allocation and free time.
+        if RT_USING_TLSF_HEAP
+        config RT_TLSF_SL_INDEX_COUNT_LOG2
+            int "TLSF second-level subdivision log2 (4=16 bins, 5=32 bins)"
+            range 4 5
+            default 5
+            help
+                Log2 of linear subdivisions per power-of-two range.
+                5 (32 subdivisions) reduces internal fragmentation (~3%) with ~2.6KB control block.
+                4 (16 subdivisions) halves the control block (~1.3KB) for small RAM pools.
+
+        config RT_TLSF_FL_INDEX_MAX
+            int "TLSF maximum pool size log2 (bytes)"
+            range 15 30
+            default 26
+            help
+                Log2 of the maximum single allocation/pool size supported by TLSF.
+                26 supports up to 64MB per pool while keeping the control block compact.
+        endif
+
     choice
         prompt "Dynamic Memory Management"
         default RT_USING_SMALL_MEM
@@ -273,13 +299,18 @@ menu "Memory Management"
         config RT_USING_SLAB
             bool "SLAB Algorithm for large memory"
 
+        config RT_USING_TLSF
+            bool "TLSF Algorithm"
+            depends on !BF0_LCPU
+            select RT_USING_TLSF_HEAP
+
         if RT_USING_MEMHEAP
         config RT_USING_MEMHEAP_AS_HEAP
             bool "Use all of memheap objects as heap"
         endif
     endchoice
 
-    if RT_USING_SMALL_MEM||RT_USING_SLAB||RT_USING_MEMHEAP
+    if RT_USING_SMALL_MEM||RT_USING_SLAB||RT_USING_MEMHEAP||RT_USING_TLSF||RT_USING_TLSF_HEAP
         config RT_USING_MEMTRACE
             bool "Enable memory trace"
             default n
@@ -301,6 +332,7 @@ menu "Memory Management"
         default y if RT_USING_SMALL_MEM
         default y if RT_USING_SLAB
         default y if RT_USING_MEMHEAP_AS_HEAP
+        default y if RT_USING_TLSF
 
 endmenu
 

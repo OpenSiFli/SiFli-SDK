@@ -278,6 +278,18 @@ void rt_mp_free_sethook(void (*hook)(struct rt_mempool *mp, void *block));
 
 #endif
 
+/**
+ * @brief dump memory callback type
+ *
+ * @param addr the starting address of the memory to dump
+ * @param size the size of the memory to dump
+ * @param user_data user data
+ * @param actual_size pointer to the actual size of the dumped memory, including header size
+ *
+ * @return size of dumped data excluding any header, to including header size, use actual_size
+ */
+typedef rt_uint32_t (*rt_mem_dump_cb_t)(rt_uint32_t addr, rt_uint32_t size, void *user_data, rt_uint32_t *actual_size);
+
 #ifdef RT_USING_HEAP
 /*
  * heap memory interface
@@ -308,19 +320,6 @@ rt_err_t rt_mem_backup(rt_uint8_t *buf, rt_uint32_t max_size, rt_uint32_t *used_
 rt_err_t rt_mem_restore(void *instance, rt_uint8_t *buf, rt_uint32_t size, rt_compressor_cb_t decompressor_cb);
 rt_uint32_t rt_mem_base(void);
 rt_uint8_t rt_mem_is_sysheap(void *ptr);
-
-
-/**
- * @brief dump memory callback type
- *
- * @param addr the starting address of the memory to dump
- * @param size the size of the memory to dump
- * @param user_data user data
- * @param actual_size pointer to the actual size of the dumped memory, including header size
- *
- * @return size of dumped data excluding any header, to including header size, use actual_size
- */
-typedef rt_uint32_t (*rt_mem_dump_cb_t)(rt_uint32_t addr, rt_uint32_t size, void *user_data, rt_uint32_t *actual_size);
 
 
 /**
@@ -385,6 +384,10 @@ rt_err_t rt_memheap_add_to_sys(struct rt_memheap *heap);
 rt_err_t rt_memheap_remove_from_sys(struct rt_memheap *heap);
 #endif
 
+#endif
+
+#if defined(RT_USING_TLSF) || defined(RT_USING_TLSF_HEAP)
+#include <rttlsf.h>
 #endif
 
 /**@}*/

@@ -27,6 +27,9 @@ if GetDepend('RT_USING_MEMHEAP') == False:
     if GetDepend('RT_USING_MEMHEAP_AS_HEAP'):
         SrcRemove(src, ['mem.c'])
 
+if GetDepend('RT_USING_TLSF_HEAP') == False and GetDepend('RT_USING_TLSF') == False:
+    SrcRemove(src, ['tlsf.c'])
+
 if GetDepend('RT_USING_DEVICE') == False:
     SrcRemove(src, ['device.c'])
 
