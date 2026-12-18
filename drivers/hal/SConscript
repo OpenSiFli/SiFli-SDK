@@ -37,10 +37,8 @@ else:
 path = [cwd + '/../Include']
 CPPDEFINES = ['USE_HAL_DRIVER']
 
-try:
-    CPPDEFINES += ['SIFLI_BUILD="'+rtconfig.sifli_build+'\"']
-except:
-    pass
+if hasattr(rtconfig, 'sifli_build') and not UseLocalSdkVersion(rtconfig):
+    CPPDEFINES.append('SIFLI_BUILD="' + rtconfig.sifli_build + '"')
 
 try:
     CPPDEFINES += ['SIFLI_VERSION='+ str(rtconfig.sifli_version)]

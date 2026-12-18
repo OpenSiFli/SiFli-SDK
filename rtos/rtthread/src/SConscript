@@ -32,4 +32,8 @@ if GetDepend('RT_USING_DEVICE') == False:
 
 group = DefineGroup('Kernel', src, depend = [''], CPPPATH = CPPPATH)
 
+if UseLocalSdkVersion(rtconfig):
+    # Keep kservice in its original link position. Local groups are appended.
+    GetCurrentEnv()['SDK_VERSION_SOURCE'] = File('kservice.c')
+
 Return('group')

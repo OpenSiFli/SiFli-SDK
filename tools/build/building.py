@@ -3535,6 +3535,13 @@ def DefineGroup(name, src, depend, **parameters):
 
     return objs
 
+def UseLocalSdkVersion(config):
+    # HAL and kernel scripts can be visited in either order.
+    return (config.ARCH == 'arm'
+            and config.CROSS_TOOL == 'gcc' and hasattr(config, 'sifli_build')
+            and not GetOption('buildlib') and not GetOption('target'))
+
+
 def GetCurrentDir():
     conscript = File('SConscript')
     fn = conscript.rfile()
@@ -3689,6 +3696,12 @@ def DoBuilding(target, objects):
             # re-add the source files to the objects
             for group in Projects:
                 local_group(group, objects)
+        # Apply the version only after all global defines have been collected.
+        version_source = Env.get('SDK_VERSION_SOURCE')
+        if version_source is not None and version_source in objects:
+            defines = list(Env.get('CPPDEFINES', []))
+            defines.append('SIFLI_BUILD="' + rtconfig.sifli_build + '"')
+            objects[objects.index(version_source)] = Env.Object(version_source, CPPDEFINES=defines)[0]
         program = Env.Program(target, objects)
 
     import rtconfig
@@ -4839,6 +4852,20 @@ def AddLCPU(SIFLI_SDK, chip,target_file=None):
             elif "SS6600_A3"==rtconfig.PACKAGE:
                 shutil.copy(os.path.join(SIFLI_SDK, 'example/rom_bin/lcpu_general_ble_img/lcpu_general_6600_a3.c'), target_file)
         return None   
+_build_revisions = {}
+
+
+def _read_build_revision(sdk):
+    # The legacy Windows command can resolve a different repository on
+    # another drive. Keep the same working-directory scope for child builds.
+    key = (sdk, os.getcwd(), os.getenv('GIT_DIR'), os.getenv('GIT_WORK_TREE'))
+    if key in _build_revisions:
+        return _build_revisions[key]
+    revision = os.popen('cd {} && git rev-parse HEAD'.format(sdk)).read()
+    _build_revisions[key] = revision
+    return revision
+
+
 # For parent project, BSP_Root should be None
 def SifliEnv(BSP_Root = None):
     import rtconfig
@@ -4906,7 +4933,7 @@ def SifliEnv(BSP_Root = None):
 
     rtconfig.keil_version=0
 
-    sifli_build=os.popen('cd {} && git rev-parse HEAD'.format(SIFLI_SDK)).read()
+    sifli_build = _read_build_revision(SIFLI_SDK)
     if len(sifli_build) < 8:
         rtconfig.sifli_build = '00000000'
     else:
