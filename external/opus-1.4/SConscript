@@ -4,6 +4,8 @@ Import('rtconfig')
 src   = []
 cwd   = GetCurrentDir()
 group = []
+if not GetDepend(['PKG_LIB_OPUS']):
+    Return('group')
 
 OPUS_CELT_SUPPORT = 1
 
