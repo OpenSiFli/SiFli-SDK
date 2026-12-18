@@ -1,0 +1,29 @@
+import os
+from building import *
+
+cwd = GetCurrentDir()
+Import('SIFLI_SDK')
+
+src = Glob('*.c')
+CPPPATH = [cwd]
+
+# Generate the Unity case registry from all test_*.c sources in this directory.
+# Writing into gen/ avoids picking up the generated file via Glob('*.c') on
+# incremental builds.
+import test_registry
+
+test_sources = [f for f in src if os.path.basename(str(f)).startswith('test_')]
+try:
+    board = GetOption('board')
+except Exception:
+    board = None
+
+registry = GetCurrentEnv().Command(
+    'gen/unity_suites_gen.c',
+    test_sources,
+    test_registry.action(board=board))
+src += registry
+
+group = DefineGroup('Applications', src, depend=[''], CPPPATH=CPPPATH)
+
+Return('group')

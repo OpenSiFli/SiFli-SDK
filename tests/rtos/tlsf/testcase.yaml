@@ -1,0 +1,23 @@
+# On-device Unity unit tests for the RT-Thread TLSF memory allocator
+# (rtos/rtthread/src/tlsf.c and rtos/rtthread/include/rttlsf.h).
+#
+# Pure kernel/memory logic with no peripheral dependencies: runs unchanged
+# under QEMU (qemu_sf32lb52x) and on any HCPU board.
+tests:
+  - id: tlsf.qemu
+    description: TLSF allocator Unity suites (core, system heap, retention/coredump) under QEMU.
+    harness: unity
+    tags: [unit, rtos, tlsf, qemu]
+    timeout: 120
+    platform_allow: [qemu_sf32lb52x]
+    integration_platforms: [qemu_sf32lb52x]
+    harness_config:
+      autorun: true
+
+  - id: tlsf.board
+    description: TLSF allocator Unity suites (core, system heap, retention/coredump) on an HCPU board.
+    harness: unity
+    tags: [unit, rtos, tlsf]
+    timeout: 120
+    harness_config:
+      autorun: true
