@@ -23,6 +23,11 @@ from mkdist import do_copy_file
 from SCons.Script import *
 from utils import _make_path_relative
 
+# Board builds create their own toolchain environments in PrepareBuilding.
+# Avoid probing host compilers when File() is used before PrepareEnv().
+if any(arg == '--board' or arg.startswith('--board=') for arg in sys.argv[1:]):
+    DefaultEnvironment(tools=[])
+
 BuildOptions = {}
 Projects = []
 Rtt_Root = ''
@@ -3852,7 +3857,7 @@ def EndBuilding(target, program = None):
             Env['program_binary'] = program_binary
         program_hex = Env.ProgramHex(program)   
         Env['program_hex'] = program_hex
-        program_asm = Env.ProgramAsm(program)   
+        Env.ProgramAsm(program)
         GenCppdefineFiles()
 
         link_file = None
