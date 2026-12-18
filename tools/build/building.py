@@ -3144,8 +3144,10 @@ def ResolveBoardConfig(bsp_root, build_dir, board):
     bsp_root = os.path.abspath(bsp_root).replace('\\', '/')
     s += 'osource "{}/sf-pkgs/Kconfig.conandeps"\n'.format(bsp_root)
     s += 'source "{}/Kconfig.proj"'.format(bsp_root)
-    with open(os.path.join(build_dir, 'Kconfig'), 'w', encoding='utf-8') as f:
-        f.write(s)
+    root_config = Path(build_dir) / 'Kconfig'
+    content = s.replace('\n', os.linesep).encode('utf-8')
+    if not root_config.is_file() or root_config.read_bytes() != content:
+        root_config.write_bytes(content)
 
     SIFLI_SDK = os.getenv('SIFLI_SDK')
     KCONFIG_PATH = os.path.join(SIFLI_SDK, "tools/kconfig/kconfig.py")
@@ -3192,7 +3194,11 @@ def ResolveBoardConfig(bsp_root, build_dir, board):
         cmd.append('--verbose')
     cmd += [os.path.join(build_dir, 'Kconfig'), os.path.join(build_dir, '.config'),
             os.path.join(build_dir, 'rtconfig.h'), os.path.join(build_dir, 'kconfiglist')]
-    retcode = subprocess.call(cmd + conf_list)
+    if not is_verbose() and not os.getenv('KCONFIG_FUNCTIONS'):
+        import board_config_cache
+        retcode = board_config_cache.resolve(cmd, conf_list, build_dir)
+    else:
+        retcode = subprocess.call(cmd + conf_list)
     assert retcode == 0, "Fail to generate .config and rtconfig.h"
 
 

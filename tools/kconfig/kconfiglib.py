@@ -832,6 +832,8 @@ class Kconfig(object):
         "env_vars",
         "header_header",
         "kconfig_filenames",
+        "source_globs",
+        "config_env_names",
         "m",
         "menus",
         "missing_syms",
@@ -1077,6 +1079,8 @@ class Kconfig(object):
 
         # Not used internally. Provided as a convenience.
         self.kconfig_filenames = [filename]
+        self.source_globs = {}
+        self.config_env_names = set()
         self.env_vars = set()
 
         # Keeps track of the location in the parent Kconfig files. Kconfig
@@ -2495,9 +2499,17 @@ class Kconfig(object):
                         #
                         # The preprocessor functionality changed how
                         # environment variables are referenced, to $(FOO).
-                        val = expandvars(s[i + 1:end_i - 1]
-                                         .replace("$UNAME_RELEASE",
-                                                  _UNAME_RELEASE))
+                        raw = s[i + 1:end_i - 1]
+                        # Only cache simple legacy $VAR paths. Other forms
+                        # have platform-specific expandvars() semantics.
+                        # Windows %VAR% expansion needs a pair of percent signs.
+                        if '$' in raw or (os.name == 'nt' and raw.count('%') >= 2):
+                            match = re.fullmatch(r'\$([A-Za-z_]\w*)(?:[/\\][^$%]*)?', raw)
+                            if match and match.group(1) != 'UNAME_RELEASE':
+                                self.config_env_names.add(match.group(1))
+                            else:
+                                self.source_globs = None
+                        val = expandvars(raw.replace("$UNAME_RELEASE", _UNAME_RELEASE))
 
                         i = end_i
 
@@ -2867,6 +2879,8 @@ class Kconfig(object):
 
         if fn in self._functions:
             # Built-in or user-defined function
+            # Functions can consult files or run commands outside the tree.
+            self.source_globs = None
 
             py_fn, min_arg, max_arg = self._functions[fn]
 
@@ -2888,6 +2902,7 @@ class Kconfig(object):
             return py_fn(self, *args)
 
         # Environment variables are tried last
+        self.config_env_names.add(fn)
         if fn in os.environ:
             self.env_vars.add(fn)
             return os.environ[fn]
@@ -3018,7 +3033,11 @@ class Kconfig(object):
                 # - Sort the glob results to ensure a consistent ordering of
                 #   Kconfig symbols, which indirectly ensures a consistent
                 #   ordering in e.g. .config files
-                filenames = sorted(iglob(join(self._srctree_prefix, pattern)))
+                source_pattern = join(self._srctree_prefix, pattern)
+                filenames = sorted(iglob(source_pattern))
+                if self.source_globs is not None and (
+                        not filenames or any(c in source_pattern for c in '*?[')):
+                    self.source_globs[source_pattern] = filenames
 
                 if not filenames and t0 in _OBL_SOURCE_TOKENS:
                     raise KconfigError(
@@ -3252,6 +3271,7 @@ class Kconfig(object):
 
                     env_var = self._expect_str_and_eol()
                     node.item.env_var = env_var
+                    self.config_env_names.add(env_var)
 
                     if env_var in os.environ:
                         node.defaults.append(

@@ -117,6 +117,12 @@ def main():
 
     # Write the list of parsed Kconfig files to a file
     write_kconfig_filenames(kconf, args.kconfig_list_out)
+    if args.dependency_manifest and kconf.source_globs is not None:
+        import json
+        files = [os.path.join(kconf.srctree, name) for name in kconf.kconfig_filenames]
+        with open(args.dependency_manifest, 'w', encoding='utf-8') as stream:
+            json.dump(dict(files=files, patterns=kconf.source_globs,
+                           env_names=sorted(kconf.config_env_names)), stream)
 
 
 def check_no_promptless_assign(kconf):
@@ -311,6 +317,7 @@ def write_kconfig_filenames(kconf, kconfig_list_path):
 
 def parse_args():
     parser = argparse.ArgumentParser()
+    parser.add_argument("--dependency-manifest", help=argparse.SUPPRESS)
 
     parser.add_argument("--handwritten-input-configs",
                         action="store_true",
