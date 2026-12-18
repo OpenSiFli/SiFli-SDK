@@ -10,7 +10,7 @@
 
 
 //#include "rtconfig.h"
-#include "bf0_hal_rcc.h"
+#include "bf0_hal.h"
 #include "register.h"
 #include "ble_rf_cal.h"
 #include "math.h"

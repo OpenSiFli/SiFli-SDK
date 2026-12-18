@@ -42,6 +42,9 @@ extern "C" {
 #define IPC_HA_HW_QUEUE_6  (IPC_HW_QUEUE_NUM + 6)
 #define IPC_HA_HW_QUEUE_7  (IPC_HW_QUEUE_NUM + 7)
 
+void LCPU2HCPU_IRQHandler(void);
+void ACPU2HCPU_IRQHandler(void);
+
 /// @}  file
 
 #ifdef __cplusplus
