@@ -1,5 +1,5 @@
 from building import *
-import rtconfig
+import fnmatch
 import os
 import platform
 
@@ -8,29 +8,110 @@ inc = []
 cwd = GetCurrentDir() # get current dir path
 
 if GetDepend('LVGL_V9'):
-    # check if .h or .hpp files exsit
-    print("-----")
-    def check_h_hpp_exsit(path):
-        file_dirs = os.listdir(path)
-        for file_dir in file_dirs:
-            if os.path.splitext(file_dir)[1] in ['.h', '.hpp']:
-                return True
-        return False
+    # Only gate modules whose implementation is guarded by a disabled-by-default
+    # LVGL option. Keep shared code, unknown modules and custom configurations.
+    use_sdk_config = (GetDepend('BSP_USING_RTTHREAD') and not GetDepend('LV_CONF_PATH')
+                      and not GetDepend('LV_KCONFIG_IGNORE'))
 
-    inc = inc + [cwd]
-    for root, dirs, files in os.walk(cwd):
-        for dir in dirs:
-            current_path = os.path.join(root, dir)
+    def enabled(option):
+        return GetDepend(option) or GetDepend('CONFIG_' + option)
 
-            #Use relative path for C source code, so .o will generated in build subfolder
-            current_path2 = current_path.replace(cwd, '')
-            current_path2 = current_path2[1:]
-            if current_path2.startswith('examples') or current_path2.endswith('msinttypes') or current_path2.startswith('tests'):
+    # Paths are relative to the LVGL tree, independent of the build host.
+    gates = {
+        'src/draw/dma2d': 'DRAW_DMA2D',
+        'src/draw/espressif/ppa': 'PPA',
+        'src/draw/eve': 'DRAW_EVE',
+        'src/draw/nema_gfx': 'NEMA_GFX',
+        'src/draw/nxp/g2d': 'G2D',
+        'src/draw/nxp/pxp': 'PXP',
+        'src/draw/opengles': 'DRAW_OPENGLES',
+        'src/draw/renesas/dave2d': 'DRAW_DAVE2D',
+        'src/draw/sdl': 'DRAW_SDL',
+        'src/draw/vg_lite': 'DRAW_VG_LITE',
+        'src/drivers/display/drm': 'LINUX_DRM',
+        'src/drivers/display/fb': 'LINUX_FBDEV',
+        'src/drivers/draw/eve': 'DRAW_EVE',
+        'src/libs/FT800-FT813': 'DRAW_EVE',
+        'src/libs/expat': 'XML',
+        'src/libs/lz4': 'LZ4_INTERNAL',
+        'src/libs/thorvg': 'THORVG_INTERNAL',
+        'src/others/ime': 'IME_PINYIN',
+        'src/others/vg_lite_tvg': 'DRAW_VG_LITE',
+        'src/widgets/lottie': 'LOTTIE',
+    }
+    for parent, modules in {
+        'drivers': 'evdev nuttx qnx sdl uefi wayland windows x11',
+        'drivers/display': ('ft81x ili9341 lovyan_gfx nv3007 nxp_elcdif renesas_glcdc '
+                            'st7735 st7789 st7796 st_ltdc tft_espi'),
+        'libs': ('barcode bmp ffmpeg freetype gltf gstreamer libjpeg_turbo libpng '
+                 'lodepng qrcode rle rlottie svg tiny_ttf tjpgd vg_lite_driver'),
+        'others': ('file_explorer font_manager fragment gridnav imgfont monkey '
+                   'snapshot sysmon test translation xml'),
+    }.items():
+        for module in modules.split():
+            gates['src/' + parent + '/' + module] = module.upper()
+
+    for backend in ('arduino_esp_littlefs.cpp', 'arduino_sd.cpp', 'fatfs.c', 'frogfs.c',
+                    'littlefs.c', 'memfs.c', 'posix.c', 'stdio.c', 'uefi.c', 'win32.c'):
+        gates['src/libs/fsdrv/lv_fs_' + backend] = 'FS_' + os.path.splitext(backend)[0].upper()
+
+    disabled = set()
+    if use_sdk_config:
+        disabled = {path for path, feature in gates.items() if not enabled('LV_USE_' + feature)}
+        if not any(enabled(flag) for flag in ('LV_USE_OPENGLES', 'LV_USE_GLFW', 'LV_USE_EGL',
+                                              'LV_LINUX_DRM_USE_EGL')):
+            disabled.add('src/drivers/opengles')
+        if not enabled('LV_USE_LIBINPUT') and not enabled('LV_LIBINPUT_XKB'):
+            disabled.add('src/drivers/libinput')
+
+    # LVGL's OS choice is independent of the RTOS running the application.
+    os_ports = ('NONE', 'PTHREAD', 'FREERTOS', 'CMSIS_RTOS2', 'RTTHREAD', 'WINDOWS', 'MQX', 'SDL2')
+    if use_sdk_config and not GetDepend('LV_USE_OS'):
+        selected = [port for port in os_ports if GetDepend('CONFIG_LV_OS_' + port)]
+        if len(selected) == 1:
+            for port in os_ports:
+                if port != selected[0]:
+                    name = 'os_none' if port == 'NONE' else port.lower()
+                    disabled.add('src/osal/lv_' + name + '.c')
+
+    # SiFli's EPIC port uses both bare names and paths relative to draw/sw.
+    # Keep recursive paths by default for projects using other private headers.
+    compact = use_sdk_config
+    # SDK adapters and applications include these headers by basename.
+    extra_includes = (
+        'src/draw/sw',
+        'src/widgets/image',
+        'src/libs/freetype',
+        'src/libs/tiny_ttf',
+    )
+    inc.append(cwd)
+    for root, dirs, _ in os.walk(cwd):
+        if root == cwd:
+            dirs[:] = [d for d in dirs if not d.startswith(('examples', 'tests'))]
+        parent = os.path.relpath(root, cwd).replace(os.sep, '/')
+        prefix = '' if root == cwd else parent + '/'
+        if compact:
+            # The SDK font adapter needs lv_freetype.h even without the backend.
+            dirs[:] = [d for d in dirs if prefix + d not in disabled
+                       or prefix + d == 'src/libs/freetype']
+        for directory in dirs:
+            path = os.path.join(root, directory)
+            rel = prefix + directory
+            if rel.endswith('msinttypes'):
                 continue
-            src = src + Glob(os.path.join(current_path2,'*.c')) # add all .c files
-            src = src + Glob(os.path.join(current_path2,'*.cpp')) # add all .cpp files
-            if check_h_hpp_exsit(current_path): # add .h and .hpp path
-                inc = inc + [current_path]
+            keep = parent in ('.', 'src') or rel in extra_includes
+            if (not compact or keep) and any(f.endswith(('.h', '.hpp')) for f in os.listdir(path)):
+                inc.append(path)
+            if parent in disabled:
+                disabled.add(rel)
+            if rel in disabled:
+                continue
+            # One SCons scan per directory, preserving C-before-C++ order.
+            candidates = Glob(os.path.join(rel, '*.c*'))
+            for pattern in ('*.c', '*.cpp'):
+                for node in candidates:
+                    if fnmatch.fnmatch(node.name, pattern) and rel + '/' + node.name not in disabled:
+                        src.append(node)
 
     if platform.system() == 'Windows':
         CPPDEFINES = ['LV_CONF_KCONFIG_EXTERNAL_INCLUDE=<lv_conf_sifli.h>']
@@ -47,7 +128,6 @@ if GetDepend('LVGL_V9'):
 
     group = DefineGroup('LVGL', src, depend = ['PKG_USING_LITTLEVGL2RTT'], CPPPATH = inc, CPPDEFINES = CPPDEFINES,
                         LIBS = libs, LIBPATH = libpath)
-    #group = SConscript(cwd + '/env_support/rt-thread/SConscript')
 
     Return('group')
 else:

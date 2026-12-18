@@ -18,8 +18,8 @@
 
 #include "lv_text_private.h"
 #include "lv_obj_private.h"
-#include "lv_textarea_private.h"
-#include "lv_keyboard.h"
+#include "src/widgets/textarea/lv_textarea_private.h"
+#include "src/widgets/keyboard/lv_keyboard.h"
 
 #pragma comment(lib, "Imm32.lib")
 
