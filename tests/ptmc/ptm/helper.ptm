@@ -1,0 +1,12 @@
+// ptm_multi/src/main.c, program_helper
+proc helper(done: Event) {
+    let x: u32
+    pub let y: u32
+    loop {
+        done.set()
+        x = 1
+        y += 1
+    }
+}
+
+instance main = helper(done = EVT1) on core 1

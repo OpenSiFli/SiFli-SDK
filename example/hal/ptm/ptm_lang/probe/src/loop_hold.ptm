@@ -1,0 +1,16 @@
+// Timing loop L9: L7 with a WAIT delay of 250 cycles (`idle 251`).  L9 - L7 is
+// 250 when the delay field counts cycles of hclk / (PSC + 1), the clock probe_time.c
+// converts the window with; a core clock of half that rate shows as 500.  A
+// round of about 253 cycles is dominated by the delay field, so this loop
+// checks the clock the other timing probes rely on.
+proc count_hold() {
+    pub let rounds: u32 in X
+    let go: u16 in B
+    go = 0
+    loop {
+        rounds += 1
+        idle 251
+    } while go == 0
+}
+
+instance loop_hold = count_hold()

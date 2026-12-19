@@ -1,0 +1,20 @@
+from building import *
+
+env = GetCurrentEnv()
+
+# One PTM program per probe; each adds its generated .c, and its header to the include path
+PROGRAMS = [
+    'loop_jmp.ptm', 'loop_set.ptm', 'loop_skip.ptm', 'loop_wrap.ptm', 'loop_wait.ptm', 'loop_event.ptm',
+    'loop_hold.ptm',
+    'dec.ptm', 'compare.ptm', 'add.ptm', 'logic.ptm', 'logic2.ptm', 'widen.ptm', 'halves.ptm',
+    'toggle.ptm', 'drive.ptm',
+    'gate32.ptm', 'fill.ptm',
+    'reload.ptm',
+]
+
+src = Glob('*.c')
+for program in PROGRAMS:
+    src += env.PtmProgram(program)
+group = DefineGroup('Applications', src, depend = [''])
+
+Return('group')

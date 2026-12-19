@@ -1,0 +1,18 @@
+// P20: in which tick the OFIFO is popped into X.  The CPU writes the words of
+// s_fill_words (probe_fifo.c) until it sees OFULL; the program waits for a full
+// OFIFO, idles long enough for the CPU to see the flag and stop, and shifts 8
+// bits out, with a pop every 8 bits:
+//   X = 0x00443322 when the pop is made by the shift that finds no bit left,
+//   before it shifts: the first word, moved right by 8;
+//   X = 0x88776655, the second word, when X is reloaded as soon as its last bit
+//   is out.
+// The words written until OFULL tell the same apart at the start: 8, the depth
+// with the IFIFO off, when the words wait in the OFIFO; 9 when the first word
+// goes to X as soon as it arrives.
+proc fill_and_shift(q: Out<8>, tx: ShiftOut<dir = Right, pop_every = 8, block = false>) {
+    wait tx.full == 1
+    idle 2000
+    tx.emit(q)
+}
+
+instance fill = fill_and_shift(q = CH[8..16])

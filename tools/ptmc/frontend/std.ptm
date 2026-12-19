@@ -1,0 +1,14 @@
+// The standard library of the PTM language.  Every source file sees these
+// functions; a function of the same name in the source file shadows one here.
+
+// The cycle in which `p` is seen high after having been seen low.
+fn rise(p: In<1>) -> Instant ! { time: 2cyc.., words: 2 } {
+    wait p == 0
+    wait p == 1
+}
+
+// The cycle in which `p` is seen low after having been seen high.
+fn fall(p: In<1>) -> Instant ! { time: 2cyc.., words: 2 } {
+    wait p == 1
+    wait p == 0
+}

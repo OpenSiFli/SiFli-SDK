@@ -1,0 +1,17 @@
+// P2: whether EQDEC / NEQDEC decrement their register when they do not jump.
+// Each loop runs its body once; the test after it does not hold, so the JMP
+// falls through.
+//   `five-- == 0` is EQDEC with A = 5:  A = 0x0004 when the decrement also
+//   happens without the jump, 0x0005 when it belongs to the jump.
+//   `zero-- != 0` is NEQDEC with B = 0: B = 0xffff and 0x0000 in the same
+//   two cases.
+proc dec_not_taken() {
+    pub let five: u16
+    pub let zero: u16
+    five = 5
+    zero = 0
+    loop { idle 1 } while five-- == 0
+    loop { idle 1 } while zero-- != 0
+}
+
+instance dec = dec_not_taken()

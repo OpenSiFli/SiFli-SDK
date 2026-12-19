@@ -1,0 +1,9 @@
+// ptm_multi/src/main.c, program_master
+proc master(helper: Event) {
+    let x: u32 in X
+    x = 0x22
+    wait helper == 1
+    idle 1
+}
+
+instance main = master(helper = EVT1) on core 0

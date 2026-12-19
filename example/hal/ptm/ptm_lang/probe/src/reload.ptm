@@ -1,0 +1,9 @@
+// B15: a forever loop in RAM that counts its rounds; probe_ram.c calls the
+// generated load again while it runs.  `in ram` places it in RAM, which its
+// two words would not need.
+proc count_ram() in ram {
+    pub let rounds: u16
+    loop { rounds += 1 }
+}
+
+instance reload = count_ram()

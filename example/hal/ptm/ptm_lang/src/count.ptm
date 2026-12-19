@@ -1,0 +1,23 @@
+// A counting loop.  The CPU writes the entry value of `total` after the load;
+// the loop adds STEP to it ROUNDS times, then the task ends and the CPU reads
+// `total` back.
+const ROUNDS = 10
+const STEP = 3
+
+// One addition: one instruction of one cycle, checked wherever it is called.
+fn bump(r: Reg, k: int) ! { time: 1cyc, words: 1 } {
+    r += k
+}
+
+proc add_rounds() {
+    pub let total: u32 in X
+    let n: u16 in B
+    // the condition is tested after the body, so ROUNDS - 1 jumps back make ROUNDS rounds
+    n = ROUNDS - 1
+    loop {
+        bump(total, STEP)
+    } while n-- != 0
+}
+
+// No `on core`: the program runs on any core.
+instance count = add_rounds()

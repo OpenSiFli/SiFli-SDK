@@ -1,0 +1,22 @@
+// P3: whether GT / LT compare signed numbers, and which operand is on the
+// left.  `if l > r` is `JMP if A > B`: rn = A, rm = B.  Each bit of `taken`
+// is set when its comparison holds:
+//   bit 0  A > B, A = 2,      B = 1   tells the order only
+//   bit 1  A > B, A = 0xffff, B = 1
+//   bit 2  A < B, A = 0xffff, B = 1
+// unsigned, rn on the left: 0x3; signed, rn on the left: 0x5;
+// unsigned, rm on the left: 0x4; signed, rm on the left: 0x2.
+proc compare_pairs() {
+    pub let taken: u32 in X
+    let l: u16
+    let r: u16
+    taken = 0
+    l = 2
+    r = 1
+    if l > r { taken |= 1 }
+    l = 0xFFFF
+    if l > r { taken |= 2 }
+    if l < r { taken |= 4 }
+}
+
+instance compare = compare_pairs()

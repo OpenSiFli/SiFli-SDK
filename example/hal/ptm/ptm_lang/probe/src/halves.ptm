@@ -1,0 +1,12 @@
+// P10: whether a write to half a register keeps the other half.  probe_value.c writes
+// 0x12345678 to X and to Y before the start and reads them back after:
+//   X = 0x1234abcd, Y = 0xabcd5678 when the other half is kept;
+//   X = 0x0000abcd, Y = 0xabcd0000 when it reads 0.
+proc write_halves() {
+    let low: u16 in XL
+    let high: u16 in YH
+    low = 0xABCD
+    high = 0xABCD
+}
+
+instance halves = write_halves()

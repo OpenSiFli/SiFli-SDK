@@ -4,13 +4,13 @@ Source code path: example/hal/ptm/ptm_macro
 + sf32lb57 series (PTM is only available on 57x, and this HAL is enabled for the HCPU side only)
 
 ## Overview
-This example shows how to build a PTM (Parallel Task Machine) task program **without the assembler**
-(`ptm_asm.h` is not used): the program is a plain `uint32_t` array whose instructions are assembled
-from the macros of `ptm_ins.h`. That is the simplest way to use PTM when the code is short and its
-jump offsets are easy to count by hand; as soon as a program has labels or forward references, the
-assembler is the better choice: that assembler is `ptm_asm.h`, its usage is described in the
-"Instructions and assembler" section of the guide, and the reference program is the
-`example/hal/ptm/ptm_asm` example (the on-chip self test lives in `tests/ptm_selftest`). It covers:
+This example shows how to build a PTM (Parallel Task Machine) task program **with the instruction
+macros only**: the program is a plain `uint32_t` array whose instructions are built from the macros
+of `ptm_ins.h`. That is the simplest way to use PTM when the code is short and its jump offsets are
+easy to count by hand; as soon as a program has labels, forward references or timing requirements,
+the PTM language is the better choice: the compiler `ptmc` derives the jump offsets and the
+configuration during the build, its usage is described in [PTM Language](/hal/ptm_lang.md), and the
+reference program is the `example/hal/ptm/ptm_lang` example. It covers:
 + A straight line program: two instructions built with `PTM_SET()`, with `CCR.END0` pointing at the
   last one so the task ends by itself
 + A loop: a hand written jump offset with `PTM_JMP()` (the offset is relative to the JMP itself) and
@@ -48,7 +48,7 @@ See [](/quickstart/get-started.md) for the detailed build and download steps.
 The serial output looks like this (one result line per program, then `done`):
 ```
 PTM example: programs built with the instruction macros
-(no assembler, ptm_asm.h is not used)
+(every instruction word written with a ptm_ins.h macro)
 
 [1] straight line program, polling mode
     completed: X = 0x1234, Y = 0x1235
@@ -81,4 +81,5 @@ ended normally.
 
 | Date | Change |
 | --- | --- |
-| 2026-05 | First version, showing a PTM task program built directly from the instruction macros, without the assembler. |
+| 2026-05 | First version, showing a PTM task program built directly from the instruction macros. |
+| 2026-12 | The second printed line is now `(every instruction word written with a ptm_ins.h macro)`; the overview points to the PTM language and `example/hal/ptm/ptm_lang`. |

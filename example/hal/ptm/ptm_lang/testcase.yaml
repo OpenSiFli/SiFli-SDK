@@ -1,0 +1,336 @@
+# SPDX-FileCopyrightText: 2026 HalfSweet
+# SPDX-License-Identifier: Apache-2.0
+# example/hal/ptm/ptm_lang runs four programs written in the PTM language, compiled by ptmc during
+# the build, and prints the pub variables they leave behind.  The values asserted below are those the
+# two interpreters of ptmc compute from the entry values and the table of src/main.c;
+# tests/ptmc/test_ptmc_example.py fails when they differ, so a change of a program has to come with
+# the new values here.  checksum.ptm runs from RAM and never ends: main.c times its rounds and
+# prints whether a round takes at least the lower bound of its listing, CHECKSUM_ROUND_CYCLES, which
+# test_ptmc_example.py checks against the compiler; the cycles themselves depend on the RAM the
+# buffer is linked into and are not asserted.
+# Negative checks, each without touching this file: change ROUNDS in src/count.ptm from 10 to 11
+# and the board prints "total = 133", so the "completed: total = 130" assertion fails; change STEP
+# in src/steps.ptm from 0x12345 to 0x12346 and the board prints "value = 899792", so the steps.ptm
+# assertion fails; change `let sum: u16 = 0` in src/checksum.ptm to `= 1` and the board prints
+# "sum = 0x2001", so the "stopped: sum = 0x2000" assertion fails.  The last two also turn
+# test_ptmc_example.py red.  Setting CHECKSUM_ROUND_CYCLES in src/main.c above the cycles the board
+# measures makes it print "fewer than" and the round assertion fail.
+
+tests:
+  - id: ptm_lang.boot
+    description: Run the four PTM language programs and check what they leave behind and the rounds of the RAM one
+    harness: console
+    tags: [console, hal, ptm_lang, smoke]
+    timeout: 120
+    project_dir: project
+    platform_allow:
+      - sf32lb57-lcd_n16r16_dpi
+      - sf32lb57-lcd_n16r16_qspi
+      - sf32lb57-lcd_n16r8_dpi
+    integration_platforms: [sf32lb57-lcd_n16r16_dpi]
+    harness_config:
+      record:
+        - 'PTM example: programs written in the PTM language'
+        - '\[1\] count\.ptm: a counting loop on any core'
+        - 'completed: total = 130\b'
+        - '\[2\] pace\.ptm: a count down at a fixed pace on core 1\b'
+        - 'completed: left = 0, rounds = 5\b'
+        - '\[3\] steps\.ptm: wide constants, a comparison and repeat on any core\b'
+        - 'completed: value = 899780, hits = 6\b'
+        - '\[4\] checksum\.ptm: a checksum again every round, from RAM on any core\b'
+        - 'from RAM[0-2], a round takes \d+ cycles: at least the \d+ of the listing\b'
+        - 'stopped: sum = 0x2000\b'
+        - 'done'
+
+  # The probes print what the PTM of the board does where the sources leave the
+  # machine model open (probe/src/main.c).  Each record is a reading of the
+  # board, whatever the model says; the raw counts of the timing loops are not
+  # asserted, only the periods (with the spread of one round and of the start
+  # latency) and the whole cycles derived from them.  The [0] records hold only
+  # while core 3 has not been started since the chip reset: probe_cold() runs
+  # first and no other probe starts core 3 (probe/src/probe_cold.c).  After
+  # [0], the [6] group claims cores 1 and 3 for their TCM windows and runs a
+  # loop on core 1; every other program runs on core 2.
+  # Negative check: change `sum -= 1` in probe/src/add.ptm to `sum -= 2`, or the
+  # delay of loop_hold.ptm from `idle 251` to `idle 252`, without touching this
+  # file; the P10 add or the L9 and C2 records then fail.  For the [5] group,
+  # change the immediate of `PTM_SET(PTM_XL, PTM_XL, OP_ADD, 0x0001)` in
+  # probe/src/probe_alu.c to 0x0002: the board prints X = 0x12340001 and the
+  # record "P27 set XL = XL + 0x0001, ..." fails, and so does
+  # tests/ptmc/test_ptmc_probe.py.  Setting `dec_wide_registers` or
+  # `set_half_resets_bit_count` in tools/ptmc/machine/params.py to the other
+  # value turns test_ptmc_probe.py red on the P29 or the P12 half records.
+  # Of the [6] records, 16 are checked against the model (BUS_CHECKED in
+  # test_ptmc_probe.py) and the other 48 are read on the board only
+  # (BOARD_ONLY).  Change `SET A = 0x5a` in s_ram_basic of
+  # probe/src/probe_ram.c to 0x5b: the record "B6 a RAM program ending in
+  # JMP_TCMn to END0: ended, A = 0x005a, ..." and those after it fail.  For
+  # B13, change `PTM_SET(PTM_B, PTM_B, OP_ADD, 1)` in s_ram_shift_in to add 2:
+  # the IBLOCK records in the TCM and in RAM0 fail on B.
+  # Deleting a [6] record turns test_ptmc_probe.py red.  In ram_b15(), drop the
+  # start after the load: the B15 record fails on "no count after it 256".  In
+  # ram_b10_trial(), do the CoreReset of action 2 in every action: the two B10
+  # records of 256 trials fail.  In ram_dma_again(), wait 2 ms before starting
+  # the next copy: the periods stay, and the three B14 records of copies fail
+  # on about 50 copies.  In the P20 OAUTO = 1 gate race record, the automatic
+  # pop takes word 5 into X (X = 0x00000005, OEMPTY = 1) and the following SET
+  # reads an empty OFIFO without OBLOCK (U3, undefined), so A is left as `\d+`.
+  - id: ptm_lang.probe
+    description: Run the semantic probes of the PTM machine model and check their readings
+    harness: console
+    tags: [console, hal, ptm_lang]
+    timeout: 120
+    project_dir: probe/project
+    # The readings were taken on this board only; the records assert its clock
+    # (C0) next to what the chip does.
+    platform_allow:
+      - sf32lb57-lcd_n16r16_dpi
+    integration_platforms: [sf32lb57-lcd_n16r16_dpi]
+    harness_config:
+      record:
+        - 'PTM probes: the open points of the machine model, on core 2\b'
+        - '\[0\] OFIFO writes to core 3, never started since the chip reset\b'
+        - 'P20 cold, CoreInit only, OCR not written, 1 word: OEMPTY = 1, OFULL = 0, OUF = 0, X = 0x00000000\b'
+        - 'P20 cold, CoreInit only, OCR not written, more words until OFULL: 9, OFULL = 0, OEMPTY = 1\b'
+        - 'P20 cold, loaded, never started, 1 word: OEMPTY = 1, OFULL = 0, OUF = 0, X = 0x44332211\b'
+        - 'P20 cold, loaded, never started, more words until OFULL: 8, OFULL = 1, OEMPTY = 0\b'
+        - 'P20 cold, started on a blocking shift of 8, then 1 word: done = 1, DO = 0x1100, X = 0x00443322\b'
+        - 'P20 after one run, reloaded, 1 word: OEMPTY = 1, OFULL = 0, OUF = 0, X = 0x44332211\b'
+        - 'P20 after one run, reloaded, more words until OFULL: 8, OFULL = 1, OEMPTY = 0\b'
+        - '\[1\] timing: rounds of a loop in a window of hclk cycles\b'
+        - 'C0 clock: hclk = 240000000 Hz, windows of 1048576 and 4194304 hclk cycles\b'
+        - 'L1 set; jmp: period 2000m'
+        - 'L2 set; set; jmp: period 3000m'
+        - 'L3 set; jmp not taken; jmp: period 3000m'
+        - 'L4 set; jmp dly 20: period 2(?:1999|200[01])m'
+        - 'L5 set; jmp not taken dly 20; jmp: period 3000m'
+        - 'L6 set; set; wrap: period 2000m'
+        - 'L7 set; wait; jmp: period 3000m'
+        - 'L8 set; wait evt; jmp: period 3000m'
+        - 'L9 set; wait dly 250; jmp: period 25(?:29[89]\d|30[0-4]\d)m'
+        - 'L10 set; ldm; jmp: period 10000m'
+        - 'L11 set; stm; jmp: period 10000m'
+        - 'L12 set; jmp, PSC = 1: period 2000m'
+        - 'L13 set; ldm; jmp, PSC = 1: period 6000m'
+        - 'L14 set; stm; jmp, PSC = 1: period 6000m'
+        - 'L15 set; jmp, PSC = 3: period 2000m'
+        - 'L16 set; ldm; jmp, PSC = 3: period 4000m'
+        - 'L17 set; stm; jmp, PSC = 3: period 4000m'
+        - 'C1 set: 1 cycle\(s\)  \[L2 - L1 = '
+        - 'P1 jmp taken: 1 cycle\(s\)  \[2 x L1 - L2 = '
+        - 'P1 jmp not taken: 1 cycle\(s\)  \[L3 - L1 = '
+        - 'P1 dly 20 on a taken jmp: 20 cycle\(s\)  \[L4 - L1 = '
+        - 'P1 dly 20 on a jmp not taken: 0 cycle\(s\)  \[L5 - L3 = '
+        - 'P14 wrap from END0 to 0: 0 cycle\(s\)  \[L6 - 2 x L2 \+ 2 x L1 = '
+        - 'P7 wait on TRIG0 that holds: 1 cycle\(s\)  \[L7 - L1 = '
+        - 'P7 wait on EVT4 that is set: 1 cycle\(s\)  \[L8 - L1 = '
+        - 'C2 wait dly 250: 250 cycle\(s\)  \[L9 - L7 = '
+        - 'P8 ldm from HPSYS RAM: 8 cycle\(s\)  \[L10 - L1 = '
+        - 'P8 stm to HPSYS RAM: 8 cycle\(s\)  \[L11 - L1 = '
+        - 'P8 ldm from HPSYS RAM, PSC = 1: 4 cycle\(s\)  \[L13 - L12 = '
+        - 'P8 stm to HPSYS RAM, PSC = 1: 4 cycle\(s\)  \[L14 - L12 = '
+        - 'P8 ldm from HPSYS RAM, PSC = 3: 2 cycle\(s\)  \[L16 - L15 = '
+        - 'P8 stm to HPSYS RAM, PSC = 3: 2 cycle\(s\)  \[L17 - L15 = '
+        - '\[2\] values: registers and outputs after one run\b'
+        - 'P2 eqdec not taken, A = 5: A = 0x0004\b'
+        - 'P2 neqdec not taken, B = 0: B = 0xffff\b'
+        - 'P3 gt/lt taken bits: X = 0x3\b'
+        - 'P10 add 0xffff to X = 0: X = 0xffffffff\b'
+        - 'P23 xor 0x8000 into X = 0: X = 0x00008000\b'
+        - 'P23 and 0x8000 into Y = 0xffffffff: Y = 0xffff8000\b'
+        - 'P23 or 0x8000 into X = 0: X = 0x00008000\b'
+        - 'P23 and 0x0f0f into Y = 0xffffffff: Y = 0xffff0f0f\b'
+        - 'P23 set Y = X & 0x0f0f, X = 0x12345678, Y = 0xffffffff before: Y = 0x12340608\b'
+        - 'P23 set Y = A & 0x0f0f, A = 0xffff, Y = 0xffffffff before: Y = 0x00000f0f\b'
+        - 'P23 set Y = X \| 0x8000, X = 0x12345678, Y = 0x00000000 before: Y = 0x1234d678\b'
+        - 'P26 set X = A = 0xffff, X = 0x12345678 before: X = 0x0000ffff\b'
+        - 'P26 A == Y taken bits, Y = 0x0000ffff then 0xffffffff: B = 0x0001\b'
+        - 'P10 write XL = 0xabcd, X = 0x12345678 before: X = 0x1234abcd\b'
+        - 'P10 write YH = 0xabcd, Y = 0x12345678 before: Y = 0xabcd5678\b'
+        - 'P9 out_r on CH7, DO = 0x0080, DOE = 0x0080 before: DO = 0x0000, DOE = 0x0080\b'
+        - '\[read back before the start: DO = 0x0080, DOE = 0x0080\]'
+        - 'P9 out_r on CH7, DO = 0x0000, DOE = 0x0080 before: DO = 0x0080, DOE = 0x0080\b'
+        - '\[read back before the start: DO = 0x0000, DOE = 0x0080\]'
+        - 'P25 shift CH4, high CH5, low CH6, DO = 0x0050, DOE = 0x0000 before: DO = 0x0020, DOE = 0x0070\b'
+        - '\[read back before the start: DO = 0x0050, DOE = 0x0000\]'
+        - 'P25 shift 0x00000001 to CH4, high CH5, low CH6, DO = 0x0050, DOE = 0x0000 before: DO = 0x0030, DOE = 0x0070\b'
+        - '\[read back before the start: DO = 0x0050, DOE = 0x0000\]'
+        - 'P25 out_r on CH7, DO = 0x0080, DOE = 0x0000 before: DO = 0x0000, DOE = 0x0080\b'
+        - '\[read back before the start: DO = 0x0080, DOE = 0x0000\]'
+        - 'P6 jmp taken at END0 while X counts to A = 3: X = 1\b'
+        - 'U2 lsl X / lsr Y by 32, both 0x12345678 before: X = 0x00000000, Y = 0x00000000\b'
+        - 'U2 lsl X / lsr Y by 33, both 0x12345678 before: X = 0x00000000, Y = 0x00000000\b'
+        - '\[3\] FIFOs, bit counts and stalls\b'
+        - 'P18 steps to the first push after a core reset: 4\b'
+        - '\[IFIFO empty after the first 24 bits: 1\]'
+        - 'P12 steps to the first push after set Y = 0: 4\b'
+        - '\[IFIFO empty after the first 24 bits: 1\]'
+        - 'P12 steps to the first push after set YL = 0: 4\b'
+        - 'P12 steps to the first push after set YH = 0: 4\b'
+        - 'P21 input of CH0\.\.7 driven with 0x11, 0x22, 0x33, 0x44: IFIFO word = 0x00000000\b'
+        - 'P21 words in the IFIFO after 10 steps, a read and one step: 4\b'
+        - '\[IFULL after 8 steps: 1, IOF after 10: 0, IFULL after the read: 1\]'
+        - 'P21 words read back after 12 steps, 6 words made: 5\b'
+        - '\[IOF after 12 steps: 1\]'
+        - 'P21 12 steps, then 8 bits, read until empty, 8 bits: 1 word\(s\)'
+        - '\[read until empty: 4 word\(s\)\]'
+        - 'P21 12 steps, then read until empty, 8 bits: 0 word\(s\)'
+        - '\[read until empty: 5 word\(s\)\]'
+        - 'P21 IOF after 11 steps: 1\b'
+        - 'P21 11 steps, then read until empty, 8 bits: 1 word\(s\)'
+        - '\[read until empty: 4 word\(s\)\]'
+        - 'P21 block = true, the first gate word not taken: step 12\b'
+        - '\[IFULL 1, IOF 0\]'
+        - 'P22 steps to the first push, IAUTO = 1 before: 1\b'
+        - 'P22 steps to the first push, IAUTO = 0 before: 1\b'
+        - 'P20 words written until OFULL: 9\b'
+        - 'P20 X after one 8 bit shift: X = 0x88776655\b'
+        - '\[DO = 0x1100\]'
+        - 'P20 gate word 5, OAUTO = 1, no bit left in X: A = \d+, X = 0x00000005, OEMPTY = 1\b'
+        - 'P20 gate word 5 to gate32\.ptm, OAUTO = 0 as ptmc derives it: A = 5, X = 0x00000000, OEMPTY = 1\b'
+        - 'P15 stalled IO with OUT1_L on CH9, DO = 0x0200 before: during 0x0200, after 0x0100\b'
+        - '\[running during the stall: 1, pc 0\]'
+        - 'P16 shift 0 to CH10 and 1 to CH11, high CH10, low CH11: DO = 0x0c00\b'
+        - '\[4\] the output path: OFIFO, X and their counts\b'
+        - 'P20 words written until OFULL, OAUTO = 0, IFIFO off: 8\b'
+        - 'P20 words written until OFULL, OAUTO = 0, IFIFO on: 4\b'
+        - 'P20 one word, OAUTO = 1, OLIMIT = 8, no shift: OEMPTY = 1, X = 0x44332211\b'
+        - 'P20 one word, OAUTO = 1, OLIMIT = 0, no shift: OEMPTY = 1, X = 0x44332211\b'
+        - 'P20 count emptied on an empty OFIFO, then a word: X = 0x00443322 before it, 0x88776655 after, OEMPTY = 1\b'
+        - 'P20 1 word\(s\) before the start: OEMPTY = 1, X = 0x44332211\b'
+        - 'P20 then a first shift of 8: DO = 0x1100, X = 0x00443322, OEMPTY = 1, OUF = 0\b'
+        - 'P20 2 word\(s\) before the start: OEMPTY = 0, X = 0x44332211\b'
+        - 'P20 then a first shift of 8: DO = 0x1100, X = 0x88776655, OEMPTY = 1, OUF = 0\b'
+        - 'P20 OLIMIT = 0, after 3 shifts of 8: X = 0x00000044\b'
+        - 'P20 OLIMIT = 0, after 4 shifts of 8: X = 0x88776655\b'
+        - 'P12 set X = 0x1234 between two shifts of 8, pop every 16: X = 0x00000012\b'
+        - 'P12 set XL = 0x1234 between two shifts of 8, pop every 16: X = 0x00004412\b'
+        - 'P12 set XH = 0x1234 between two shifts of 8, pop every 16: X = 0x00123433\b'
+        - 'P19 pop 0x80000000 with OSHIFT = 4, then a shift of 1: X = 0x04000000\b'
+        - '\[5\] operations: half registers, 16 bits next to 32, NOP, ACCUM, REV\b'
+        - 'P27 set XL = XL \+ 0x0001, X = 0x1234ffff: X = 0x12340000, Y = 0x00000000, A = 0x0000, B = 0x0000\b'
+        - 'P27 set XL = XL \+ 0xffff, X = 0x12340000: X = 0x1234ffff, Y = 0x00000000, A = 0x0000, B = 0x0000\b'
+        - 'P27 set XH = XH \+ 0x0001, X = 0xffff1234: X = 0x00001234, Y = 0x00000000, A = 0x0000, B = 0x0000\b'
+        - 'P27 set XH = XH \+ 0xffff, X = 0x00005678: X = 0xffff5678, Y = 0x00000000, A = 0x0000, B = 0x0000\b'
+        - 'P27 set XL = XL & 0x0f0f, X = 0x12345678: X = 0x12340608, Y = 0x00000000, A = 0x0000, B = 0x0000\b'
+        - 'P27 set XH = XH & 0x0f0f, X = 0x12345678: X = 0x02045678, Y = 0x00000000, A = 0x0000, B = 0x0000\b'
+        - 'P27 set XH = XH \^ 0x00ff, X = 0x12345678: X = 0x12cb5678, Y = 0x00000000, A = 0x0000, B = 0x0000\b'
+        - 'P27 set XH = XH \| 0x8000, X = 0x12345678: X = 0x92345678, Y = 0x00000000, A = 0x0000, B = 0x0000\b'
+        - 'P27 set XL = XL << 4, X = 0x12345678: X = 0x12346780, Y = 0x00000000, A = 0x0000, B = 0x0000\b'
+        - 'P27 set XL = XL >> 4, X = 0x12345678: X = 0x12340567, Y = 0x00000000, A = 0x0000, B = 0x0000\b'
+        - 'P27 set XH = XH << 4, X = 0x12345678: X = 0x23405678, Y = 0x00000000, A = 0x0000, B = 0x0000\b'
+        - 'P27 set XH = XH >> 4, X = 0x12345678: X = 0x01235678, Y = 0x00000000, A = 0x0000, B = 0x0000\b'
+        - 'P27 set X = XH \+ 0, X = 0x12345678: X = 0x00001234, Y = 0x00000000, A = 0x0000, B = 0x0000\b'
+        - 'P27 set X = XL \+ 0, X = 0x12345678: X = 0x00005678, Y = 0x00000000, A = 0x0000, B = 0x0000\b'
+        - 'P27 set X = XH \+ 0xffff, X = 0x12345678: X = 0x00001233, Y = 0x00000000, A = 0x0000, B = 0x0000\b'
+        - 'P27 set XL = Y \+ 0, X = 0x11111111, Y = 0x12345678: X = 0x11115678, Y = 0x12345678, A = 0x0000, B = 0x0000\b'
+        - 'P27 set XH = Y \+ 0, X = 0x11111111, Y = 0x12345678: X = 0x56781111, Y = 0x12345678, A = 0x0000, B = 0x0000\b'
+        - 'P27 set XH = X \+ 0x0001, X = 0x1234ffff: X = 0x0000ffff, Y = 0x00000000, A = 0x0000, B = 0x0000\b'
+        - 'P27 set A = XH \+ 0, X = 0x12345678: X = 0x12345678, Y = 0x00000000, A = 0x1234, B = 0x0000\b'
+        - 'P27 set XH = A \+ 0, X = 0x12345678, A = 0xbeef: X = 0xbeef5678, Y = 0x00000000, A = 0xbeef, B = 0x0000\b'
+        - 'P27 set XL = B \^ 0, X = 0x12345678, B = 0xbeef: X = 0x1234beef, Y = 0x00000000, A = 0x0000, B = 0xbeef\b'
+        - 'P27 set XL = XH \+ 0, X = 0x12345678: X = 0x12341234, Y = 0x00000000, A = 0x0000, B = 0x0000\b'
+        - 'P27 set YL = YL \+ 0x0001, Y = 0x1234ffff: X = 0x00000000, Y = 0x12340000, A = 0x0000, B = 0x0000\b'
+        - 'P27 set YH = YH >> 4, Y = 0x12345678: X = 0x00000000, Y = 0x01235678, A = 0x0000, B = 0x0000\b'
+        - 'P28 set A = X \+ 0, X = 0x12345678: X = 0x12345678, Y = 0x00000000, A = 0x5678, B = 0x0000\b'
+        - 'P28 set B = Y \^ 0x00ff, Y = 0x12345678: X = 0x00000000, Y = 0x12345678, A = 0x0000, B = 0x5687\b'
+        - 'P28 set A = X >> 16, X = 0x12345678: X = 0x12345678, Y = 0x00000000, A = 0x1234, B = 0x0000\b'
+        - 'P28 set B = Y >> 4, Y = 0x12345678: X = 0x00000000, Y = 0x12345678, A = 0x0000, B = 0x4567\b'
+        - 'P28 set A = X & 0x0f0f, X = 0x12345678: X = 0x12345678, Y = 0x00000000, A = 0x0608, B = 0x0000\b'
+        - 'P10 set X = Y nop 0x3333, X = 0x11111111, Y = 0x22222222: X = 0x22222222, Y = 0x22222222, A = 0x0000, B = 0x0000\b'
+        - 'P10 set A = B nop 0x3333, A = 0x1111, B = 0x2222: X = 0x00000000, Y = 0x00000000, A = 0x2222, B = 0x2222\b'
+        - 'P10 set X = Y rev32 0, Y = 0x12345678: X = 0x1e6a2c48, Y = 0x12345678, A = 0x0000, B = 0x0000\b'
+        - 'P10 set X = Y rev32 0xffff, Y = 0x12345678: X = 0x1e6a2c48, Y = 0x12345678, A = 0x0000, B = 0x0000\b'
+        - 'P10 set X = Y rev16 0, Y = 0x12345678: X = 0x2c481e6a, Y = 0x12345678, A = 0x0000, B = 0x0000\b'
+        - 'P10 set X = Y rev8 0, Y = 0x12345678: X = 0x482c6a1e, Y = 0x12345678, A = 0x0000, B = 0x0000\b'
+        - 'P10 set A = B rev16 0, B = 0x1234: X = 0x00000000, Y = 0x00000000, A = 0x2c48, B = 0x1234\b'
+        - 'P10 set A = B rev8 0, B = 0x1234: X = 0x00000000, Y = 0x00000000, A = 0x482c, B = 0x1234\b'
+        - 'P10 set A = B rev32 0, B = 0x1234: X = 0x00000000, Y = 0x00000000, A = 0x0000, B = 0x1234\b'
+        - 'P10 set X = Y accum 0x0001, X = 0x00010000, Y = 0x00000100: X = 0x00010100, Y = 0x00000100, A = 0x0000, B = 0x0000\b'
+        - 'P10 set X = Y accum 0x0000, X = 0x00010000, Y = 0x00000100: X = 0x00010100, Y = 0x00000100, A = 0x0000, B = 0x0000\b'
+        - 'P10 set X = Y accum 0xffff, X = 0x00010000, Y = 0x00000100: X = 0x00010100, Y = 0x00000100, A = 0x0000, B = 0x0000\b'
+        - 'P10 set X = X accum 0x0001, X = 0x00000005: X = 0x0000000a, Y = 0x00000000, A = 0x0000, B = 0x0000\b'
+        - 'P10 set X = Y accum 0x0000, X = 0x00000003, Y = 0x0f0f0f0f: X = 0x0f0f0f12, Y = 0x0f0f0f0f, A = 0x0000, B = 0x0000\b'
+        - 'P10 set A = B accum 0x0001, A = 0x0100, B = 0x0010: X = 0x00000000, Y = 0x00000000, A = 0x0110, B = 0x0010\b'
+        - 'P10 set X = ZERO accum 0x0007, X = 0x00000100: X = 0x00000100, Y = 0x00000000, A = 0x0000, B = 0x0000\b'
+        - 'P10 set X = Y accum 0x0001 twice, X = 0x00010000, Y = 0x00000100: X = 0x00010200, Y = 0x00000100, A = 0x0000, B = 0x0000\b'
+        - 'P10 set X = Y accum 0, X = 0xffffffff, Y = 0x00000002: X = 0x00000001, Y = 0x00000002, A = 0x0000, B = 0x0000\b'
+        - 'P10 set X = A accum 0, X = 0xffff0000, A = 0xffff: X = 0xffffffff, Y = 0x00000000, A = 0xffff, B = 0x0000\b'
+        - 'P10 set A = X accum 0, X = 0x0001ffff, A = 0x0001: X = 0x0001ffff, Y = 0x00000000, A = 0x0000, B = 0x0000\b'
+        - 'P10 set XL = YL accum 0, X = 0x1234ffff, Y = 0x00000001: X = 0x12340000, Y = 0x00000001, A = 0x0000, B = 0x0000\b'
+        - 'P29 jmp XL != ZERO with decrement, X = 0x12340000: X = 0x12340000, Y = 0x00000000, A = 0x0000, B = 0x0000\b'
+        - 'P29 jmp XH != ZERO with decrement, X = 0x00005678: X = 0x00005678, Y = 0x00000000, A = 0x0000, B = 0x0000\b'
+        - 'P29 jmp XL != ZERO with decrement, else B = 1, X = 0x12340005: X = 0x12340005, Y = 0x00000000, A = 0x0000, B = 0x0000\b'
+        - 'P29 jmp XL != ZERO with decrement, else B = 1, X = 0x12340000: X = 0x12340000, Y = 0x00000000, A = 0x0000, B = 0x0001\b'
+        - 'P29 jmp YH == ZERO with decrement, else B = 1, Y = 0x00005678: X = 0x00000000, Y = 0x00005678, A = 0x0000, B = 0x0000\b'
+        - 'P29 jmp X != ZERO with decrement, else B = 1, X = 0x00010000: X = 0x00010000, Y = 0x00000000, A = 0x0000, B = 0x0000\b'
+        - 'P29 jmp Y == ZERO with decrement, else B = 1, Y = 0x00000000: X = 0x00000000, Y = 0x00000000, A = 0x0000, B = 0x0000\b'
+        - 'P29 equal bits, X = 0x12341234, Y = 0x00001234, A = 0x1234: X = 0x12341234, Y = 0x00001234, A = 0x1234, B = 0x007f\b'
+        - 'P29 equal bits, X = 0x56781234, Y = 0x00005678, A = 0x1234: X = 0x56781234, Y = 0x00005678, A = 0x1234, B = 0x0052\b'
+        - 'P29 bits not taken, X = 0xffff0001, Y = 0x00010000, A = 0x0002: X = 0xffff0001, Y = 0x00010000, A = 0x0002, B = 0x0004\b'
+        - '\[6\] fetch from a bus address\b'
+        - 'P5 JMP_TCM20 on core 2, 0x11 at TCM\[20\], 0x33 at TCM\[52\], 0x22 at its word 4: B = 0x0033, PC = 21, error 0, tcm 0\b'
+        - 'P5 JMP_TCM52 on core 2, 0x11 at TCM\[20\], 0x33 at TCM\[52\], 0x22 at its word 4: B = 0x0011, PC = 53, error 0, tcm 0\b'
+        - 'B5 JMP_X with X = 20 on core 2, the same marks: B = 0x0033, PC = 21, error 0, tcm 0\b'
+        - 'B5 JMP_X with X = 52 on core 2, the same marks: B = 0x0011, PC = 53, error 0, tcm 0\b'
+        - 'B5 PC of core 2 in the TCM after the load and after 1, 2, 3 steps: 0 0 1 2, X = 1\b'
+        - 'B5 LDM of PC2 at TCM word 1, then a loop on word 2: X = 1, PC = 2\b'
+        - 'B6 a RAM program ending in JMP_TCMn to END0: ended, A = 0x005a, error 0\b'
+        - 'B5 LDM of PC2 at RAM word 1: Y = word 0 \+4, X = word 0 \+0, PC at the end = 3\b'
+        - 'B5 PC the CPU reads during a RAM loop of 2 words: word 0 \+0 \.\. word 0 \+4\b'
+        - 'B6 END0 = bits 9\.\.2 of the address of RAM word 1: timeout, A = 3\b'
+        - 'B6 END0 = bits 7\.\.0 of the address of RAM word 1: timeout, A = 3\b'
+        - 'B6 REP = 2, the RAM program adds 1 to B: ended, B = 3\b'
+        - 'B1 RAM0 loop SET; JMP_X, PSC = 0: period (?:15999|1600[01])m\b'
+        - 'B1 RAM0 loop SET; JMP_X, PSC = 1: period (?:7999|800[01])m\b'
+        - 'B1 RAM0 loop SET; JMP_X, PSC = 3: period (?:3999|400[01])m\b'
+        - 'B1 RAM0 loop SET; JMP_X while the HCPU copies in RAM0: period (?:15999|1600[01])m \.\. (?:15999|1600[01])m\b'
+        - 'B14 RAM0 loop SET; JMP_X while a DMA channel copies in RAM0: period (?:15999|1600[01])m \.\. (?:15999|1600[01])m\b'
+        - 'B14 DMA in RAM0, loop in RAM0: [1-9]\d{2,} copies of 4096 words in the windows, [1-9]\d{2,}m hclk a word, alone [1-9]\d{2,}m, right 1\b'
+        - 'B1 RAM0 loop SET; SET; JMP_X: period (?:23999|2400[01])m\b'
+        - 'B1 RAM0 loop SET; JMP -1: period (?:15999|1600[01])m\b'
+        - 'B2 RAM0 loop SET; WAIT dly 20; JMP_X: period (?:36999|3700[01])m\b'
+        - 'B3 round of SET, JMP_X in the TCM and JMP_TCM2 in RAM0: period (?:9999|1000[01])m\b'
+        - 'B2 core 1 RAM loop SET; JMP_X, core 2 not running: period (?:15999|1600[01])m\b'
+        - 'B2 core 1 RAM loop SET; JMP_X, core 2 in a long WAIT in RAM: period (?:15999|1600[01])m\b'
+        - 'B2 core 1 RAM loop SET; JMP_X, core 2 in a RAM loop: period (?:15999|1600[01])m\b'
+        - 'B7 JMP_X to the address of RAM word 0 \+ 2: ended, A = 0x005a, error 0\b'
+        - 'B7 eight zero words, then SET A = 0x5a and the return: ended, A = 0x005a, error 0\b'
+        - 'B8 SET A = FIFO in RAM, OBLOCK, OFIFO empty: running 1 at word 0 \+0; a word 0x1234: ended, A = 0x1234\b'
+        - 'B13 IBLOCK, PULL8 loop in the TCM, 20 us after the start: B = 10, running 1, PC = 1\b'
+        - 'B13 IBLOCK, PULL8 loop in the TCM, stop: running 0, PC = 1; start: B = 10, PC = 1\b'
+        - 'B13 IBLOCK, PULL8 loop in the TCM, a read, another read: B = 12 14; stop, read until empty: 5 words, IOF 0\b'
+        - 'B13 IBLOCK, PULL8 loop in RAM0, 20 us after the start: B = 10, running 1, PC = word 0 \+4\b'
+        - 'B13 IBLOCK, PULL8 loop in RAM0, stop: running 0, PC = word 0 \+4; start: B = 10, PC = word 0 \+4\b'
+        - 'B13 IBLOCK, PULL8 loop in RAM0, a read, another read: B = 12 14; stop, read until empty: 5 words, IOF 0\b'
+        - 'B13 OBLOCK, PUSH8 loop in the TCM, 20 us after the start: B = 0, running 1, PC = 1\b'
+        - 'B13 OBLOCK, PUSH8 loop in the TCM, stop: running 0, PC = 1; start: B = 0, PC = 1\b'
+        - 'B13 OBLOCK, PUSH8 loop in the TCM, a word each: B = 1 2 3, DO = 0xa500 0x3c00 0x9600, X = 0x00ccddee\b'
+        - 'B13 OBLOCK, PUSH8 loop in RAM0, 20 us after the start: B = 0, running 1, PC = word 0 \+4\b'
+        - 'B13 OBLOCK, PUSH8 loop in RAM0, stop: running 0, PC = word 0 \+4; start: B = 0, PC = word 0 \+4\b'
+        - 'B13 OBLOCK, PUSH8 loop in RAM0, a word each: B = 1 2 3, DO = 0xa500 0x3c00 0x9600, X = 0x00ccddee\b'
+        - 'B12 RAM words 1\.\.3 rewritten during a stall on word 0: ended, A = 0x0222\b'
+        - 'B12 TCM words 1\.\.3 rewritten during a stall on word 0: ended, A = 0x0222\b'
+        - 'B12 the last two TCM words through their bus address, SET A = 0x5a and the return: ended, A = 0x005a, error 0\b'
+        - 'B12 B \|= 0x77 after JMP_X in the TCM, B \|= 0x100 after JMP_TCMn in RAM: ended, A = 0x0001, B = 0x0000\b'
+        - 'B9 a static uint32_t array is in RAM0, a static const one in flash\b'
+        - 'B9 fetch from RAM0: ended, A = 0x005a, error 0\b'
+        - 'B9 fetch from RAM1: ended, A = 0x005a, error 0\b'
+        - 'B9 RAM1 loop SET; JMP_X: period (?:11999|1200[01])m\b'
+        - 'B14 RAM1 loop SET; JMP_X while a DMA channel copies in RAM1: period (?:11999|1200[01])m \.\. (?:11999|1200[01])m\b'
+        - 'B14 DMA in RAM1, loop in RAM1: [1-9]\d{2,} copies of 4096 words in the windows, [1-9]\d{2,}m hclk a word, alone [1-9]\d{2,}m, right 1\b'
+        - 'B14 RAM1 loop SET; JMP_X while a DMA channel copies in RAM0: period (?:11999|1200[01])m \.\. (?:11999|1200[01])m\b'
+        - 'B14 DMA in RAM0, loop in RAM1: [1-9]\d{2,} copies of 4096 words in the windows, [1-9]\d{2,}m hclk a word, alone [1-9]\d{2,}m, right 1\b'
+        - 'B9 fetch from RAM2: ended, A = 0x005a, error 0\b'
+        - 'B9 RAM2 loop SET; JMP_X: period (?:11999|1200[01])m\b'
+        - 'B9 fetch from PSRAM after a clean of the D-cache: aborted, A = 0x0000, error 1\b'
+        - 'B11 fetch from flash \(XIP\): aborted, A = 0x0000, error 1\b'
+        - 'B9 fetch from the own TCM through its bus address: ended, A = 0x005a, error 0\b'
+        - 'B7 JMP_X to 0x20100000, no memory: PC after it 0x00000002, after a step 0x20100000, error 1\b'
+        - 'B15 load of reload\.ptm while it runs from RAM, then a start, 256 times: PC in RAM 256, load failed 0, no count after it 0\b'
+        - 'B10 stop in a RAM loop: PC = word 0 \+[04], the same while stopped 1; start again: Y counts on 1\b'
+        - 'B10 CoreReset in a RAM loop: running 0, PC = 0, X = 0, Y = 0\b'
+        - 'B10 stop and start, 256 trials from a module reset: no count after the start in 0\b'
+        - 'B10 stop, CoreReset and start, 256 trials from a module reset: no count after the start in 0\b'
+        - 'B10 CoreReset while running and start, 16 trials from a module reset: no count after the start in (?:[1-9]|1[0-6])\b'
+        - '\bdone\b'
