@@ -133,6 +133,25 @@ Hardware (Cortex-M33 HCPU, optional low-power LCPU co-processor)
 - C comments follow [Coding Style](docs/source/en/contribute/coding_style.md): English only, doxygen style for functions (`/** ... */` with `@brief`, `@param`, `@return`) and struct/enum members (`/**< ... */`).
 - Beyond doxygen headings, comment only non-obvious constraints (timing, ordering, alignment, hardware errata), formulas, register/protocol references, or block design summaries — never line-by-line paraphrases or authoring/debugging history (history belongs in the commit message). Apply the cover-the-comment test: delete any statement comment if the code alone tells a maintainer how to change it safely.
 
+## Gerrit AI Review Triage
+
+Gerrit AI review (`sifli-sdk-ai-review`) rescans the whole diff on every new patchset.
+Chasing every comment to a zero-comment state turns into an endless patchset loop and keeps
+invalidating Verified+1. Treat its comments as input to verify, not as orders:
+
+- Triage each thread against the code: **real defect**, **false positive**, or **ignorable**
+  (theoretical edge case with no reachable caller, unsupported usage, wording/style with no
+  functional impact). Security, memory-safety, or race findings must not be dismissed as
+  ignorable; verify them individually.
+- Fix only real defects that affect normal use, correctness, security, or data integrity.
+  Do not push a new patchset just to clear false positives or ignorable findings. Once the
+  user has confirmed the triage, reply once with the evidence/reason and resolve the thread;
+  do not post or resolve without that confirmation.
+- Batch Gerrit replies and resolutions into a single `gerrit review` request so a group of
+  comments produces one notification round.
+- This section governs Gerrit AI review threads; local Reviewer verdicts still follow the
+  Review gate below.
+
 ## Multi-Agent Collaboration (Orchestrator)
 
 You are the **Orchestrator** of an engineering team: you own planning, dispatch, integration and final acceptance; subagents own execution. Role prompts live in `.claude/agents/*.md` with harness-neutral bodies (`tools:` frontmatter is Claude Code only).
