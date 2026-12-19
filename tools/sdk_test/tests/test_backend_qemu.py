@@ -25,7 +25,7 @@ from _support import SdkTestCase  # noqa: F401  (also fixes sys.path)
 from sdk_test.backends.qemu import DEFAULT_CPU
 from sdk_test.backends.qemu import DEFAULT_MACHINE
 from sdk_test.backends.qemu import ELF_NAME
-from sdk_test.backends.qemu import ENV_QEMU_EXE
+from sdk_test.backends.qemu import ENV_QEMU_ROOT
 from sdk_test.backends.qemu import QemuBackend
 from sdk_test.backends.qemu import QemuConsole
 from sdk_test.backends.qemu import QemuSession
@@ -86,36 +86,136 @@ def make_instance() -> TestInstance:
 
 
 class TestFindQemu(SdkTestCase):
+    def _write_exe(self, rel: str) -> str:
+        path = self.write(rel, "")
+        if os.name != "nt":
+            os.chmod(path, 0o755)
+        return path
+
     def test_an_explicit_missing_path_names_the_variable(self):
         with self.assertRaises(BackendError) as caught:
             find_qemu(self.root + "/no-such-qemu")
         self.assertIn("not found", str(caught.exception))
 
     def test_an_explicit_existing_path_wins(self):
-        path = self.write("tools/qemu-system-arm.exe", "")
-        self.assertEqual(find_qemu(path), path)
+        path = self._write_exe("tools/qemu-system-arm.exe")
+        self.assertEqual(find_qemu(path), os.path.abspath(path))
 
     def test_the_environment_variable_is_honoured(self):
-        path = self.write("tools/fake-qemu", "")
-        previous = os.environ.get(ENV_QEMU_EXE)
-        os.environ[ENV_QEMU_EXE] = path
+        path = self._write_exe("tools/fake-qemu")
+        previous = os.environ.get(ENV_QEMU_ROOT)
+        os.environ[ENV_QEMU_ROOT] = path
         self.addCleanup(
-            lambda: os.environ.pop(ENV_QEMU_EXE, None)
+            lambda: os.environ.pop(ENV_QEMU_ROOT, None)
             if previous is None
-            else os.environ.__setitem__(ENV_QEMU_EXE, previous)
+            else os.environ.__setitem__(ENV_QEMU_ROOT, previous)
         )
-        self.assertEqual(find_qemu(), path)
+        self.assertEqual(find_qemu(), os.path.abspath(path))
 
     def test_a_bad_environment_value_is_reported(self):
-        previous = os.environ.get(ENV_QEMU_EXE)
-        os.environ[ENV_QEMU_EXE] = self.root + "/absent"
+        previous = os.environ.get(ENV_QEMU_ROOT)
+        os.environ[ENV_QEMU_ROOT] = self.root + "/absent"
         self.addCleanup(
-            lambda: os.environ.pop(ENV_QEMU_EXE, None)
+            lambda: os.environ.pop(ENV_QEMU_ROOT, None)
             if previous is None
-            else os.environ.__setitem__(ENV_QEMU_EXE, previous)
+            else os.environ.__setitem__(ENV_QEMU_ROOT, previous)
         )
         with self.assertRaises(BackendError):
             find_qemu()
+
+
+class TestFindQemuRoot(SdkTestCase):
+    def _make_install(self) -> str:
+        root = self.mkdir("qemu-root")
+        os.makedirs(os.path.join(root, "bin"), exist_ok=True)
+        exe = os.path.join(root, "bin", "qemu-system-arm.exe")
+        with open(exe, "w", encoding="utf-8") as handle:
+            handle.write("")
+        if os.name != "nt":
+            os.chmod(exe, 0o755)
+        return root
+
+    def _with_env(self, value):
+        previous = os.environ.get(ENV_QEMU_ROOT)
+        os.environ[ENV_QEMU_ROOT] = value
+
+        def restore():
+            if previous is None:
+                os.environ.pop(ENV_QEMU_ROOT, None)
+            else:
+                os.environ[ENV_QEMU_ROOT] = previous
+
+        self.addCleanup(restore)
+
+    def test_environment_variable_is_install_root(self):
+        root = self._make_install()
+        self._with_env(root)
+        found = find_qemu()
+        self.assertEqual(found, os.path.join(root, "bin", "qemu-system-arm.exe"))
+        self.assertTrue(os.path.isabs(found))
+
+    def test_bin_directory_and_file_are_accepted_too(self):
+        root = self._make_install()
+        expected = os.path.join(root, "bin", "qemu-system-arm.exe")
+        self._with_env(os.path.join(root, "bin"))
+        self.assertEqual(find_qemu(), expected)
+        self._with_env(expected)
+        self.assertEqual(find_qemu(), expected)
+
+    def test_relative_install_paths_resolve_to_absolute_paths(self):
+        original_cwd = os.getcwd()
+        self.addCleanup(os.chdir, original_cwd)
+        os.chdir(self.root)
+        root = self._make_install()
+        expected = os.path.join(root, "bin", "qemu-system-arm.exe")
+        rel_root = os.path.relpath(root)
+        rel_bin = os.path.relpath(os.path.join(root, "bin"))
+        rel_exe = os.path.relpath(expected)
+        for value in (rel_root, rel_bin, rel_exe):
+            self._with_env(value)
+            found = find_qemu()
+            self.assertTrue(os.path.isabs(found), value)
+            self.assertEqual(found, expected)
+            os.chdir(self.mkdir("other-cwd"))
+            self.assertTrue(os.path.isfile(found))
+            os.chdir(self.root)
+        self.assertEqual(find_qemu(rel_exe), expected)
+
+    @unittest.skipIf(os.name == "nt", "POSIX execute bits are not modelled on Windows")
+    def test_non_executable_candidate_is_skipped_on_posix(self):
+        root = self.mkdir("qemu-root")
+        bin_dir = os.path.join(root, "bin")
+        os.makedirs(bin_dir, exist_ok=True)
+        exe = os.path.join(bin_dir, "qemu-system-arm.exe")
+        plain = os.path.join(bin_dir, "qemu-system-arm")
+        for path in (exe, plain):
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("")
+        os.chmod(exe, 0o644)
+        os.chmod(plain, 0o755)
+        self._with_env(root)
+        self.assertEqual(find_qemu(), os.path.abspath(plain))
+
+    @unittest.skipIf(os.name == "nt", "POSIX execute bits are not modelled on Windows")
+    def test_only_non_executable_candidates_are_an_error(self):
+        root = self.mkdir("qemu-root")
+        bin_dir = os.path.join(root, "bin")
+        os.makedirs(bin_dir, exist_ok=True)
+        exe = os.path.join(bin_dir, "qemu-system-arm.exe")
+        with open(exe, "w", encoding="utf-8") as handle:
+            handle.write("")
+        os.chmod(exe, 0o644)
+        self._with_env(root)
+        with self.assertRaises(BackendError) as caught:
+            find_qemu()
+        self.assertIn("bin/qemu-system-arm", str(caught.exception))
+
+    def test_directory_without_binary_is_an_error(self):
+        empty = self.mkdir("empty-qemu-root")
+        self._with_env(empty)
+        with self.assertRaises(BackendError) as caught:
+            find_qemu()
+        self.assertIn("bin/qemu-system-arm", str(caught.exception))
 
 
 class TestCommand(SdkTestCase):

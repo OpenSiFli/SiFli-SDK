@@ -7,8 +7,16 @@ REM Usage: qemu_debug.bat <path	o\main.elf>
 REM   default ELF: ..\..\example\qemu\hello_qemu\project\build_qemu_sf32lb52x_hcpu\main.elf
 
 setlocal
-if defined SIFLI_QEMU_EXE (
-    set QEMU=%SIFLI_QEMU_EXE%
+REM SIFLI_QEMU_ROOT names the QEMU install directory (bin\qemu-system-arm.exe
+REM is resolved under it). A bin directory or an executable path still work.
+if defined SIFLI_QEMU_ROOT (
+    if exist "%SIFLI_QEMU_ROOT%\bin\qemu-system-arm.exe" (
+        set QEMU=%SIFLI_QEMU_ROOT%\bin\qemu-system-arm.exe
+    ) else if exist "%SIFLI_QEMU_ROOT%\qemu-system-arm.exe" (
+        set QEMU=%SIFLI_QEMU_ROOT%\qemu-system-arm.exe
+    ) else (
+        set QEMU=%SIFLI_QEMU_ROOT%
+    )
 ) else (
     set QEMU=qemu-system-arm
 )

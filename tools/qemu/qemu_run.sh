@@ -8,7 +8,8 @@
 # -display and -monitor are off so that stdio carries the console and nothing
 # else; semihosting is not used -- its SYS_READC blocks the vCPU.
 # QEMU version tested: 9.x / 11.x (machine map may differ per version).
-# SIFLI_QEMU_EXE names the binary when it is not on PATH.
+# SIFLI_QEMU_ROOT names the QEMU install directory (bin/qemu-system-arm is
+# resolved under it); a bin directory or an executable path still work.
 
 ELF="${1:-../../example/qemu/hello_qemu/project/build_qemu_sf32lb52x_hcpu/main.elf}"
 
@@ -18,6 +19,17 @@ if [ ! -f "$ELF" ]; then
     exit 1
 fi
 
-exec "${SIFLI_QEMU_EXE:-qemu-system-arm}" -machine mps2-an505 -cpu cortex-m33 \
+QEMU="qemu-system-arm"
+if [ -n "${SIFLI_QEMU_ROOT:-}" ]; then
+    if [ -x "$SIFLI_QEMU_ROOT/bin/qemu-system-arm" ]; then
+        QEMU="$SIFLI_QEMU_ROOT/bin/qemu-system-arm"
+    elif [ -x "$SIFLI_QEMU_ROOT/qemu-system-arm" ]; then
+        QEMU="$SIFLI_QEMU_ROOT/qemu-system-arm"
+    else
+        QEMU="$SIFLI_QEMU_ROOT"
+    fi
+fi
+
+exec "$QEMU" -machine mps2-an505 -cpu cortex-m33 \
     -display none -monitor none -serial stdio \
     -kernel "$ELF"

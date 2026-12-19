@@ -26,14 +26,34 @@ EXPECTED = [
     "Hello SiFli on QEMU!",  # application output
 ]
 
+def resolve_qemu_exe():
+    """Resolve SIFLI_QEMU_ROOT as an install directory (or bin dir / exe path)."""
+    value = os.environ.get("SIFLI_QEMU_ROOT")
+    if not value:
+        return "qemu-system-arm"
+    if os.path.isfile(value):
+        return value
+    for relative in (
+        os.path.join("bin", "qemu-system-arm.exe"),
+        os.path.join("bin", "qemu-system-arm"),
+        "qemu-system-arm.exe",
+        "qemu-system-arm",
+    ):
+        candidate = os.path.join(value, relative)
+        if os.path.isfile(candidate):
+            return candidate
+    return value
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("elf", nargs="?", default=DEFAULT_ELF)
     parser.add_argument("--timeout", type=float, default=20.0)
     args = parser.parse_args()
 
+    qemu_exe = resolve_qemu_exe()
     qemu_cmd = [
-        os.environ.get("SIFLI_QEMU_EXE", "qemu-system-arm"),
+        qemu_exe,
         "-machine", "mps2-an505",
         "-cpu", "cortex-m33",
         "-display", "none",

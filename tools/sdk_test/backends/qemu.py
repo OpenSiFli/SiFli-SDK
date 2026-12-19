@@ -45,8 +45,10 @@ DEFAULT_CPU = "cortex-m33"
 #: The ELF the build produces, relative to the build directory.
 ELF_NAME = "main.elf"
 
-#: Environment override for the emulator, for machines where it is not on PATH.
-ENV_QEMU_EXE = "SIFLI_QEMU_EXE"
+#: Where the QEMU install lives when ``SIFLI_QEMU_ROOT`` is not set. The
+#: variable names the install root (like ``--keil`` names a Keil root); the
+#: executable is ``<root>/bin/qemu-system-arm(.exe)``.
+ENV_QEMU_ROOT = "SIFLI_QEMU_ROOT"
 
 #: Where a QEMU install usually lands on Windows when it is not on PATH.
 _QEMU_CANDIDATES = (
@@ -56,33 +58,76 @@ _QEMU_CANDIDATES = (
 
 _QEMU_NAMES = ("qemu-system-arm", "qemu-system-arm.exe")
 
+#: Relative executable locations under a QEMU install root / ``bin`` directory.
+_ROOT_EXE_PATHS = (
+    ("bin", "qemu-system-arm.exe"),
+    ("bin", "qemu-system-arm"),
+    ("qemu-system-arm.exe",),
+    ("qemu-system-arm",),
+)
+
+
+def _is_executable(path: str) -> bool:
+    if not os.path.isfile(path):
+        return False
+    if os.name == "nt":
+        return True
+    return os.access(path, os.X_OK)
+
+
+def _executable_under(directory: str) -> Optional[str]:
+    for parts in _ROOT_EXE_PATHS:
+        candidate = os.path.abspath(os.path.join(directory, *parts))
+        if _is_executable(candidate):
+            return candidate
+    return None
+
 
 def find_qemu(explicit: Optional[str] = None) -> str:
-    """Locate ``qemu-system-arm``, or explain how to point at it."""
-    candidate = explicit or os.environ.get(ENV_QEMU_EXE)
+    """Locate ``qemu-system-arm``, or explain how to point at it.
+
+    ``SIFLI_QEMU_ROOT`` names the **QEMU install root** (for example
+    ``E:\\Tools\\qemu-sifli-windows-x86_64``); ``bin/qemu-system-arm(.exe)``
+    is resolved under it. A ``bin`` directory or the executable itself are also
+    accepted, so older settings keep working. Paths are returned absolute
+    because QEMU is started with a build-directory ``cwd``.
+    """
+    candidate = explicit or os.environ.get(ENV_QEMU_ROOT)
     if candidate:
-        if os.path.isfile(candidate):
-            return candidate
-        found = shutil.which(candidate)
+        path = os.path.expandvars(os.path.expanduser(candidate))
+        if _is_executable(path):
+            return os.path.abspath(path)
+        if os.path.isdir(path):
+            found = _executable_under(path)
+            if found:
+                return found
+            raise BackendError(
+                f'QEMU executable not found under "{candidate}": expected '
+                "bin/qemu-system-arm(.exe) (SIFLI_QEMU_ROOT is the QEMU install "
+                "directory)"
+            )
+        found = shutil.which(path)
         if found:
-            return found
+            return os.path.abspath(found)
         raise BackendError(
             f'QEMU executable not found: "{candidate}" '
-            f"(from {ENV_QEMU_EXE} or the backend argument)"
+            f"(from {ENV_QEMU_ROOT} or the backend argument; {ENV_QEMU_ROOT} is "
+            "the QEMU install directory containing bin/qemu-system-arm)"
         )
 
     for name in _QEMU_NAMES:
         found = shutil.which(name)
         if found:
-            return found
+            return os.path.abspath(found)
 
     for path in _QEMU_CANDIDATES:
-        if os.path.isfile(path):
-            return path
+        if _is_executable(path):
+            return os.path.abspath(path)
 
     raise BackendError(
         "Cannot find qemu-system-arm. Install QEMU, put it on PATH, or set "
-        f"{ENV_QEMU_EXE} to the executable."
+        f"{ENV_QEMU_ROOT} to the QEMU install directory (containing "
+        "bin/qemu-system-arm)."
     )
 
 
@@ -464,7 +509,7 @@ class QemuBackend(Backend):
                 bufsize=0,
                 cwd=build_dir,
             )
-        except FileNotFoundError as exc:
+        except OSError as exc:
             raise BackendError(f"Cannot start QEMU: {exc}") from exc
 
         console = QemuConsole(process)
