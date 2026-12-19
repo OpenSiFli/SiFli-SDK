@@ -38,6 +38,7 @@ from typing import Union
 from .lvgl_image import ROI
 from .lvgl_image import image_from_rgb_bytes
 from .lvgl_image import rgb565_le_to_rgb888
+from .simulator import is_timeout_error
 
 #: RT-Thread's default ``FINSH_CMD_SIZE`` is 80 bytes (including terminator).
 MAX_MSH_COMMAND_LEN = 78
@@ -311,14 +312,42 @@ class LvglSession:
         self.last_rotation: int = 0
         self._health_cursor = len(self._transcript())
         self._last_match_end_offset = 0
+        self._strict_pending: Optional[Tuple[int, re.Pattern]] = None
 
     # -- low-level buffer & health monitoring --------------------------------
 
     def _transcript(self) -> str:
         return getattr(self.dut, "_buffer", "")
 
-    def _pull(self, timeout: float) -> str:
-        chunk = self.dut.read(timeout)
+    def _synchronize_after_strict_timeout(self) -> None:
+        pending = self._strict_pending
+        if pending is None:
+            return
+        start_offset, end_re = pending
+        deadline = time.monotonic() + max(0.0, self.probe_timeout)
+        while True:
+            segment = self._transcript()[start_offset:]
+            if end_re.search(segment) or _IN_ERR_RE.search(segment):
+                self._strict_pending = None
+                return
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(
+                    "Previous strict command timed out and its response did not "
+                    "finish; the firmware console is out of sync"
+                )
+            self._pull(
+                min(0.2, remaining),
+                request_timeout=max(0.001, remaining),
+            )
+
+    def _pull(
+        self, timeout: float, request_timeout: Optional[float] = None
+    ) -> str:
+        if request_timeout is None:
+            chunk = self.dut.read(timeout)
+        else:
+            chunk = self.dut.read(timeout, request_timeout=request_timeout)
         self.check_health()
         return chunk
 
@@ -349,8 +378,11 @@ class LvglSession:
         start_offset: int,
         end_regex: re.Pattern,
         timeout: float,
+        deadline: Optional[float] = None,
     ) -> Optional[Tuple[str, re.Match]]:
-        deadline = time.monotonic() + max(0.0, timeout)
+        end = time.monotonic() + max(0.0, timeout)
+        if deadline is not None:
+            end = min(end, deadline)
         while True:
             self.check_health()
             buf = self._transcript()
@@ -368,10 +400,15 @@ class LvglSession:
                     self.dut._cursor = max(self.dut._cursor, abs_end)
                 return segment[: match.end()], match
 
-            remaining = deadline - time.monotonic()
+            remaining = end - time.monotonic()
             if remaining <= 0:
                 return None
-            self._pull(min(0.2, remaining))
+            request_timeout = (
+                max(0.001, deadline - time.monotonic())
+                if deadline is not None
+                else None
+            )
+            self._pull(min(0.2, remaining), request_timeout=request_timeout)
 
     def _recover_wedged_board(self, cmd: str, tail: str) -> None:
         reset_note = ""
@@ -395,6 +432,7 @@ class LvglSession:
         *,
         timeout: Optional[float] = None,
         idempotent: bool = True,
+        strict_timeout: bool = False,
     ) -> Tuple[str, re.Match]:
         """Send ``cmd`` with two-phase bare ``\\r`` timeout recovery.
 
@@ -414,13 +452,33 @@ class LvglSession:
         budget = float(timeout if timeout is not None else self.command_timeout)
         end_re = re.compile(end_pattern) if isinstance(end_pattern, str) else end_pattern
 
+        if self._strict_pending is not None:
+            self._synchronize_after_strict_timeout()
         self.check_health()
         start_offset = len(self._transcript())
-        self.dut.send_line(cmd)
+        deadline = time.monotonic() + budget if strict_timeout else None
+        try:
+            if deadline is not None:
+                send_timeout = max(0.001, deadline - time.monotonic())
+                self.dut.send_line(cmd, request_timeout=send_timeout)
+            else:
+                self.dut.send_line(cmd)
 
-        found = self._wait_slice(start_offset, end_re, budget)
+            found = self._wait_slice(
+                start_offset, end_re, budget, deadline=deadline
+            )
+        except BaseException as exc:
+            if strict_timeout and is_timeout_error(exc):
+                self._strict_pending = (start_offset, end_re)
+            raise
         if found is not None:
             return found
+        if strict_timeout:
+            self._strict_pending = (start_offset, end_re)
+            raise TimeoutError(
+                f"Timed out waiting for /{end_re.pattern}/ after `{cmd}` "
+                f"within {budget:.1f}s"
+            )
 
         # Phase 1: bare `\r` probe -- do NOT re-send `cmd` yet!
         probe_offset = len(self._transcript())
@@ -784,6 +842,7 @@ class LvglSession:
         *,
         save_as: Optional[str] = None,
         timeout: float = 20.0,
+        strict_timeout: bool = False,
     ):
         """Capture full screen or ``roi`` and return a ``PIL.Image.Image`` (or :class:`RgbImage`)."""
         if roi is None:
@@ -795,7 +854,12 @@ class LvglSession:
                 rx, ry, rw, rh = (int(roi[0]), int(roi[1]), int(roi[2]), int(roi[3]))
             cmd = f"ui_snap {rx} {ry} {rw} {rh}"
 
-        segment, end_match = self._execute_command(cmd, _SNAP_END_RE, timeout=timeout)
+        segment, end_match = self._execute_command(
+            cmd,
+            _SNAP_END_RE,
+            timeout=timeout,
+            strict_timeout=strict_timeout,
+        )
         exp_enc_bytes = int(end_match.group(1))
         exp_crc32 = int(end_match.group(2), 16)
 

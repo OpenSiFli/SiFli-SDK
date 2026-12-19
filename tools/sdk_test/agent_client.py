@@ -319,26 +319,46 @@ class LabAgentClient:
         )
 
     def console_read(
-        self, testbed_id: str, cursor: int, timeout: float, stream: str = "dut"
+        self,
+        testbed_id: str,
+        cursor: int,
+        timeout: float,
+        stream: str = "dut",
+        request_timeout: Optional[float] = None,
     ) -> Tuple[str, int]:
         fields = {"cursor": int(cursor), "timeout": float(timeout)}
         if stream != "dut":
             fields["stream"] = stream
         query = urllib.parse.urlencode(fields)
+        if request_timeout is not None:
+            request_deadline = max(0.001, float(request_timeout))
+        else:
+            # The agent blocks for `timeout` internally, so the socket deadline
+            # must be longer than that or every quiet read looks like a failure.
+            request_deadline = max(self.timeout, float(timeout) + 10.0)
         payload = self._request(
             "GET",
             f"/testbed/{_quote(testbed_id)}/console/read?{query}",
-            # The agent blocks for `timeout` internally, so the socket deadline
-            # must be longer than that or every quiet read looks like a failure.
-            timeout=max(self.timeout, float(timeout) + 10.0),
+            timeout=request_deadline,
         )
         return str(payload.get("data", "")), int(payload.get("cursor", cursor))
 
-    def console_write(self, testbed_id: str, data: str, stream: str = "dut") -> None:
+    def console_write(
+        self,
+        testbed_id: str,
+        data: str,
+        stream: str = "dut",
+        request_timeout: Optional[float] = None,
+    ) -> None:
         self._request(
             "POST",
             f"/testbed/{_quote(testbed_id)}/console/write{self._stream_query(stream)}",
             {"data": data},
+            timeout=(
+                None
+                if request_timeout is None
+                else max(0.001, float(request_timeout))
+            ),
         )
 
     # -- usb host ------------------------------------------------------------
@@ -740,21 +760,41 @@ class RemoteConsole:
             raise ValueError(f"cursor must be a non-negative int, got {cursor!r}")
         self._cursor = cursor
 
-    def read(self, timeout: float = 1.0) -> str:
+    def read(
+        self, timeout: float = 1.0, request_timeout: Optional[float] = None
+    ) -> str:
         """Return text received after the last read; ``""`` if nothing arrived."""
         data, self._cursor = self._client.console_read(
-            self.testbed_id, self._cursor, timeout, stream=self.stream
+            self.testbed_id,
+            self._cursor,
+            timeout,
+            stream=self.stream,
+            request_timeout=request_timeout,
         )
         return data
 
-    def read_from(self, cursor: int, timeout: float = 1.0) -> Tuple[str, int]:
+    def read_from(
+        self,
+        cursor: int,
+        timeout: float = 1.0,
+        request_timeout: Optional[float] = None,
+    ) -> Tuple[str, int]:
         """Return text after an explicit cursor without disturbing :meth:`read`."""
         return self._client.console_read(
-            self.testbed_id, cursor, timeout, stream=self.stream
+            self.testbed_id,
+            cursor,
+            timeout,
+            stream=self.stream,
+            request_timeout=request_timeout,
         )
 
-    def write(self, data: str) -> None:
-        self._client.console_write(self.testbed_id, data, stream=self.stream)
+    def write(self, data: str, request_timeout: Optional[float] = None) -> None:
+        self._client.console_write(
+            self.testbed_id,
+            data,
+            stream=self.stream,
+            request_timeout=request_timeout,
+        )
 
     def open(self) -> None:
         """Open the stream on the agent. The DUT's is opened by the runner."""
@@ -776,8 +816,8 @@ class RemoteConsole:
         """
         return RemoteConsole(self._client, self.testbed_id, stream)
 
-    def send_line(self, line: str) -> None:
-        self.write(line + "\r\n")
+    def send_line(self, line: str, request_timeout: Optional[float] = None) -> None:
+        self.write(line + "\r\n", request_timeout=request_timeout)
 
     def drain(self, timeout: float = 0.0) -> str:
         """Read and discard whatever is already buffered.

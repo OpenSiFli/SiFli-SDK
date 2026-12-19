@@ -291,8 +291,9 @@ The test case declares where it runs:
       autorun: true
 ```
 
-You need QEMU installed locally; when it is not on PATH, point at it with `SIFLI_QEMU_EXE`
-(on this machine it is at `E:\Program Files\qemu\qemu-system-arm.exe`).
+You need QEMU installed locally; when it is not on PATH, point `SIFLI_QEMU_ROOT` at the **QEMU
+install root** (for example `E:\Tools\qemu-sifli-windows-x86_64-fixed`; `<root>/bin/qemu-system-arm(.exe)`
+is resolved under it, and a `bin` directory or the executable itself are also accepted).
 
 ### 4.1 QEMU Boards with a Chip Identity
 
@@ -359,8 +360,60 @@ it — all of `drivers/` but `cmsis/`, see 7.2 — that is the route the real-HA
 - The console **does not go through interrupts**; it is polled (measured: enabling the UART receive interrupt and unmasking
   every NVIC line produces no device interrupt at all). So do not expect it to reflect real interrupt behaviour.
 - The `qemu_run.*` and `qemu_smoke_test.py` under `tools/qemu/` match the backend: the same
-  `-display none -monitor none -serial stdio`, with `SIFLI_QEMU_EXE` pointing at the binary when
-  QEMU is not on PATH. Use them to run an image outside `sdk.py test`.
+  `-display none -monitor none -serial stdio`, with `SIFLI_QEMU_ROOT` naming the QEMU install root
+  (the scripts resolve `bin/qemu-system-arm(.exe)` under it) when QEMU is not on PATH.
+  Use them to run an image outside `sdk.py test`.
+
+### 4.2 Full-Chip QEMU: Real Board Firmware with Display and Touch
+
+The same `SIFLI_QEMU_ROOT` (the install root of a `qemu-system-arm` that has the SiFli machines)
+also drives real board builds: with `--backend qemu_system` the backend runs the same `main.elf`
+the board build produces on the `sf32lb52x/56x/57x/58x` machines, which model the real memory
+windows, the LCDC/EPIC panel path and the ft6146 touch controller. Platform names stay the real
+board names (no new testcase field). Without `--backend qemu_system` the same platform names
+select the `board` backend (Lab Agent) as before.
+
+The QEMU command line is derived automatically: after the build the backend reads
+`build_<board>_hcpu/rtconfig.h`, the board `ptab` and `main.elf` to choose the machine properties
+(`flash-base`/`flash-size`/`psram-size`/`psram2-size`/`exec-base`/`mpi1-psram`/`ezip-tool`) and
+device properties: QSPI panels get `sifli-lcd-panel` (width/height from Kconfig; the controller ID
+comes from the known panel profile table, currently CO5300 -- other panels use the QEMU default ID),
+firmware that enables `BSP_USING_TOUCHD` and selects `TSC_USING_FT6146` gets `ft6146` (bus from `TOUCH_DEVICE_NAME`, IRQ pin from
+`TOUCH_IRQ_PIN`, `irqchip=gpio1`), and DPI/DSI/EPD boards get no panel device.
+For debugging, `SIFLI_QEMU_DISPLAY=sdl` opens a window and `SIFLI_QEMU_EXTRA_ARGS` appends arguments;
+automation runs headless and grabs frames with QMP `screendump` and injects touch with `qom-set`.
+
+A `harness: pytest` suite has two layers of fixtures:
+
+- **Carrier-independent: the `ui` fixture** (preferred). One script runs on both a real board and
+  `qemu_system`: `.screenshot(save_as=...)` / `.snapshot(...)`, `.wait_for(predicate, ...)`,
+  `.wait_ready()`, `.tap(x, y)`, `.swipe(...)`. On a real board it is backed by the firmware's
+  `lv_autotest` agent (`ui_snap` / `ui_input`; the testcase enables it with
+  `extra_configs: [CONFIG_LVGL_USING_AUTOTEST=y]`); on QEMU it uses the emulated panel
+  (`screendump`) and the ft6146 touch model. On QEMU, `.wait_ready()` also waits until the
+  screenshot reaches the board's configured display resolution (EPD / DSI / ramless panels start
+  at QEMU's default size until firmware programs the controller) and, when the board has ft6146
+  touch, until the firmware prints `ft6146 ... id_L=` (the firmware must compile in logging via
+  `RT_USING_ULOG`, `RT_DEBUG` or `DBG_ENABLE`, otherwise readiness cannot be observed and the call
+  fails with an explicit error). Both return the same image types, so comparison code
+  (`sdk_test.suite_helpers.lvgl_image`, e.g. `region_diff`) is identical. `SIFLI_TEST_UI` selects
+  the implementation: `firmware` (force the firmware `ui_snap` / `ui_input` path, e.g. to compare
+  the same LVGL framebuffer data as a real board) or `qemu` (force the emulated panel / ft6146
+  path). When unset, a QEMU host session uses `qemu` and a real board uses `firmware`.
+- **Low-level fixtures available only on the full-chip QEMU backend** (for checking the emulated
+  panel / touch device itself):
+  - `display`: `.size`, `.screenshot(save_as=...)`, `.wait_for(...)`; pass `save_as` to
+    save a PNG (relative paths resolve under `SIFLI_TEST_OUT_DIR`, the instance log
+    directory).
+  - `touch`: `.wait_ready()` (waits for the firmware's `ft6146 ... id_L=` log; requires firmware
+    logging via `RT_USING_ULOG`, `RT_DEBUG` or `DBG_ENABLE`), `.tap(x, y)`,
+    `.down(x, y)` / `.up()`, `.swipe(...)`. When the firmware does not select ft6146 (for example the
+    GT911-based 56x DPI / 58x DSI boards) the fixture fails with an explicit message.
+
+**Marking cases to run on `qemu_system`**: add the `qemu_system` tag to the testcase
+(`tags: [lvgl, touch, qemu_system]`) and run `sdk.py test run --tag qemu_system --backend qemu_system`
+to select only those cases on the simulator (useful for cases that take long on real boards).
+Without `--backend qemu_system` the same case still runs on a real board through the Lab Agent.
 
 ## 5. Writing a `testcase.yaml`
 
@@ -1143,6 +1196,11 @@ PPK2 design record kept with the implementation, `docs/design/wip/ppk2-fixture.m
 working document, not part of the published docs).
 
 ### LVGL UI automation (`lvgl`) {#lvgl-autotest}
+
+> For one UI script that must run on both a real board and `qemu_system`, prefer the
+> carrier-independent `ui` fixture from section 4.2. The `lvgl` fixture below is the low-level
+> interface that drives the firmware `lv_autotest` agent directly (and still backs `ui` on real
+> boards or with `SIFLI_TEST_UI=firmware`).
 
 Testing a UI example takes more than matching serial logs: you need to tap or swipe the screen, see which widgets and text are actually on display, and occasionally grab the rendered screen image to make sure it is not blank or corrupted.
 

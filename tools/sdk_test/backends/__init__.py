@@ -29,12 +29,14 @@ from .base import Session
 from .board import BoardBackend
 from .pc_sim import PcSimBackend
 from .qemu import QemuBackend
+from .qemu_system import QemuSystemBackend
 
 #: Registry of backend name -> implementation.
 BACKENDS = {
     BoardBackend.name: BoardBackend,
     PcSimBackend.name: PcSimBackend,
     QemuBackend.name: QemuBackend,
+    QemuSystemBackend.name: QemuSystemBackend,
 }
 
 #: Board-name prefixes that mean "no hardware": these are host-side carriers.
@@ -69,6 +71,21 @@ def is_host_platform(platform: str) -> bool:
     return select_backend_name(platform) != BoardBackend.name
 
 
+def is_host_backend(name: str) -> bool:
+    """True when the named backend needs no Lab Agent.
+
+    Used once the backend is resolved (``--backend`` can override what the
+    platform name implies), so host detection follows the backend that will
+    actually run rather than the platform's default one.
+    """
+    implementation = BACKENDS.get(name)
+    if implementation is None:
+        raise BackendError(
+            f'Unknown backend "{name}"; known: {", ".join(sorted(BACKENDS))}'
+        )
+    return not implementation.requires_lab_agent
+
+
 def create_backend(
     name: str,
     client: Optional[object] = None,
@@ -97,10 +114,12 @@ __all__ = [
     "BoardBackend",
     "PcSimBackend",
     "QemuBackend",
+    "QemuSystemBackend",
     "Session",
     "BACKENDS",
     "backend_names",
     "create_backend",
+    "is_host_backend",
     "is_host_platform",
     "select_backend_name",
 ]

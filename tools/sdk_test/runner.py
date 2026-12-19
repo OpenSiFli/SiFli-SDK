@@ -38,7 +38,7 @@ from . import params
 from . import report
 from .agent_client import LabAgentClient
 from .backends import create_backend
-from .backends import is_host_platform
+from .backends import is_host_backend
 from .backends import select_backend_name
 from .discovery import discover
 from .errors import BackendError
@@ -473,6 +473,28 @@ class TestRunner:
     def make_planned_run(self, instance: TestInstance, platform: str) -> PlannedRun:
         """Everything needed to build and open one (instance, platform) pair."""
         instance.platform = platform
+        backend = self.options.backend or select_backend_name(platform)
+        if (
+            instance.consoles
+            and backend != "board"
+            and not instance.skip
+            and not instance.build_only
+        ):
+            raise BackendError(
+                f'"{instance.id}": "consoles" requires the board backend '
+                f'(the resolved backend is "{backend}")'
+            )
+        if (
+            instance.fixtures
+            and instance.harness == "pytest"
+            and backend != "board"
+            and not instance.skip
+            and not instance.build_only
+        ):
+            raise BackendError(
+                f'"{instance.id}": "fixtures" requires the board backend '
+                f'(the resolved backend is "{backend}")'
+            )
         # Resolved before the project is looked up and long before the build:
         # a missing key is a configuration error, and spending a compile cycle
         # before reporting it wastes the most expensive part of the run. A case
@@ -481,7 +503,7 @@ class TestRunner:
         resolved = (
             params.ResolvedParams()
             if instance.skip
-            else self.resolve_instance_params(instance, platform)
+            else self.resolve_instance_params(instance, platform, backend=backend)
         )
         # A secret short enough to over-redact is a warning, not a failure; the
         # warning names the key only, never the value.
@@ -499,7 +521,6 @@ class TestRunner:
             project_dir = find_project_dir(instance)
             board = canonical_board_name(platform)
             build_dir = os.path.join(project_dir, f"build_{board}")
-        backend = self.options.backend or select_backend_name(platform)
         if self.options.firmware_dir and backend != "board":
             raise BackendError(
                 f'"{instance.id}": solution firmware requires the board backend, '
@@ -592,7 +613,10 @@ class TestRunner:
         )
 
     def resolve_instance_params(
-        self, instance: TestInstance, platform: str
+        self,
+        instance: TestInstance,
+        platform: str,
+        backend: Optional[str] = None,
     ) -> params.ResolvedParams:
         """Resolve this instance's declared params and fixture options.
 
@@ -600,13 +624,15 @@ class TestRunner:
         an instance whose secrets would cross to a remote agent must never be
         built, let alone run.
         """
+        if backend is None:
+            backend = self.options.backend or select_backend_name(platform)
         return params.resolve_params(
             instance,
             default_fixture_types(),
             params_file=self.options.params_file,
             overrides=self.options.param_overrides,
             agent_url=self.options.agent_url,
-            uses_agent=not is_host_platform(platform),
+            uses_agent=not is_host_backend(backend),
         )
 
     def check_registry(self, planned: PlannedRun) -> None:
@@ -1040,7 +1066,7 @@ class TestRunner:
             result.stage = report.STAGE_OPEN
             # A paired run only exists on boards -- the plan refuses any other
             # backend -- so it always goes through the agent.
-            host = not planned.duts and is_host_platform(planned.platform)
+            host = not planned.duts and is_host_backend(planned.backend)
             backend = create_backend(
                 planned.backend,
                 None if host else self._agent(),
@@ -1057,7 +1083,7 @@ class TestRunner:
                     "holder": self._holder(),
                     "will_confirm_boot": self._confirm is not None,
                 }
-                if getattr(backend, "name", "") == "board":
+                if getattr(backend, "name", "") in ("board", "qemu_system"):
                     open_kwargs["out_dir"] = planned.out_dir
                 session = backend.open(instance, planned.platform, **open_kwargs)
             result.testbed_id = session.testbed_id or result.testbed_id
@@ -1083,6 +1109,7 @@ class TestRunner:
                 python_exe=self.options.python_exe,
                 agent_url=self.options.agent_url,
                 testbed_id=session.testbed_id,
+                host_url=getattr(session, "host_url", None),
                 build_dir=planned.build_dir,
                 platform=result.platform,
                 out_dir=planned.out_dir,

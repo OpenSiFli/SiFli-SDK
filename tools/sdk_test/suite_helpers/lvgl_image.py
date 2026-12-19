@@ -161,6 +161,110 @@ def decode_png_rgb(png_bytes: bytes) -> Tuple[int, int, bytes]:
     return width, height, bytes(rgb_out)
 
 
+_PPM_WHITESPACE = b" \t\r\n\v\f"
+
+
+def decode_ppm(data: bytes) -> Tuple[int, int, bytes]:
+    """Decode a binary 8-bit PPM (``P6``) byte string into ``(w, h, rgb)``.
+
+    QEMU's ``screendump`` writes this format by default. Comments and arbitrary
+    whitespace are allowed in the header, then a single whitespace byte
+    separates the header from the raster.
+    """
+    if not isinstance(data, (bytes, bytearray)):
+        raise ValueError("PPM data must be bytes")
+    n = len(data)
+    pos = 0
+
+    def next_token() -> bytes:
+        nonlocal pos
+        while True:
+            while pos < n and data[pos] in _PPM_WHITESPACE:
+                pos += 1
+            if pos < n and data[pos : pos + 1] == b"#":
+                while pos < n and data[pos : pos + 1] not in (b"\n", b"\r"):
+                    pos += 1
+                continue
+            break
+        start = pos
+        while (
+            pos < n
+            and data[pos] not in _PPM_WHITESPACE
+            and data[pos] != 0x23  # '#' starts a header comment
+        ):
+            pos += 1
+        return bytes(data[start:pos])
+
+    magic = next_token()
+    if magic != b"P6":
+        raise ValueError(f"Unsupported PPM magic {magic!r}; expected P6")
+    try:
+        width = int(next_token())
+        height = int(next_token())
+        maxval = int(next_token())
+    except ValueError as exc:
+        raise ValueError(f"Invalid PPM header: {exc}") from exc
+    if width <= 0 or height <= 0:
+        raise ValueError(f"Invalid PPM dimensions {width}x{height}")
+    if maxval != 255:
+        raise ValueError(f"Unsupported PPM maxval {maxval}; only 255 is supported")
+    if pos >= n or data[pos] not in _PPM_WHITESPACE:
+        raise ValueError("PPM header requires whitespace after maxval")
+    expected = width * height * 3
+
+    def raster_length_ok(available: int) -> bool:
+        if available == expected:
+            return True
+        extra = available - expected
+        if extra <= 0 or extra % height != 0:
+            return False
+        stride = width * 3 + extra // height
+        return stride > width * 3 and stride - width * 3 <= 3 and stride % 4 == 0
+
+    if pos < n and data[pos] in _PPM_WHITESPACE:
+        if data[pos] == 0x0D and pos + 1 < n and data[pos + 1] == 0x0A:
+            # A CRLF line ending is two separator bytes, but a single CR
+            # followed by a first pixel of 0x0A is still a one-byte separator.
+            crlf_ok = raster_length_ok(n - (pos + 2))
+            cr_ok = raster_length_ok(n - (pos + 1))
+            # When both fit, prefer the standard compact CRLF raster over
+            # reading the LF as pixel data plus a padded row.
+            if crlf_ok:
+                pos += 2
+            elif cr_ok:
+                pos += 1
+            else:
+                pos += 2
+        else:
+            pos += 1
+    available = n - pos
+    if available == expected:
+        return width, height, bytes(data[pos:n])
+    # QEMU's screendump has been observed to pad every row to a 4-byte
+    # boundary (e.g. width 390 -> stride 1172 instead of 1170).  Standard PPM
+    # has no padding, so accept it only when the remaining bytes fit exactly
+    # such a stride.
+    row_bytes = width * 3
+    extra = available - expected
+    if extra > 0 and extra % height == 0:
+        stride = row_bytes + extra // height
+        if stride > row_bytes and stride - row_bytes <= 3 and stride % 4 == 0:
+            packed = bytearray(width * height * 3)
+            for y in range(height):
+                src = pos + y * stride
+                dst = y * row_bytes
+                packed[dst : dst + row_bytes] = data[src : src + row_bytes]
+            return width, height, bytes(packed)
+    if available < expected:
+        raise ValueError(
+            f"Truncated PPM raster: got {available} bytes, expected {expected}"
+        )
+    raise ValueError(
+        f"PPM raster size {available} does not match {width}x{height}x3 "
+        f"({expected}, or a 4-byte padded stride)"
+    )
+
+
 class RgbImage:
     """Lightweight pure-stdlib RGB888 image container compatible with PIL.Image."""
 
@@ -425,6 +529,7 @@ __all__ = [
     "ROI",
     "RgbImage",
     "decode_png_rgb",
+    "decode_ppm",
     "encode_png_rgb",
     "image_from_rgb_bytes",
     "image_similarity",

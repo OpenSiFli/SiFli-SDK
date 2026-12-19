@@ -145,6 +145,21 @@ class TestRequestShaping(ClientTestCase):
         self.client.console_write("tb_01", "unity_run\r\n")
         self.assertEqual(self.server.requests[-1]["body"]["data"], "unity_run\r\n")
 
+    def test_console_requests_honor_explicit_request_timeout(self):
+        seen = []
+
+        def fake_request(method, path, body=None, timeout=None):
+            seen.append((method, path, timeout))
+            if "console/read" in path:
+                return {"data": "", "cursor": 0}
+            return {}
+
+        self.client._request = fake_request
+        self.client.console_read("tb_01", 0, 0.2, request_timeout=0.7)
+        self.client.console_write("tb_01", "x", request_timeout=0.3)
+        self.assertEqual(seen[0][2], 0.7)
+        self.assertEqual(seen[1][2], 0.3)
+
     def test_serial_open_gets_its_own_longer_timeout(self):
         # Windows can wait about a minute for the device's SET_LINE_CODING
         # handler; the request default would abort just as the port opens.

@@ -23,7 +23,7 @@ from . import params
 from . import report
 from .agent_client import LabAgentClient
 from .backends import backend_names
-from .backends import is_host_platform
+from .backends import is_host_backend
 from .backends import select_backend_name
 from .binding import check_fixture_contracts
 from .binding import parse_binding
@@ -218,8 +218,8 @@ def describe_plan(
                 echo(f"    build dir:  {item.build_dir}")
             if item.out_dir:
                 echo(f"    logs:       {item.out_dir}")
-            if not item.duts and is_host_platform(item.platform):
-                echo("    note:       no Lab Agent needed for this platform")
+            if not item.duts and is_host_backend(item.backend):
+                echo("    note:       no Lab Agent needed for this backend")
     else:
         # Cases were selected and every one of them was turned away, so the
         # reason is the whole answer here. "Nothing to run." alone would read
@@ -275,7 +275,8 @@ def describe_environment(echo: Optional[Echo] = None) -> int:
     echo(f"backends:   {', '.join(backend_names())}")
     echo("  board    : real hardware via a Lab Agent  [implemented]")
     echo("  pc_sim   : customer/boards/pc, no Lab Agent  [stub]")
-    echo("  qemu     : QEMU, no Lab Agent  [stub]")
+    echo("  qemu     : pseudo-SoC QEMU carrier (mps2-an505), no Lab Agent  [implemented]")
+    echo("  qemu_system: SiFli full-chip QEMU on a real board build, no Lab Agent  [implemented]")
     return EXIT_OK
 
 

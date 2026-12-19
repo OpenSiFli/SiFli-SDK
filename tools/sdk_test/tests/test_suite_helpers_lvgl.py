@@ -7,6 +7,7 @@ from __future__ import annotations
 import base64
 import os
 import struct
+import time
 import unittest
 import zlib
 from typing import Callable
@@ -69,21 +70,25 @@ class ScriptedDut:
         self._pending_chunks: List[str] = []
         self.sent_lines: List[str] = []
         self.raw_writes: List[str] = []
+        self.send_request_timeouts: List[Optional[float]] = []
+        self.read_request_timeouts: List[Optional[float]] = []
         self.resets = 0
 
     def _enqueue(self, chunks: Optional[List[str]]) -> None:
         if chunks:
             self._pending_chunks.extend(chunks)
 
-    def send_line(self, line: str) -> None:
+    def send_line(self, line: str, request_timeout: Optional[float] = None) -> None:
         self.sent_lines.append(line)
+        self.send_request_timeouts.append(request_timeout)
         self._enqueue(self._responder(self, line, True))
 
-    def write(self, data: str) -> None:
+    def write(self, data: str, request_timeout: Optional[float] = None) -> None:
         self.raw_writes.append(data)
         self._enqueue(self._responder(self, data, False))
 
-    def read(self, timeout: float = 0.1) -> str:
+    def read(self, timeout: float = 0.1, request_timeout: Optional[float] = None) -> str:
+        self.read_request_timeouts.append(request_timeout)
         if self._pending_chunks:
             chunk = self._pending_chunks.pop(0)
             self._buffer += chunk
@@ -329,6 +334,70 @@ class TestSnapshotAndFaultTolerance(SdkTestCase):
             lvgl.get_ui_tree()
         self.assertEqual(dut.resets, 1)
         self.assertIn("board reset triggered", str(caught.exception))
+
+    def test_snapshot_strict_timeout_skips_probe_retry_and_reset(self):
+        def responder(_dut: ScriptedDut, payload: str, is_line: bool):
+            return []
+
+        dut = ScriptedDut(responder)
+        lvgl = LvglSession(dut, command_timeout=0.1, probe_timeout=0.5)
+        started = time.monotonic()
+        with self.assertRaises(TimeoutError):
+            lvgl.snapshot(timeout=0.05, strict_timeout=True)
+        self.assertLess(time.monotonic() - started, 0.4)
+        self.assertEqual(dut.sent_lines, ["ui_snap"])
+        self.assertEqual(dut.raw_writes, [])
+        self.assertEqual(dut.resets, 0)
+        self.assertIsNotNone(dut.send_request_timeouts[0])
+        self.assertTrue(dut.read_request_timeouts)
+        self.assertTrue(all(t is not None for t in dut.read_request_timeouts))
+
+    def test_strict_timeout_drains_late_response_before_next_snapshot(self):
+        old_pixels = [0xF800]
+        old_enc, old_crc = _encode_packbits16_frame(old_pixels)
+        old_b64 = base64.b64encode(old_enc).decode("ascii")
+        old_chunks = [
+            "@SNAP:BEGIN w=1 h=1 fmt=rgb565 raw=2 enc=packbits16\r\n",
+            f"@S:{old_b64}\r\n",
+            f"@SNAP:END enc_bytes={len(old_enc)} crc32={old_crc:08x}\r\n",
+        ]
+        new_pixels = [0x001F]
+        new_enc, new_crc = _encode_packbits16_frame(new_pixels)
+        new_b64 = base64.b64encode(new_enc).decode("ascii")
+        new_chunks = [
+            "@SNAP:BEGIN w=1 h=1 fmt=rgb565 raw=2 enc=packbits16\r\n",
+            f"@S:{new_b64}\r\n",
+            f"@SNAP:END enc_bytes={len(new_enc)} crc32={new_crc:08x}\r\n",
+        ]
+        calls = {"snap": 0}
+
+        def responder(_dut, line, is_line):
+            if is_line and line == "ui_snap":
+                calls["snap"] += 1
+                if calls["snap"] == 2:
+                    return new_chunks
+            return []
+
+        dut = ScriptedDut(responder)
+        lvgl = LvglSession(dut, command_timeout=0.2, probe_timeout=0.2, prefer_pil=False)
+        with self.assertRaises(TimeoutError):
+            lvgl.snapshot(timeout=0.05, strict_timeout=True)
+        dut._enqueue(old_chunks)
+        img = lvgl.snapshot(timeout=0.5, strict_timeout=True)
+        self.assertEqual(img.getpixel((0, 0)), (0, 0, 255))
+
+    def test_strict_timeout_rejects_next_command_until_old_response_finishes(self):
+        def responder(_dut, line, is_line):
+            return []
+
+        dut = ScriptedDut(responder)
+        lvgl = LvglSession(dut, command_timeout=0.2, probe_timeout=0.05, prefer_pil=False)
+        with self.assertRaises(TimeoutError):
+            lvgl.snapshot(timeout=0.05, strict_timeout=True)
+        with self.assertRaises(TimeoutError) as caught:
+            lvgl.snapshot(timeout=0.05, strict_timeout=True)
+        self.assertIn("out of sync", str(caught.exception))
+        self.assertEqual(dut.sent_lines, ["ui_snap"])
 
     def test_hardfault_or_rt_assert_aborts_immediately(self):
         def responder(_dut: ScriptedDut, payload: str, is_line: bool):

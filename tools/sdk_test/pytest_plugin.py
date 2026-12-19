@@ -50,6 +50,7 @@ from .harness.pytest import ENV_CONSOLES
 from .harness.pytest import ENV_DATA_FILE
 from .harness.pytest import ENV_DUTS_FILE
 from .harness.pytest import ENV_FIXTURES
+from .harness.pytest import ENV_HOST_URL
 from .harness.pytest import ENV_PLATFORM
 from .harness.pytest import ENV_TESTBED_ID
 from .harness.unity import DEFAULT_CMD
@@ -104,6 +105,7 @@ class _DutSession:
         would leave the new boot output indistinguishable from what arrived
         before it.
         """
+        consoles: Dict[str, Any] = {}
         for stream in self.streams():
             view = self.views.get(stream)
             console = (
@@ -111,11 +113,28 @@ class _DutSession:
                 if view is not None
                 else client.console_for(testbed_id, stream=stream)
             )
+            consoles[stream] = console
             self.reset_cursors[stream] = console.skip_to_end()
         for view in self.views.values():
             view._buffer = ""
             view._cursor = 0
-        client.reset(testbed_id)
+        response = client.reset(testbed_id)
+        reset_cursor = (
+            response.get("reset_cursor") if isinstance(response, dict) else None
+        )
+        if (
+            isinstance(reset_cursor, int)
+            and not isinstance(reset_cursor, bool)
+            and reset_cursor >= 0
+        ):
+            # A host session drains pre-reset pipe output while the guest is
+            # paused and reports its settled boundary; move every console past
+            # whatever arrived between skip_to_end() and the reset.
+            for stream, console in consoles.items():
+                reposition = getattr(console, "reposition", None)
+                if callable(reposition):
+                    reposition(reset_cursor)
+                    self.reset_cursors[stream] = reset_cursor
 
 
 class Dut:
@@ -226,31 +245,44 @@ class Dut:
 
     # -- io ------------------------------------------------------------------
 
-    def write(self, data: str) -> None:
+    def write(self, data: str, request_timeout: Optional[float] = None) -> None:
         """Send ``data`` verbatim."""
-        self.console.write(data)
+        if request_timeout is None:
+            self.console.write(data)
+        else:
+            self.console.write(data, request_timeout=request_timeout)
 
-    def send_line(self, line: str) -> None:
+    def send_line(self, line: str, request_timeout: Optional[float] = None) -> None:
         """Send ``line`` with a CRLF, as the device's shell expects."""
         self._sent.append(line)
-        self.console.send_line(line)
+        if request_timeout is None:
+            self.console.send_line(line)
+        else:
+            self.console.send_line(line, request_timeout=request_timeout)
 
-    def read(self, timeout: float = 1.0) -> str:
+    def read(
+        self, timeout: float = 1.0, request_timeout: Optional[float] = None
+    ) -> str:
         """Return whatever the device said in the next ``timeout`` seconds.
 
         Kept in the buffer as well, so an ``expect`` later in the suite can
         still see it.
         """
-        return self._pull(timeout)
+        return self._pull(timeout, request_timeout=request_timeout)
 
-    def _pull(self, timeout: float) -> str:
+    def _pull(
+        self, timeout: float, request_timeout: Optional[float] = None
+    ) -> str:
         """Read once, and keep what came back.
 
         Every read goes through here, because anything that bypassed the buffer
         would be invisible to the next ``expect`` -- which is the bug this
         class used to have.
         """
-        chunk = self.console.read(timeout)
+        if request_timeout is None:
+            chunk = self.console.read(timeout)
+        else:
+            chunk = self.console.read(timeout, request_timeout=request_timeout)
         if chunk:
             self._buffer += chunk
         return chunk
@@ -585,6 +617,21 @@ def dut() -> Union[Dut, DutGroup]:
     if duts_file:
         return _dut_group(duts_file)
 
+    host_url = os.environ.get(ENV_HOST_URL)
+    if host_url:
+        from .suite_helpers.simulator import HostSessionClient
+
+        client = HostSessionClient(host_url)
+        return Dut(
+            console=client.console_for("local"),
+            client=client,
+            testbed_id="local",
+            platform=os.environ.get(ENV_PLATFORM),
+            build_dir=os.environ.get(ENV_BUILD_DIR),
+            case_id=os.environ.get(ENV_CASE_ID),
+            console_names=_declared_consoles(),
+        )
+
     agent_url = _require(ENV_AGENT_URL)
     testbed_id = _require(ENV_TESTBED_ID)
 
@@ -634,6 +681,71 @@ def lvgl(dut: Union[Dut, DutGroup]):
     from .suite_helpers.lvgl import LvglSession
 
     return LvglSession(dut)
+
+
+@pytest.fixture(scope="session")
+def ui(dut: Union[Dut, DutGroup]):
+    """Unified UI fixture that works on real boards and ``qemu_system``.
+
+    The same script calls ``ui.screenshot()`` / ``ui.wait_for(...)`` /
+    ``ui.tap(...)`` / ``ui.swipe(...)`` on either carrier: on a real board the
+    firmware's ``lv_autotest`` agent (``ui_snap`` / ``ui_input``) backs it (the
+    testcase enables ``CONFIG_LVGL_USING_AUTOTEST=y`` via ``extra_configs``);
+    on ``qemu_system`` the emulated panel and ``ft6146`` touch controller do.
+    """
+    if isinstance(dut, DutGroup):
+        raise RuntimeError(
+            "this is a paired run, so there is no single ui target; wrap the "
+            'desired role explicitly with open_ui(dut["<role>"])'
+        )
+    from .suite_helpers.ui import open_ui
+
+    return open_ui(dut)
+
+
+def _host_simulator_client(fixture_name: str):
+    host_url = os.environ.get(ENV_HOST_URL)
+    if not host_url:
+        pytest.fail(
+            f"the {fixture_name} fixture requires a host simulator session: "
+            "run with `--backend qemu_system` on a real board platform"
+        )
+    from .suite_helpers.simulator import HostSessionClient
+
+    return HostSessionClient(host_url)
+
+
+@pytest.fixture(scope="session")
+def display():
+    """The emulated panel of a ``qemu_system`` session (QEMU ``screendump``)."""
+    client = _host_simulator_client("display")
+    info = client.info()
+    display_info = info.get("display") or {}
+    if not display_info.get("available"):
+        kind = display_info.get("kind") or "none"
+        pytest.fail(
+            f"this build/board has no emulated display (kind={kind}: the build "
+            "has no LCD or the full-chip QEMU does not model that LCD path)"
+        )
+    from .suite_helpers.simulator import Display
+
+    return Display(client)
+
+
+@pytest.fixture(scope="session")
+def touch():
+    """The emulated FT6146 touch controller of a ``qemu_system`` session."""
+    client = _host_simulator_client("touch")
+    info = client.info()
+    touch_info = info.get("touch") or {}
+    if not touch_info.get("available"):
+        pytest.fail(
+            "this build/board has no emulated touch controller: the firmware "
+            "does not select the FT6146 touch driver"
+        )
+    from .suite_helpers.simulator import Touch
+
+    return Touch(client)
 
 
 def _resolved_data() -> Dict[str, Any]:

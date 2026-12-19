@@ -78,6 +78,10 @@ class RunContext:
     testbed_id: Optional[str] = None
     build_dir: Optional[str] = None
     platform: Optional[str] = None
+    #: Loopback HTTP endpoint of a host backend session (the full-chip QEMU
+    #: backend's console/display/touch). When set, the pytest suite talks to
+    #: that session instead of a Lab Agent.
+    host_url: Optional[str] = None
     #: Path of the runner-written JSON naming the board each role of a paired
     #: run got. Set only for a multi-DUT instance; a single-DUT run keeps the
     #: flat ``testbed_id``/``build_dir``/``platform`` coordinates instead.

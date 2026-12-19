@@ -776,7 +776,7 @@ D+ 掉电，Windows 看不到 disconnect，仍用旧地址/旧配置；`SetCommS
     成因也还没查清（QEMU 的 mps2-an505 是否根本没把 UART 的 IRQ 连到 NVIC，未验证）。
 11. ~~**`tools/qemu/` 下的脚本已过期**~~ —— **已对齐**：`qemu_run.bat` / `qemu_run.sh` /
     `qemu_smoke_test.py` 现在都走 `-display none -monitor none -serial stdio`（QEMU 不在 PATH 上时
-    由 `SIFLI_QEMU_EXE` 指路），`qemu_smoke_test.py` 已对 `example/qemu/hello_qemu` 实跑通过。
+    由 `SIFLI_QEMU_ROOT` 指路），`qemu_smoke_test.py` 已对 `example/qemu/hello_qemu` 实跑通过。
 12. ~~**CMock 打桩用例仍未交付**~~ —— **已交付两个**：
      `example/test/cmock_unit/`（中间件，5 个用例）与 `example/test/hal_mock/`
      （HAL 函数，3 个用例）。都是 `sdk.py test run -T example/test/<工程名>`，

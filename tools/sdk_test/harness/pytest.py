@@ -49,6 +49,10 @@ if TYPE_CHECKING:  # pragma: no cover - type hints only
 ENV_AGENT_URL = "SIFLI_TEST_AGENT_URL"
 #: The testbed the runner already allocated and opened a console on.
 ENV_TESTBED_ID = "SIFLI_TEST_TESTBED_ID"
+#: Loopback HTTP endpoint of a host session (QEMU full-chip backend): the
+#: console and the emulated display/touch are reached through it rather than a
+#: Lab Agent.
+ENV_HOST_URL = "SIFLI_TEST_HOST_URL"
 #: Board name, for tests that want to branch on the platform.
 ENV_PLATFORM = "SIFLI_TEST_PLATFORM"
 #: Directory holding the build outputs, so a test can find artifacts.
@@ -89,6 +93,7 @@ ENV_OUT_DIR = "SIFLI_TEST_OUT_DIR"
 COORDINATE_VARS = (
     ENV_AGENT_URL,
     ENV_TESTBED_ID,
+    ENV_HOST_URL,
     ENV_PLATFORM,
     ENV_BUILD_DIR,
     ENV_DUTS_FILE,
@@ -146,6 +151,8 @@ def plugin_env(
         env[ENV_AGENT_URL] = context.agent_url
     if context.testbed_id:
         env[ENV_TESTBED_ID] = context.testbed_id
+    if context.host_url:
+        env[ENV_HOST_URL] = context.host_url
     if context.build_dir:
         env[ENV_BUILD_DIR] = context.build_dir
     if context.duts_file:

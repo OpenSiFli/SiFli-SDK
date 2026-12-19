@@ -278,8 +278,9 @@ sdk.py test run -T example/test/unit_test --no-build -t unit_test.qemu
       autorun: true
 ```
 
-需要本机装了 QEMU；不在 PATH 上时用 `SIFLI_QEMU_EXE` 指过去
-（本机在 `E:\Program Files\qemu\qemu-system-arm.exe`）。
+需要本机装了 QEMU；不在 PATH 上时用 `SIFLI_QEMU_ROOT` 指向 **QEMU 安装根目录**
+（如 `E:\Tools\qemu-sifli-windows-x86_64-fixed`，自动解析 `<根目录>/bin/qemu-system-arm(.exe)`；
+也兼容指向 `bin` 目录或可执行文件本身）。
 
 ### 4.1 带芯片身份的 QEMU 板
 
@@ -345,8 +346,51 @@ include 路径与 `SF32LB<nnn>X` / `SOC_BF0_HCPU` / `USE_HAL_DRIVER` 三个宏�
 - 控制台**没有走中断**，是轮询的（已实测：使能 UART 接收中断并放开全部
   NVIC 线，没有任何设备中断产生）。所以别指望它反映真实的中断行为。
 - `tools/qemu/` 下的 `qemu_run.*` 与 `qemu_smoke_test.py` 与后端一致：同一组
-  `-display none -monitor none -serial stdio`，QEMU 不在 PATH 上时由 `SIFLI_QEMU_EXE` 指路。
+  `-display none -monitor none -serial stdio`，QEMU 不在 PATH 上时由 `SIFLI_QEMU_ROOT`
+  （QEMU 安装根目录，脚本自动拼 `bin/qemu-system-arm(.exe)`）指路。
   想在 `sdk.py test` 之外单跑一个镜像时用它们。
+
+### 4.2 全芯片 QEMU：在仿真器上跑真实板卡固件（显示 / 触摸）
+
+除伪 SoC 载体外，同一个 `SIFLI_QEMU_ROOT`（指向含 SiFli 机器的 `qemu-system-arm` 安装根目录）
+还可以配 `--backend qemu_system` 跑**真实板卡构建出来的同一份 `main.elf`**：QEMU 的
+`sf32lb52x/56x/57x/58x` 机器模拟真实的存储窗口、LCDC/EPIC 面板和 ft6146 触摸控制器。
+平台名仍写真实板名（不新增 testcase 字段）；不带 `--backend qemu_system` 时同样的平台名
+照旧走 `board` 后端（Lab Agent 真板）。
+
+命令行不需要手写：后端在构建后读 `build_<board>_hcpu/rtconfig.h`、板级 `ptab` 与 `main.elf`，
+推导出机器参数（`flash-base`/`flash-size`/`psram-size`/`psram2-size`/`exec-base`/`mpi1-psram`/`ezip-tool`）
+以及设备参数：QSPI 面板挂 `sifli-lcd-panel`（宽高来自 Kconfig，控制器 ID 来自已知面板档案表，
+目前只有 CO5300；其它面板使用 QEMU 默认 ID），
+固件同时启用 `BSP_USING_TOUCHD` 并选 `TSC_USING_FT6146` 时挂 `ft6146`（总线来自 `TOUCH_DEVICE_NAME`，中断脚为
+`TOUCH_IRQ_PIN`，`irqchip=gpio1`）；DPI/DSI/EPD 不挂面板设备。
+调试时可设 `SIFLI_QEMU_DISPLAY=sdl` 开窗口、`SIFLI_QEMU_EXTRA_ARGS` 追加参数（自动化默认无头，
+用 QMP `screendump` 取屏、`qom-set` 注入触摸）。
+
+`harness: pytest` 用例有两个层次的 fixture：
+
+- **跨载体通用：`ui` fixture**（推荐）。同一份脚本在真板和 `qemu_system` 上都能跑：
+  `.screenshot(save_as=...)` / `.snapshot(...)`、`.wait_for(predicate, ...)`、`.wait_ready()`、
+  `.tap(x, y)`、`.swipe(...)`。真板侧走后端固件里的 `lv_autotest` agent（`ui_snap` / `ui_input`，
+  用例用 `extra_configs: [CONFIG_LVGL_USING_AUTOTEST=y]` 打开）；QEMU 侧走仿真面板
+  （`screendump`）和 ft6146 触摸模型。QEMU 上 `.wait_ready()` 还会等到截图分辨率达到板卡配置的
+  显示分辨率（EPD / DSI / ramless 屏在固件配置控制器前是 QEMU 默认尺寸）；板卡带 ft6146 触摸时
+  还会等固件打印 `ft6146 ... id_L=`（固件须编译进日志能力：`RT_USING_ULOG`、`RT_DEBUG` 或
+  `DBG_ENABLE`，否则无法判断就绪并给出明确报错）。两边返回的图像类型一致，比较逻辑（`lvgl_image` 的
+  `region_diff` / `image_similarity` 等）完全相同。可选环境变量 `SIFLI_TEST_UI`：`firmware`（强制执行
+  固件 `ui_snap`/`ui_input` 路径，用于和真板抓同一份 LVGL 帧缓冲做逐像素对比）或 `qemu`（强制
+  仿真面板/ft6146 路径）；不设置时，有 QEMU host 会话走 `qemu`，真板走 `firmware`。
+- **仅 QEMU 全芯片模式的低层 fixture**（用于验证仿真面板/触摸器件本身）：
+  - `display`：`.size`、`.screenshot(save_as=...)`、`.wait_for(...)`；显式传入 `save_as`
+    时保存 PNG，相对路径以 `SIFLI_TEST_OUT_DIR`（即实例日志目录）为基准。
+  - `touch`：`.wait_ready()`（等固件打印 `ft6146 ... id_L=`；要求固件开启日志：
+    `RT_USING_ULOG`、`RT_DEBUG` 或 `DBG_ENABLE`）、`.tap` / `.down` / `.up` / `.swipe`；
+    固件未选 ft6146（如 GT911 的 56x DPI / 58x DSI 板）时 fixture 直接失败。
+
+**标记在 qemu_system 上运行的用例**：给 testcase 加 `qemu_system` tag（如
+`tags: [lvgl, touch, qemu_system]`），然后 `sdk.py test run --tag qemu_system --backend qemu_system`
+即可只挑这些用例在仿真器上跑（真板上耗时较长的用例适合这样标）。同一用例不加
+`--backend qemu_system` 时仍按平台名走 Lab Agent 真板。
 
 ## 5. 写一个 `testcase.yaml`
 
@@ -1068,6 +1112,8 @@ checkout 后先重新执行 `export.ps1` / `export.sh`，再重启 agent。
 `docs/design/wip/ppk2-fixture.md`（工作文档，不随文档站发布）。
 
 ### LVGL 界面自动化（`lvgl`）{#lvgl-autotest}
+
+> 同一套 UI 脚本要同时跑真板和 `qemu_system` 时，优先用 4.2 节的跨载体 `ui` fixture；下面的 `lvgl` fixture 是直接驱动固件 `lv_autotest` agent 的低层接口（真板 / 强制 `SIFLI_TEST_UI=firmware` 时底层仍由它实现）。
 
 测界面例程光看串口日志不够：你得能点屏幕、滑列表，能知道当前画面上摆了哪些控件和文字，必要时还得把屏幕画面截回来，确认没有黑屏、白屏或花屏。
 
