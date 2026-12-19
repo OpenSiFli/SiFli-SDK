@@ -358,6 +358,12 @@ include 路径与 `SF32LB<nnn>X` / `SOC_BF0_HCPU` / `USE_HAL_DRIVER` 三个宏�
 平台名仍写真实板名（不新增 testcase 字段）；不带 `--backend qemu_system` 时同样的平台名
 照旧走 `board` 后端（Lab Agent 真板）。
 
+```bash
+# 构建 + 在 QEMU 上跑 LVGL 例程（52x / 56x / 57x / 58x 真实板名均可）
+sdk.py test run -T example/multimedia/lvgl/lvgl_v8_baselabel --backend qemu_system
+sdk.py test run -T example/multimedia/lvgl/lvgl_v8_examples --backend qemu_system -p sf32lb52-lcd_a128r16
+```
+
 命令行不需要手写：后端在构建后读 `build_<board>_hcpu/rtconfig.h`、板级 `ptab` 与 `main.elf`，
 推导出机器参数（`flash-base`/`flash-size`/`psram-size`/`psram2-size`/`exec-base`/`mpi1-psram`/`ezip-tool`）
 以及设备参数：QSPI 面板挂 `sifli-lcd-panel`（宽高来自 Kconfig，控制器 ID 来自已知面板档案表，
@@ -391,6 +397,9 @@ include 路径与 `SF32LB<nnn>X` / `SOC_BF0_HCPU` / `USE_HAL_DRIVER` 三个宏�
 `tags: [lvgl, touch, qemu_system]`），然后 `sdk.py test run --tag qemu_system --backend qemu_system`
 即可只挑这些用例在仿真器上跑（真板上耗时较长的用例适合这样标）。同一用例不加
 `--backend qemu_system` 时仍按平台名走 Lab Agent 真板。
+
+现成用例：`example/multimedia/lvgl/lvgl_v8_baselabel`（帧渲染 + 定时刷新）与
+`example/multimedia/lvgl/lvgl_v8_examples`（触摸滑动），两者都用 `ui` fixture，真板和 QEMU 通用。
 
 ## 5. 写一个 `testcase.yaml`
 

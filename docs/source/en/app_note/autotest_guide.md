@@ -373,6 +373,12 @@ windows, the LCDC/EPIC panel path and the ft6146 touch controller. Platform name
 board names (no new testcase field). Without `--backend qemu_system` the same platform names
 select the `board` backend (Lab Agent) as before.
 
+```bash
+# build and run LVGL examples on QEMU (52x / 56x / 57x / 58x real board names)
+sdk.py test run -T example/multimedia/lvgl/lvgl_v8_baselabel --backend qemu_system
+sdk.py test run -T example/multimedia/lvgl/lvgl_v8_examples --backend qemu_system -p sf32lb52-lcd_a128r16
+```
+
 The QEMU command line is derived automatically: after the build the backend reads
 `build_<board>_hcpu/rtconfig.h`, the board `ptab` and `main.elf` to choose the machine properties
 (`flash-base`/`flash-size`/`psram-size`/`psram2-size`/`exec-base`/`mpi1-psram`/`ezip-tool`) and
@@ -414,6 +420,10 @@ A `harness: pytest` suite has two layers of fixtures:
 (`tags: [lvgl, touch, qemu_system]`) and run `sdk.py test run --tag qemu_system --backend qemu_system`
 to select only those cases on the simulator (useful for cases that take long on real boards).
 Without `--backend qemu_system` the same case still runs on a real board through the Lab Agent.
+
+Existing cases: `example/multimedia/lvgl/lvgl_v8_baselabel` (render + periodic refresh) and
+`example/multimedia/lvgl/lvgl_v8_examples` (touch swipe), both written against the `ui` fixture and
+usable on real boards and QEMU.
 
 ## 5. Writing a `testcase.yaml`
 

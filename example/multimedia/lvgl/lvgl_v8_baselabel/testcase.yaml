@@ -1,0 +1,46 @@
+# LVGL baselabel example on real boards and the full-chip QEMU simulation.
+#
+# The label's uptime text is refreshed by an LVGL timer every second, so this
+# case checks both that the UI renders a real frame and that LVGL keeps
+# producing new frames afterwards. The same suite runs on either carrier:
+#   - real board: sdk.py test run -T ... -p <board>   (Lab Agent)
+#   - QEMU:       sdk.py test run -T ... --backend qemu_system -p <board>
+# The `qemu_system` tag marks this case for selection on the simulator, e.g.
+# `sdk.py test run --tag qemu_system --backend qemu_system`.
+#
+# Real-board runs need the firmware's LVGL test agent (ui_snap / ui_input);
+# `extra_configs` turns it on for both carriers, so one firmware config works
+# everywhere. The `ui` pytest fixture hides which carrier is behind it.
+#
+# Negative check: stop the refresh timer (or point an assertion at unchanged
+# frames) and `lvgl_v8_baselabel.render` must go red.
+tests:
+  - id: lvgl_v8_baselabel.render
+    description: LVGL baselabel example renders a real frame and refreshes over time
+    harness: pytest
+    tags: [lvgl, display, qemu_system]
+    timeout: 180
+    project_dir: project
+    extra_configs:
+      - CONFIG_LVGL_USING_AUTOTEST=y
+      # The EPD board enables BSP_USING_TOUCHD without selecting a TSC driver;
+      # drv_touch then allocates a 4096-byte init thread and asserts on the
+      # small startup heap. This display-only case does not need touch.
+      - "# CONFIG_BSP_USING_TOUCHD is not set"
+    platform_allow:
+      - sf32lb52-lcd_a128r16
+      - sf32lb56-lcd_n16r12n1
+      - sf32lb58-lcd_n16r32n1_qspi
+      - sf32lb58-lcd_n16r32n1_dsi
+      - dpi-hdk_lb57eybbn6_n16_qspi
+      - dpi-hdk_lb57gyd7n6_epd
+    # Default platforms for a bare run, all verified on QEMU.
+    integration_platforms:
+      - sf32lb52-lcd_a128r16
+      - sf32lb56-lcd_n16r12n1
+      - sf32lb58-lcd_n16r32n1_qspi
+      - sf32lb58-lcd_n16r32n1_dsi
+      - dpi-hdk_lb57eybbn6_n16_qspi
+      - dpi-hdk_lb57gyd7n6_epd
+    harness_config:
+      pytest_root: pytest

@@ -1,0 +1,34 @@
+# LVGL scroll example on real boards and the full-chip QEMU simulation.
+#
+# `lv_example_scroll_1` puts a 200x200 scrollable panel in the middle of the
+# screen with children that overflow it. Swiping upwards inside the panel must
+# scroll the content, which is visible as a screenshot change. The same suite
+# runs on either carrier through the `ui` fixture:
+#   - real board: sdk.py test run -T ... -p <board>   (Lab Agent)
+#   - QEMU:       sdk.py test run -T ... --backend qemu_system -p <board>
+# The `qemu_system` tag marks it for selection on the simulator. Only boards
+# whose touch path is modelled by the simulator (ft6146 / CO5300 panels) are
+# listed; on real boards any touch driver works through the firmware agent.
+#
+# Negative check: make the screen static (or drop the ft6146 device on QEMU)
+# and the case must fail instead of passing without injecting anything.
+tests:
+  - id: lvgl_v8_examples.touch_scroll
+    description: swipe inside the scrollable LVGL panel and observe the screen change
+    harness: pytest
+    tags: [lvgl, touch, qemu_system]
+    timeout: 180
+    project_dir: project
+    extra_configs:
+      - CONFIG_LVGL_USING_AUTOTEST=y
+    platform_allow:
+      - sf32lb52-lcd_a128r16
+      - dpi-hdk_lb57eybbn6_n16_qspi
+      - sf32lb58-lcd_n16r32n1_qspi
+    # Default platforms for a bare run, all verified on QEMU.
+    integration_platforms:
+      - sf32lb52-lcd_a128r16
+      - sf32lb58-lcd_n16r32n1_qspi
+      - dpi-hdk_lb57eybbn6_n16_qspi
+    harness_config:
+      pytest_root: pytest
