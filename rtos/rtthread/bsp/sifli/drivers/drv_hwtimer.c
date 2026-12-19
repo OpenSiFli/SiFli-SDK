@@ -1015,15 +1015,15 @@ __ROM_USED int bf0_hwtimer_init(void)
 
 void bf0_lptimer_start(rt_hwtimer_t *timer, uint32_t timeout)
 {
-    uint32_t counter = timeout * timer->freq / RT_TICK_PER_SECOND;
+    uint64_t counter = (uint64_t)timeout * timer->freq / RT_TICK_PER_SECOND;
     LPTIM_HandleTypeDef *tim = (LPTIM_HandleTypeDef *)timer->parent.user_data;
     if (counter > timer->info->maxcnt)
         counter = timer->info->maxcnt;
     timer->cycles = 1;
     timer->reload = 1;
-    timer->period_sec = counter / timer->freq;
+    timer->period_sec = (uint32_t)counter / timer->freq;
     timer->overflow = 0;
-    HAL_LPTIM_Counter_Start_IT(tim, counter);
+    HAL_LPTIM_Counter_Start_IT(tim, (uint32_t)counter);
 }
 
 // TODO: For A0 LCPU RC10K only, Revisit for future Chipset
