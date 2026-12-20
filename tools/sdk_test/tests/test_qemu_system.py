@@ -17,7 +17,10 @@ from unittest import mock
 from _support import SdkTestCase
 
 from sdk_test.backends import is_host_backend
+from sdk_test.backends.qemu_board import BoardInputConfig
 from sdk_test.backends.qemu_board import BoardQemuConfig
+from sdk_test.backends.qemu_board import EncoderInputConfig
+from sdk_test.backends.qemu_board import KeyInputConfig
 from sdk_test.backends.qemu_board import REPOSITORY_ROOT
 from sdk_test.backends.qemu_board import PanelConfig
 from sdk_test.backends.qemu_board import build_command
@@ -28,6 +31,8 @@ from sdk_test.backends.qemu_board import parse_rtconfig_h
 from sdk_test.backends.qemu_system import QemuControl
 from sdk_test.backends.qemu_system import QemuSystemBackend
 from sdk_test.backends.qemu_system import QmpClient
+from sdk_test.backends.qemu_system import QtestClient
+from sdk_test.backends.qemu_system import _start_qtest_listener
 from sdk_test.errors import BackendError
 from sdk_test.host_session import HostSessionServer
 from sdk_test.model import FixtureRef
@@ -43,7 +48,10 @@ from sdk_test.suite_helpers.simulator import HostSessionClient
 from sdk_test.suite_helpers.simulator import SimulatorError
 from sdk_test.suite_helpers.simulator import Touch
 from sdk_test.suite_helpers.ui import FirmwareUi
+from sdk_test.suite_helpers.ui import LvglCrashError
 from sdk_test.suite_helpers.ui import QemuUi
+from sdk_test.suite_helpers.ui import Widget
+from sdk_test.suite_helpers.ui import fnv1a_utf8
 from sdk_test.suite_helpers.ui import open_ui
 from sdk_test.harness.pytest import ENV_HOST_URL
 
@@ -534,6 +542,188 @@ class TestQemuBoard(SdkTestCase):
         info = QemuControl(None, cfg, None).info()
         self.assertIs(info["touch"]["log_ready"], True)
 
+    def test_board_input_derives_key_and_encoder_pins(self):
+        rtconfig = """
+            #define SOC_SF32LB52X 1
+            #define BSP_QSPI1_MODE 0
+            #define BSP_QSPI1_MEM_SIZE 8
+            #define BSP_USING_KEY1 1
+            #define BSP_KEY1_PIN 34
+            #define BSP_KEY1_ACTIVE_HIGH 1
+            #define BSP_USING_KEY2 1
+            #define BSP_KEY2_PIN 11
+            #define ENCODER_USING_DK05E01TF412 1
+            #define ENCODE_INPUT_PIN_A 45
+            #define ENCODE_INPUT_PIN_B 41
+        """
+        build_dir = self._build("sf32lb52-lcd_a128r16", rtconfig)
+        cfg = derive_board_config(build_dir, "sf32lb52-lcd_a128r16")
+        self.assertEqual(
+            cfg.input.keys,
+            (
+                KeyInputConfig("KEY1", 34, True),
+                KeyInputConfig("KEY2", 11, False),
+            ),
+        )
+        self.assertEqual(cfg.input.encoder, EncoderInputConfig(45, 41))
+        self.assertIsNone(cfg.input.reason)
+
+    def test_board_input_encoder_uses_kconfig_default_pins(self):
+        rtconfig = """
+            #define SOC_SF32LB52X 1
+            #define BSP_QSPI1_MODE 0
+            #define BSP_QSPI1_MEM_SIZE 8
+            #define ENCODER_USING_DK05E01TF412 1
+        """
+        build_dir = self._build("sf32lb52-lcd_a128r16", rtconfig)
+        cfg = derive_board_config(build_dir, "sf32lb52-lcd_a128r16")
+        self.assertEqual(cfg.input.keys, ())
+        self.assertEqual(cfg.input.encoder, EncoderInputConfig(45, 41))
+        self.assertIsNone(cfg.input.reason)
+
+    def test_board_input_no_inputs_explains_reason(self):
+        rtconfig = """
+            #define SOC_SF32LB52X 1
+            #define BSP_QSPI1_MODE 0
+            #define BSP_QSPI1_MEM_SIZE 8
+        """
+        build_dir = self._build("sf32lb52-lcd_a128r16", rtconfig)
+        cfg = derive_board_config(build_dir, "sf32lb52-lcd_a128r16")
+        self.assertEqual(cfg.input.keys, ())
+        self.assertIsNone(cfg.input.encoder)
+        self.assertIn("no physical key or encoder", cfg.input.reason)
+
+    def test_board_input_accepts_gpio2_pins_on_56x_and_58x(self):
+        for platform_name, soc, key_pin in (
+            ("sf32lb56-lcd_n16r12n1", "SOC_SF32LB56X", 128),
+            ("sf32lb58-lcd_n16r32n1_qspi", "SOC_SF32LB58X", 150),
+        ):
+            with self.subTest(platform=platform_name):
+                rtconfig = f"""
+                    #define {soc} 1
+                    #define BSP_USING_PSRAM1 1
+                    #define BSP_QSPI1_MEM_SIZE 8
+                    #define BSP_USING_KEY1 1
+                    #define BSP_KEY1_PIN {key_pin}
+                    #define BSP_KEY1_ACTIVE_HIGH 1
+                """
+                build_dir = self._build(platform_name, rtconfig)
+                cfg = derive_board_config(build_dir, platform_name)
+                self.assertEqual(
+                    cfg.input.keys,
+                    (KeyInputConfig("KEY1", key_pin, True),),
+                )
+                self.assertIsNone(cfg.input.reason)
+
+    def test_board_input_marks_unmodelled_pins_unavailable(self):
+        rtconfig = """
+            #define SOC_SF32LB57X 1
+            #define BSP_USING_PSRAM1 1
+            #define BSP_QSPI1_MEM_SIZE 8
+            #define BSP_USING_KEY1 1
+            #define BSP_KEY1_PIN 150
+            #define BSP_KEY1_ACTIVE_HIGH 1
+            #define BSP_USING_KEY2 1
+            #define BSP_KEY2_PIN 34
+            #define BSP_KEY2_ACTIVE_HIGH 1
+            #define ENCODER_USING_DK05E01TF412 1
+            #define ENCODE_INPUT_PIN_A 45
+            #define ENCODE_INPUT_PIN_B 41
+        """
+        build_dir = self._build(
+            "dpi-hdk_lb57eybbn6_n16_qspi",
+            rtconfig,
+            segments=[(0x14020000, 0x14020000)],
+        )
+        cfg = derive_board_config(build_dir, "dpi-hdk_lb57eybbn6_n16_qspi")
+        self.assertEqual(cfg.input.keys, (KeyInputConfig("KEY2", 34, True),))
+        self.assertEqual(cfg.input.encoder, EncoderInputConfig(45, 41))
+        self.assertIn("KEY1", cfg.input.reason)
+        self.assertIn("not modelled", cfg.input.reason)
+
+    def test_board_input_52x_gpio_boundaries_and_ranges(self):
+        rtconfig = """
+            #define SOC_SF32LB52X 1
+            #define BSP_QSPI1_MODE 0
+            #define BSP_QSPI1_MEM_SIZE 8
+            #define BSP_USING_KEY1 1
+            #define BSP_KEY1_PIN 68
+            #define BSP_USING_KEY2 1
+            #define BSP_KEY2_PIN 97
+            #define BSP_KEY2_ACTIVE_HIGH 1
+            #define ENCODER_USING_DK05E01TF412 1
+            #define ENCODE_INPUT_PIN_A 128
+            #define ENCODE_INPUT_PIN_B 41
+        """
+        build_dir = self._build("sf32lb52-lcd_a128r16", rtconfig)
+        cfg = derive_board_config(build_dir, "sf32lb52-lcd_a128r16")
+        # 52x gpio1 has 2 banks (64 lines): pin 68 is not modelled; gpio2 has
+        # 1 bank (32 lines): pin 97 -> line 1 is modelled, 128 -> line 32 is not.
+        self.assertEqual(cfg.input.keys, (KeyInputConfig("KEY2", 97, True),))
+        self.assertIsNone(cfg.input.encoder)
+        self.assertIn("KEY1", cfg.input.reason)
+        self.assertIn("encoder A", cfg.input.reason)
+
+        out_of_range = """
+            #define SOC_SF32LB52X 1
+            #define BSP_QSPI1_MODE 0
+            #define BSP_QSPI1_MEM_SIZE 8
+            #define BSP_USING_KEY1 1
+            #define BSP_KEY1_PIN 160
+            #define BSP_USING_KEY2 1
+        """
+        build_dir = self._build("sf32lb52-lcd_a128r16", out_of_range)
+        cfg = derive_board_config(build_dir, "sf32lb52-lcd_a128r16")
+        self.assertEqual(cfg.input.keys, ())
+        self.assertIn("outside the rt_pin range", cfg.input.reason)
+        self.assertIn("BSP_KEY2_PIN is missing", cfg.input.reason)
+
+    def test_control_info_reports_input_configuration(self):
+        cfg = BoardQemuConfig(
+            board="b",
+            machine="sf32lb52x",
+            machine_props=(),
+            display_kind="none",
+            display_size=(0, 0),
+            panel=None,
+            touch=None,
+            input=BoardInputConfig(
+                keys=(KeyInputConfig("KEY1", 34, True),),
+                encoder=EncoderInputConfig(45, 41),
+                reason="KEY2 pin 128 is not modelled",
+            ),
+        )
+        info = QemuControl(None, cfg, None).info()
+        self.assertEqual(
+            info["input"],
+            {
+                "keys": [{"name": "KEY1", "pin": 34, "active_high": True}],
+                "encoder": {"pin_a": 45, "pin_b": 41},
+                "reason": "KEY2 pin 128 is not modelled",
+            },
+        )
+
+    def test_command_includes_qtest_when_listener_port_is_given(self):
+        cfg = BoardQemuConfig(
+            board="b",
+            machine="sf32lb52x",
+            machine_props=(),
+            display_kind="none",
+            display_size=(0, 0),
+            panel=None,
+            touch=None,
+        )
+        command = build_command(
+            cfg, "qemu-system-arm", "main.elf", 12345, qtest_port=23456
+        )
+        index = command.index("-qtest")
+        self.assertEqual(command[index + 1], "tcp:127.0.0.1:23456")
+        self.assertIn("-S", command)
+        self.assertEqual(command[-2:], ["-kernel", "main.elf"])
+        without = build_command(cfg, "qemu-system-arm", "main.elf", 12345)
+        self.assertNotIn("-qtest", without)
+        self.assertNotIn("-S", without)
+
     def test_pseudo_soc_and_missing_rtconfig_are_rejected(self):
         build_dir = self._build(
             "qemu_sf32lb52x", "#define SOC_QEMU 1\n#define SOC_SF32LB52X 1\n"
@@ -543,7 +733,6 @@ class TestQemuBoard(SdkTestCase):
         self.assertIn("pseudo-SoC", str(caught.exception))
         with self.assertRaises(BackendError):
             derive_board_config(os.path.join(self.root, "empty"), "sf32lb52-lcd_a128r16")
-
 
 class TestQmpClient(SdkTestCase):
     def _server(self, handler):
@@ -669,6 +858,252 @@ class TestQmpClient(SdkTestCase):
         self.assertIn("closed", str(second.exception))
 
 
+class _FakeQtestReader:
+    def __init__(self, replies):
+        self._replies = list(replies)
+        self.closed = False
+
+    def readline(self):
+        if not self._replies:
+            return ""
+        return self._replies.pop(0)
+
+    def close(self):
+        self.closed = True
+
+
+class _FakeQtestSocket:
+    def __init__(self, replies=()):
+        self.reader = _FakeQtestReader(replies)
+        self.sent = []
+        self.closed = False
+        self.timeout = None
+
+    def makefile(self, *args, **kwargs):
+        return self.reader
+
+    def settimeout(self, value):
+        self.timeout = value
+
+    def sendall(self, data):
+        self.sent.append(data.decode("utf-8"))
+
+    def close(self):
+        self.closed = True
+
+
+class _FailingQtestSocket(_FakeQtestSocket):
+    def sendall(self, data):
+        raise OSError("broken pipe")
+
+
+class _RecordingQtest:
+    def __init__(self, fail=False):
+        self.commands = []
+        self.fail = fail
+
+    def command(self, text):
+        self.commands.append(text)
+        if self.fail:
+            raise BackendError("QEMU qtest command failed: FAIL no such irq")
+        return "OK"
+
+
+def _input_board_config(**kwargs):
+    return BoardQemuConfig(
+        board="b",
+        machine="sf32lb52x",
+        machine_props=(),
+        display_kind="none",
+        display_size=(0, 0),
+        panel=None,
+        touch=None,
+        input=BoardInputConfig(**kwargs),
+    )
+
+
+class TestQtestAndGpioControl(SdkTestCase):
+    def test_command_sends_set_irq_in_and_checks_ok(self):
+        sock = _FakeQtestSocket(["OK\n"])
+        client = QtestClient(sock)
+        self.assertEqual(
+            client.command("set_irq_in /machine/gpio1 unnamed-gpio-in 34 1"), "OK"
+        )
+        self.assertEqual(
+            sock.sent,
+            ["set_irq_in /machine/gpio1 unnamed-gpio-in 34 1\n"],
+        )
+
+    def test_failure_reply_raises_and_keeps_connection_in_sync(self):
+        sock = _FakeQtestSocket(["FAIL no such irq\n", "OK\n"])
+        client = QtestClient(sock)
+        with self.assertRaises(BackendError) as caught:
+            client.command("set_irq_in /machine/gpio2 unnamed-gpio-in 54 1")
+        self.assertIn("FAIL no such irq", str(caught.exception))
+        self.assertEqual(client.command("set_irq_in x y 0 0"), "OK")
+
+    def test_closed_or_failing_socket_raises(self):
+        sock = _FakeQtestSocket([])
+        client = QtestClient(sock)
+        with self.assertRaises(BackendError) as caught:
+            client.command("x")
+        self.assertIn("closed", str(caught.exception))
+        self.assertTrue(sock.reader.closed)
+        self.assertTrue(sock.closed)
+        with self.assertRaises(BackendError):
+            client.command("x")
+
+        broken = QtestClient(_FailingQtestSocket())
+        with self.assertRaises(BackendError) as caught:
+            broken.command("x")
+        self.assertIn("write failed", str(caught.exception))
+
+    def test_accept_returns_client_for_connecting_peer(self):
+        listener, port = _start_qtest_listener()
+        self.addCleanup(listener.close)
+        peer = socket.create_connection(("127.0.0.1", port), timeout=2.0)
+        self.addCleanup(peer.close)
+        client = QtestClient.accept(listener, timeout=2.0)
+        self.addCleanup(client.close)
+        self.assertIsInstance(client, QtestClient)
+
+    def test_accept_times_out_and_reports_exited_qemu(self):
+        listener, _port = _start_qtest_listener()
+        self.addCleanup(listener.close)
+        started = time.monotonic()
+        with self.assertRaises(BackendError) as caught:
+            QtestClient.accept(listener, timeout=0.05)
+        self.assertIn("qtest", str(caught.exception))
+        self.assertLess(time.monotonic() - started, 1.0)
+
+        process = mock.MagicMock()
+        process.poll.return_value = 1
+        with self.assertRaises(BackendError) as caught:
+            QtestClient.accept(listener, timeout=1.0, process=process)
+        self.assertIn("exited with code 1", str(caught.exception))
+
+    def test_set_gpio_maps_rt_pin_to_gpio_instance(self):
+        qtest = _RecordingQtest()
+        control = QemuControl(None, _input_board_config(), None, qtest)
+        control.set_gpio(34, 1)
+        control.set_gpio(96, 1)
+        control.set_gpio(128, 0)
+        control.set_gpio(159, 1)
+        self.assertEqual(
+            qtest.commands,
+            [
+                "set_irq_in /machine/gpio1 unnamed-gpio-in 34 1",
+                "set_irq_in /machine/gpio2 unnamed-gpio-in 0 1",
+                "set_irq_in /machine/gpio2 unnamed-gpio-in 32 0",
+                "set_irq_in /machine/gpio2 unnamed-gpio-in 63 1",
+            ],
+        )
+
+    def test_set_gpio_rejects_out_of_range_and_invalid_levels(self):
+        control = QemuControl(None, _input_board_config(), None, _RecordingQtest())
+        for pin, level in ((-1, 1), (160, 1), (34, 2), (34, -1), (True, 1)):
+            with self.subTest(pin=pin, level=level):
+                with self.assertRaises(ValueError):
+                    control.set_gpio(pin, level)
+
+    def test_set_gpio_requires_qtest_channel_and_reports_failures(self):
+        with self.assertRaises(BackendError) as caught:
+            QemuControl(None, _input_board_config(), None).set_gpio(34, 1)
+        self.assertIn("qtest", str(caught.exception))
+        failing = QemuControl(
+            None, _input_board_config(), None, _RecordingQtest(fail=True)
+        )
+        with self.assertRaises(BackendError) as caught:
+            failing.set_gpio(34, 1)
+        self.assertIn("no such irq", str(caught.exception))
+
+    def test_apply_initial_inputs_drives_idle_levels(self):
+        cfg = _input_board_config(
+            keys=(
+                KeyInputConfig("KEY1", 34, True),
+                KeyInputConfig("KEY2", 11, False),
+            ),
+            encoder=EncoderInputConfig(45, 41),
+        )
+        qtest = _RecordingQtest()
+        QemuControl(None, cfg, None, qtest).apply_initial_inputs()
+        self.assertEqual(
+            qtest.commands,
+            [
+                "set_irq_in /machine/gpio1 unnamed-gpio-in 34 0",
+                "set_irq_in /machine/gpio1 unnamed-gpio-in 11 1",
+                "set_irq_in /machine/gpio1 unnamed-gpio-in 45 0",
+                "set_irq_in /machine/gpio1 unnamed-gpio-in 41 0",
+            ],
+        )
+
+    def test_apply_initial_inputs_drops_pins_the_qemu_model_lacks(self):
+        class _Gpio2FailingQtest:
+            def __init__(self):
+                self.commands = []
+
+            def command(self, text):
+                self.commands.append(text)
+                if "/machine/gpio2" in text:
+                    raise BackendError(
+                        'QEMU qtest command failed: FAIL unknown path "/machine/gpio2"'
+                    )
+                return "OK"
+
+        cfg = _input_board_config(
+            keys=(
+                KeyInputConfig("KEY1", 34, True),
+                KeyInputConfig("KEY2", 128, True),
+            ),
+            encoder=EncoderInputConfig(45, 41),
+        )
+        qtest = _Gpio2FailingQtest()
+        control = QemuControl(None, cfg, None, qtest)
+        control.apply_initial_inputs()
+        info = control.info()
+        self.assertEqual(
+            info["input"]["keys"],
+            [{"name": "KEY1", "pin": 34, "active_high": True}],
+        )
+        self.assertEqual(info["input"]["encoder"], {"pin_a": 45, "pin_b": 41})
+        self.assertIn("KEY2", info["input"]["reason"])
+        self.assertIn("FAIL unknown path", info["input"]["reason"])
+        self.assertEqual(
+            qtest.commands,
+            [
+                "set_irq_in /machine/gpio1 unnamed-gpio-in 34 0",
+                "set_irq_in /machine/gpio2 unnamed-gpio-in 32 0",
+                "set_irq_in /machine/gpio1 unnamed-gpio-in 45 0",
+                "set_irq_in /machine/gpio1 unnamed-gpio-in 41 0",
+            ],
+        )
+
+    def test_apply_initial_inputs_drops_encoder_when_any_pin_fails(self):
+        class _EncoderFailQtest:
+            def __init__(self):
+                self.commands = []
+
+            def command(self, text):
+                self.commands.append(text)
+                if "unnamed-gpio-in 41 " in text:
+                    raise BackendError("QEMU qtest command failed: FAIL no such irq")
+                return "OK"
+
+        cfg = _input_board_config(
+            keys=(KeyInputConfig("KEY1", 34, True),),
+            encoder=EncoderInputConfig(45, 41),
+        )
+        control = QemuControl(None, cfg, None, _EncoderFailQtest())
+        control.apply_initial_inputs()
+        info = control.info()
+        self.assertEqual(
+            info["input"]["keys"],
+            [{"name": "KEY1", "pin": 34, "active_high": True}],
+        )
+        self.assertIsNone(info["input"]["encoder"])
+        self.assertIn("encoder pin 41", info["input"]["reason"])
+
+
 class FakeConsole:
     def __init__(self) -> None:
         self.buffer = ""
@@ -690,12 +1125,21 @@ class FakeConsole:
 class FakeControl:
     def __init__(self) -> None:
         self.touch_calls = []
+        self.gpio_calls = []
         self.resets = 0
         self.info_payload = {
             "board": "sf32lb52-lcd_a128r16",
             "machine": "sf32lb52x",
             "display": {"available": True, "width": 2, "height": 2, "kind": "qspi"},
             "touch": {"available": True, "max_x": 390, "max_y": 450},
+            "input": {
+                "keys": [
+                    {"name": "KEY1", "pin": 34, "active_high": True},
+                    {"name": "KEY2", "pin": 11, "active_high": False},
+                ],
+                "encoder": {"pin_a": 45, "pin_b": 41},
+                "reason": None,
+            },
         }
         self.ppm = b"P6\n2 2\n255\n" + bytes(
             [
@@ -714,6 +1158,13 @@ class FakeControl:
 
     def touch_set(self, x, y, down):
         self.touch_calls.append((int(x), int(y), bool(down)))
+
+    def set_gpio(self, pin, level):
+        if not 0 <= int(pin) <= 159:
+            raise ValueError(
+                f"rt_pin {pin} is outside the QEMU GPIO input range 0..159"
+            )
+        self.gpio_calls.append((int(pin), int(level)))
 
     def reset(self):
         self.resets += 1
@@ -847,6 +1298,82 @@ class TestHostSessionAndSimulator(SdkTestCase):
         with self.assertRaises(SimulatorError):
             touch.swipe(10, 10, 20, 10, duration_ms=2, steps=2)
         self.assertEqual(self.control.touch_calls[-1], (15, 10, False))
+
+    def test_sim_gpio_route_records_and_validates(self):
+        self.client.set_gpio(34, 1)
+        self.client.set_gpio(128, 0)
+        self.assertEqual(self.control.gpio_calls, [(34, 1), (128, 0)])
+        for payload, needle in (
+            ({"pin": "34", "level": 1}, "pin"),
+            ({"pin": True, "level": 1}, "pin"),
+            ({"level": 1}, "pin"),
+            ({"pin": 34}, "level"),
+            ({"pin": 34, "level": 2}, "level"),
+            ({"pin": 34, "level": True}, "level"),
+        ):
+            with self.subTest(payload=payload):
+                with self.assertRaises(SimulatorError) as caught:
+                    self.client._post_json("/sim/gpio", payload)
+                self.assertIn("400", str(caught.exception))
+                self.assertIn(needle, str(caught.exception))
+        with self.assertRaises(SimulatorError) as caught:
+            self.client.set_gpio(160, 1)
+        self.assertIn("0..159", str(caught.exception))
+
+    def test_sim_info_reports_input_configuration(self):
+        info = self.client.info()
+        self.assertEqual(
+            info["input"]["keys"][0],
+            {"name": "KEY1", "pin": 34, "active_high": True},
+        )
+        self.assertEqual(info["input"]["encoder"], {"pin_a": 45, "pin_b": 41})
+        self.assertIsNone(info["input"]["reason"])
+
+    def test_touch_wait_ready_calls_check_on_each_round(self):
+        calls = []
+
+        def check():
+            calls.append(1)
+            if len(calls) >= 3:
+                raise LvglCrashError("firmware crashed")
+
+        touch = Touch(self.client)
+        with mock.patch(
+            "sdk_test.suite_helpers.simulator.time.sleep", lambda _seconds: None
+        ):
+            with self.assertRaises(LvglCrashError):
+                touch.wait_ready(timeout=2.0, check=check)
+        self.assertEqual(len(calls), 3)
+
+    def test_touch_wait_ready_check_passes_when_ready(self):
+        self.console.buffer = "E/drv.ft6146 tp_init: ft6146 id_L=56\n"
+        calls = []
+        touch = Touch(self.client)
+        touch.wait_ready(timeout=1.0, check=lambda: calls.append(1))
+        self.assertGreaterEqual(len(calls), 1)
+
+    def test_touch_swipe_hold_ms_precedes_first_move(self):
+        sleeps = []
+        touch = Touch(self.client)
+        with mock.patch(
+            "sdk_test.suite_helpers.simulator.time.sleep",
+            side_effect=sleeps.append,
+        ):
+            touch.swipe(0, 0, 10, 0, duration_ms=20, steps=2, hold_ms=80)
+        self.assertEqual(sleeps, [0.08, 0.01, 0.01])
+        self.assertEqual(self.control.touch_calls[0], (0, 0, True))
+        self.assertEqual(self.control.touch_calls[1], (5, 0, True))
+        self.assertEqual(self.control.touch_calls[-1], (10, 0, False))
+
+    def test_touch_swipe_without_hold_sleeps_only_for_movement(self):
+        sleeps = []
+        touch = Touch(self.client)
+        with mock.patch(
+            "sdk_test.suite_helpers.simulator.time.sleep",
+            side_effect=sleeps.append,
+        ):
+            touch.swipe(0, 0, 10, 0, duration_ms=20, steps=2)
+        self.assertEqual(sleeps, [0.01, 0.01])
 
     def test_reset_goes_through_control(self):
         self.client.reset("local")
@@ -1110,6 +1637,7 @@ class TestHostSessionAndSimulator(SdkTestCase):
         console = mock.MagicMock()
         console.transcript = ""
         qmp = mock.MagicMock()
+        qtest = mock.MagicMock()
         server = mock.MagicMock()
         server.start.return_value = server
         instance = TestInstance(
@@ -1129,6 +1657,8 @@ class TestHostSessionAndSimulator(SdkTestCase):
         ), mock.patch(
             "sdk_test.backends.qemu_system.QmpClient.connect", return_value=qmp
         ), mock.patch(
+            "sdk_test.backends.qemu_system.QtestClient.accept", return_value=qtest
+        ), mock.patch(
             "sdk_test.backends.qemu_system.HostSessionServer", return_value=server
         ), mock.patch(
             "sdk_test.backends.qemu_system.wait_until_ready",
@@ -1139,6 +1669,7 @@ class TestHostSessionAndSimulator(SdkTestCase):
                     instance, "sf32lb52-lcd_a128r16", build_dir=build_dir
                 )
         server.close.assert_called_once()
+        qtest.close.assert_called_once()
         qmp.close.assert_called_once()
         console.stop.assert_called_once()
         process.terminate.assert_called_once()
@@ -1177,6 +1708,7 @@ class TestHostSessionAndSimulator(SdkTestCase):
             console.transcript = ""
             consoles.append(console)
         qmp = mock.MagicMock()
+        qtest = mock.MagicMock()
         server = mock.MagicMock()
         server.start.return_value = server
         instance = TestInstance(
@@ -1201,6 +1733,8 @@ class TestHostSessionAndSimulator(SdkTestCase):
                 qmp,
             ],
         ) as connect, mock.patch(
+            "sdk_test.backends.qemu_system.QtestClient.accept", return_value=qtest
+        ), mock.patch(
             "sdk_test.backends.qemu_system.HostSessionServer", return_value=server
         ), mock.patch(
             "sdk_test.backends.qemu_system.wait_until_ready"
@@ -1250,6 +1784,7 @@ class TestHostSessionAndSimulator(SdkTestCase):
         second_console = mock.MagicMock()
         second_console.transcript = ""
         qmp = mock.MagicMock()
+        qtest = mock.MagicMock()
         server = mock.MagicMock()
         server.start.return_value = server
         instance = TestInstance(
@@ -1275,6 +1810,8 @@ class TestHostSessionAndSimulator(SdkTestCase):
                 qmp,
             ],
         ) as connect, mock.patch(
+            "sdk_test.backends.qemu_system.QtestClient.accept", return_value=qtest
+        ), mock.patch(
             "sdk_test.backends.qemu_system.HostSessionServer", return_value=server
         ), mock.patch(
             "sdk_test.backends.qemu_system.wait_until_ready"
@@ -1343,6 +1880,158 @@ class TestHostSessionAndSimulator(SdkTestCase):
         self.assertEqual(connect.call_count, 1)
         console.stop.assert_called_once()
         process.terminate.assert_called_once()
+
+    def test_open_survives_unmodelled_gpio2_key_and_resumes_after_inputs(self):
+        board = "sf32lb56-lcd_n16r12n1"
+        rtconfig = """
+            #define SOC_SF32LB56X 1
+            #define BSP_USING_PSRAM1 1
+            #define BSP_QSPI1_MEM_SIZE 8
+            #define BSP_USING_KEY1 1
+            #define BSP_KEY1_PIN 34
+            #define BSP_KEY1_ACTIVE_HIGH 1
+            #define BSP_USING_KEY2 1
+            #define BSP_KEY2_PIN 128
+            #define BSP_KEY2_ACTIVE_HIGH 1
+        """
+        build_dir = os.path.join(self.root, f"build_{board}_hcpu")
+        os.makedirs(build_dir, exist_ok=True)
+        with open(
+            os.path.join(build_dir, "rtconfig.h"), "w", encoding="utf-8"
+        ) as handle:
+            handle.write(rtconfig)
+        write_elf(
+            os.path.join(build_dir, "main.elf"), [(0x14000000, 0x14000000)]
+        )
+        events = []
+
+        class _Qtest:
+            def command(self, text):
+                events.append(("qtest", text))
+                if "/machine/gpio2" in text:
+                    raise BackendError("FAIL unknown path \"/machine/gpio2\"")
+                return "OK"
+
+            def close(self):
+                events.append(("qtest.close",))
+
+        class _Qmp:
+            def execute(self, command, **arguments):
+                events.append(("qmp", command))
+                return {}
+
+            def close(self):
+                events.append(("qmp.close",))
+
+        process = mock.MagicMock()
+        process.poll.return_value = None
+        process.wait.return_value = 0
+        process.stdin = None
+        process.stdout = None
+        console = mock.MagicMock()
+        console.transcript = ""
+        server = mock.MagicMock()
+        server.start.return_value = server
+        instance = TestInstance(
+            id="case/test",
+            testsuite_root=self.root,
+            testcase_dir=self.root,
+            tests_key="test",
+        )
+        with mock.patch(
+            "sdk_test.backends.qemu_system.find_qemu", return_value="qemu"
+        ), mock.patch(
+            "sdk_test.backends.qemu_system._ensure_machine_supported"
+        ), mock.patch(
+            "sdk_test.backends.qemu_system.subprocess.Popen", return_value=process
+        ) as popen, mock.patch(
+            "sdk_test.backends.qemu_system.QemuConsole", return_value=console
+        ), mock.patch(
+            "sdk_test.backends.qemu_system.QmpClient.connect", return_value=_Qmp()
+        ), mock.patch(
+            "sdk_test.backends.qemu_system.QtestClient.accept", return_value=_Qtest()
+        ), mock.patch(
+            "sdk_test.backends.qemu_system.HostSessionServer", return_value=server
+        ), mock.patch(
+            "sdk_test.backends.qemu_system.wait_until_ready"
+        ):
+            sess = QemuSystemBackend().open(instance, board, build_dir=build_dir)
+            self.addCleanup(sess.close)
+        command = popen.call_args[0][0]
+        self.assertIn("-S", command)
+        self.assertIn("-qtest", command)
+        info = sess.control.info()
+        self.assertEqual(
+            [key["name"] for key in info["input"]["keys"]], ["KEY1"]
+        )
+        self.assertIsNone(info["input"]["encoder"])
+        self.assertIn("KEY2", info["input"]["reason"])
+        cont_index = events.index(("qmp", "cont"))
+        self.assertIn(
+            ("qtest", "set_irq_in /machine/gpio1 unnamed-gpio-in 34 0"),
+            events[:cont_index],
+        )
+        self.assertIn(
+            ("qtest", "set_irq_in /machine/gpio2 unnamed-gpio-in 32 0"),
+            events[:cont_index],
+        )
+
+    def test_open_reports_qtest_channel_failure_not_qmp(self):
+        rtconfig = """
+            #define SOC_SF32LB52X 1
+            #define BSP_USING_LCD 1
+            #define BSP_LCDC_USING_QADSPI 1
+            #define LCD_HOR_RES_MAX 390
+            #define LCD_VER_RES_MAX 450
+            #define LCD_USING_TFT_CO5300 1
+            #define BSP_USING_PSRAM1 1
+            #define BSP_QSPI1_MEM_SIZE 16
+        """
+        build_dir = os.path.join(self.root, "build_sf32lb52-lcd_a128r16_hcpu")
+        os.makedirs(build_dir, exist_ok=True)
+        with open(
+            os.path.join(build_dir, "rtconfig.h"), "w", encoding="utf-8"
+        ) as handle:
+            handle.write(rtconfig)
+        write_elf(
+            os.path.join(build_dir, "main.elf"), [(0x10000000, 0x10000000)]
+        )
+        process = mock.MagicMock()
+        process.poll.return_value = None
+        process.wait.return_value = 0
+        process.stdin = None
+        process.stdout = None
+        console = mock.MagicMock()
+        console.transcript = ""
+        instance = TestInstance(
+            id="case/test",
+            testsuite_root=self.root,
+            testcase_dir=self.root,
+            tests_key="test",
+        )
+        with mock.patch(
+            "sdk_test.backends.qemu_system.find_qemu", return_value="qemu"
+        ), mock.patch(
+            "sdk_test.backends.qemu_system._ensure_machine_supported"
+        ), mock.patch(
+            "sdk_test.backends.qemu_system.subprocess.Popen", return_value=process
+        ), mock.patch(
+            "sdk_test.backends.qemu_system.QemuConsole", return_value=console
+        ), mock.patch(
+            "sdk_test.backends.qemu_system.QmpClient.connect",
+            return_value=mock.MagicMock(),
+        ), mock.patch(
+            "sdk_test.backends.qemu_system.QtestClient.accept",
+            side_effect=BackendError("Cannot accept QEMU qtest connection: timed out"),
+        ):
+            with self.assertRaises(BackendError) as caught:
+                QemuSystemBackend().open(
+                    instance, "sf32lb52-lcd_a128r16", build_dir=build_dir
+                )
+        message = str(caught.exception)
+        self.assertIn("qtest", message)
+        self.assertIn("may not support -qtest", message)
+        self.assertNotIn("did not expose QMP", message)
 
     def test_ui_wait_stable_handles_resolution_change(self):
         class _ResizingDisplay:
@@ -1622,6 +2311,548 @@ class TestHostSessionAndSimulator(SdkTestCase):
         )
         ui = open_ui(object())
         self.assertIsInstance(ui, FirmwareUi)
+
+
+class _CommandDut:
+    """Minimal firmware console DUT for ``QemuUi`` / ``FirmwareUi`` tests."""
+
+    def __init__(self, handler):
+        self._handler = handler
+        self._buffer = ""
+        self.client = None
+        self.sent_lines = []
+
+    def send_line(self, line, request_timeout=None):
+        self.sent_lines.append(line)
+        reply = self._handler(line)
+        if reply:
+            self._buffer += reply
+
+    def write(self, data, request_timeout=None):
+        reply = self._handler(data)
+        if reply:
+            self._buffer += reply
+
+    def read(self, timeout=0.1, request_timeout=None):
+        return ""
+
+
+_TREE_DUMP = (
+    "@TREE:BEGIN scr=390x450 rot=0\r\n"
+    "@NODE:id=1 p=0 d=0 t=obj r=0,0,389,449 c=0,0,389,449\r\n"
+    '@NODE:id=2 p=1 d=1 t=label r=16,12,240,44 c=16,12,240,44 txt="Wi-Fi"\r\n'
+    "@TREE:END count=2\r\n"
+)
+
+
+class TestQemuUi(SdkTestCase):
+    def setUp(self):
+        super().setUp()
+        self.console = FakeConsole()
+        self.control = FakeControl()
+        self.server = HostSessionServer(self.console, self.control).start()
+        self.addCleanup(self.server.close)
+        self.client = HostSessionClient(self.server.url)
+        self._out = os.environ.get("SIFLI_TEST_OUT_DIR")
+        os.environ["SIFLI_TEST_OUT_DIR"] = self.mkdir("out")
+        self.addCleanup(self._restore_out)
+
+    def _restore_out(self):
+        if self._out is None:
+            os.environ.pop("SIFLI_TEST_OUT_DIR", None)
+        else:
+            os.environ["SIFLI_TEST_OUT_DIR"] = self._out
+
+    def _bind_dut(self):
+        return Dut(
+            console=self.client.console_for("local"),
+            client=self.client,
+            testbed_id="local",
+        )
+
+    def _make_ui(self, dut=None):
+        if dut is None:
+            dut = self._bind_dut()
+        return QemuUi(Display(self.client), Touch(self.client), dut, client=self.client)
+
+    # -- health --------------------------------------------------------------
+
+    def test_screenshot_raises_lvgl_crash_error_immediately(self):
+        ui = self._make_ui()
+        self.assertEqual(ui.screenshot().size, (2, 2))
+        self.console.buffer += "HardFault!\n"
+        started = time.monotonic()
+        with self.assertRaises(LvglCrashError):
+            ui.screenshot()
+        self.assertLess(time.monotonic() - started, 1.0)
+
+    def test_wait_for_fails_fast_on_firmware_crash(self):
+        self.console.buffer = "RT_ASSERT failed\n"
+        ui = self._make_ui()
+        started = time.monotonic()
+        with self.assertRaises(LvglCrashError):
+            ui.wait_for(lambda _img: False, timeout=3.0, interval=0.01)
+        self.assertLess(time.monotonic() - started, 1.0)
+
+    def test_wait_ready_fails_fast_on_firmware_crash(self):
+        self.console.buffer = "LV_ASSERT failed\n"
+        ui = self._make_ui()
+        started = time.monotonic()
+        with self.assertRaises(LvglCrashError):
+            ui.wait_ready(timeout=5.0)
+        self.assertLess(time.monotonic() - started, 1.0)
+
+    def test_wait_ready_passes_health_check_into_touch_wait(self):
+        ui = self._make_ui()
+        calls = []
+        original_check = ui.check_health
+
+        def check():
+            calls.append(1)
+            if len(calls) >= 2:
+                raise LvglCrashError("crash during touch wait")
+            return original_check()
+
+        ui.check_health = check
+        with mock.patch(
+            "sdk_test.suite_helpers.simulator.time.sleep", lambda _seconds: None
+        ):
+            with self.assertRaises(LvglCrashError):
+                ui.wait_ready(timeout=5.0)
+        self.assertGreaterEqual(len(calls), 2)
+
+    def test_health_check_is_noop_without_firmware_console(self):
+        ui = QemuUi(Display(self.client), None, object(), client=self.client)
+        ui.check_health()
+        self.assertIsNone(ui.last_screen_size)
+        self.assertEqual(ui.last_rotation, 0)
+
+    # -- firmware console delegation ----------------------------------------
+
+    def test_firmware_console_methods_go_through_lvgl_session(self):
+        self.control.info_payload["input"]["encoder"] = None
+
+        def handler(line):
+            if line == "ui_tree":
+                return _TREE_DUMP
+            if line == "ui_stats":
+                return "@STATS:frames=12 tick_ms=340 last_ms=330 anims=1 w=390 h=450 rot=0\r\n"
+            if line == "list_app":
+                return "app_id   state\r\nclock    RUNNING\r\nsetting  SUSPEND\r\nmsh />\r\n"
+            if line == "free":
+                return (
+                    "total memory: 262144\r\n"
+                    "used memory : 62144\r\n"
+                    "maximum allocated memory: 90000\r\n"
+                    "msh />\r\n"
+                )
+            if line.startswith("ui_input key"):
+                return "@IN:QUEUED id=3\r\n@IN:END id=3 status=ok\r\n"
+            if line.startswith("ui_input enc"):
+                return "@IN:QUEUED id=4\r\n@IN:END id=4 status=ok\r\n"
+            return ""
+
+        ui = QemuUi(
+            Display(self.client), None, _CommandDut(handler), client=self.client
+        )
+        widgets = ui.get_ui_tree()
+        self.assertEqual(len(widgets), 2)
+        self.assertEqual(ui.last_screen_size, (390, 450))
+        self.assertEqual(ui.last_rotation, 0)
+        found = ui.find_widget(type="label", text="Wi-Fi")
+        self.assertEqual(found.id, 2)
+        self.assertEqual(ui.find_widgets(type="label")[0].text, "Wi-Fi")
+        stats = ui.get_render_stats()
+        self.assertEqual(stats["frames"], 12)
+        self.assertEqual(ui.get_active_app(), "clock")
+        self.assertEqual(ui.get_memory_info()["available"], 200000)
+        self.assertIn("total memory", ui.run_cmd("free"))
+        # LVGL key names and numeric codes fall back to firmware ui_input
+        self.assertEqual(ui.press_key("ENTER", duration_ms=40), 3)
+        self.assertEqual(ui.rotate_encoder(-3), 4)
+
+    def test_missing_autotest_command_hint_includes_config_symbol(self):
+        def handler(line):
+            if line == "ui_tree":
+                return "ui_tree: command not found.\r\nmsh />\r\n"
+            if line == "\r":
+                return "msh />\r\n"
+            return ""
+
+        ui = QemuUi(Display(self.client), None, _CommandDut(handler))
+        original = ui._lvgl._execute_command
+
+        def capped(cmd, end_pattern, *, timeout=None, **kwargs):
+            return original(
+                cmd, end_pattern, timeout=min(timeout or 0.05, 0.05), **kwargs
+            )
+
+        # Keep the negative test fast; the production path uses 8 s for ui_tree.
+        ui._lvgl._execute_command = capped
+        ui._lvgl.probe_timeout = 0.05
+        with self.assertRaises(AssertionError) as caught:
+            ui.find_widget(type="label")
+        self.assertIn("CONFIG_LVGL_USING_AUTOTEST", str(caught.exception))
+
+    def test_methods_report_missing_firmware_console(self):
+        ui = QemuUi(Display(self.client), None, object(), client=self.client)
+        for call in (
+            lambda: ui.get_ui_tree(),
+            lambda: ui.find_widget(type="label"),
+            lambda: ui.get_render_stats(),
+            lambda: ui.run_cmd("free"),
+            lambda: ui.get_active_app(),
+            lambda: ui.get_memory_info(),
+            lambda: ui.press_key("ENTER"),
+        ):
+            with self.assertRaises(AssertionError) as caught:
+                call()
+            self.assertIn("no firmware console", str(caught.exception))
+
+    # -- touch (emulated ft6146) --------------------------------------------
+
+    def test_tap_widget_at_visible_clip_center(self):
+        ui = QemuUi(Display(self.client), Touch(self.client), None, client=self.client)
+        widget = Widget(
+            id=4,
+            parent_id=1,
+            depth=1,
+            type="checkbox",
+            rect=(20, 410, 360, 510),
+            clip=(20, 410, 360, 449),
+        )
+        self.assertEqual(widget.center, (190, 429))
+        self.assertIsNone(ui.tap(widget, duration_ms=1))
+        self.assertEqual(
+            self.control.touch_calls, [(190, 429, True), (190, 429, False)]
+        )
+        with self.assertRaises(ValueError):
+            ui.tap(widget, 100)
+
+    def test_double_tap_long_press_and_swipe(self):
+        ui = QemuUi(Display(self.client), Touch(self.client), None, client=self.client)
+        widget = Widget(
+            id=2, parent_id=0, depth=0, type="btn", rect=(0, 0, 19, 19),
+            clip=(0, 0, 19, 19),
+        )
+        self.assertEqual(ui.double_tap(widget, gap_ms=0, duration_ms=1), (None, None))
+        self.assertEqual(len(self.control.touch_calls), 4)
+        self.assertEqual(self.control.touch_calls[0], (9, 9, True))
+        self.control.touch_calls.clear()
+
+        with mock.patch("time.sleep") as sleep_mock:
+            self.assertIsNone(ui.long_press(widget, duration_ms=700))
+        self.assertIn(mock.call(0.7), sleep_mock.call_args_list)
+        self.assertEqual(
+            self.control.touch_calls, [(9, 9, True), (9, 9, False)]
+        )
+        self.control.touch_calls.clear()
+
+        self.assertIsNone(
+            ui.swipe(0, 0, 4, 4, duration_ms=1, steps=2, hold_ms=0, wait=False)
+        )
+        self.assertEqual(len(self.control.touch_calls), 4)
+        self.assertEqual(self.control.touch_calls[-1], (4, 4, False))
+        self.control.touch_calls.clear()
+
+        self.assertIsNone(ui.tap(1, 2, duration_ms=1, wait=False))
+        self.assertEqual(self.control.touch_calls, [(1, 2, True), (1, 2, False)])
+
+    # -- snapshot ROI --------------------------------------------------------
+
+    def test_snapshot_crops_roi_and_clamps_to_screen(self):
+        ui = QemuUi(Display(self.client), None, None, client=self.client)
+        self.assertEqual(ui.snapshot().size, (2, 2))
+        roi = ui.snapshot((0, 0, 1, 1))
+        self.assertEqual(roi.size, (1, 1))
+        self.assertEqual(roi.getpixel((0, 0)), (255, 0, 0))
+        clamped = ui.snapshot((1, 1, 5, 5))
+        self.assertEqual(clamped.size, (1, 1))
+        self.assertEqual(clamped.getpixel((0, 0)), (255, 255, 255))
+        widget = Widget(
+            id=1, parent_id=0, depth=0, type="obj", rect=(1, 0, 1, 0),
+            clip=(1, 0, 1, 0),
+        )
+        self.assertEqual(ui.snapshot(widget).getpixel((0, 0)), (0, 255, 0))
+        self.assertEqual(ui.snapshot((1, 0, 1, 2)).size, (1, 2))
+
+        ui.snapshot((1, 0, 1, 2), save_as="roi.png")
+        self.assertTrue(
+            os.path.isfile(os.path.join(os.environ["SIFLI_TEST_OUT_DIR"], "roi.png"))
+        )
+
+    def test_snapshot_rejects_empty_or_out_of_bounds_roi(self):
+        ui = QemuUi(Display(self.client), None, None, client=self.client)
+        for roi in ((2, 0, 1, 1), (0, 2, 1, 1), (0, 0, 0, 1), (0, 0, -1, 1)):
+            with self.subTest(roi=roi):
+                with self.assertRaises(ValueError):
+                    ui.snapshot(roi)
+
+    # -- key / encoder (emulated GPIO) --------------------------------------
+
+    def test_press_key_drives_active_and_releases_idle_levels(self):
+        ui = QemuUi(Display(self.client), None, None, client=self.client)
+        with mock.patch("time.sleep") as sleep_mock:
+            self.assertIsNone(ui.press_key("key1", duration_ms=50))
+        self.assertEqual(self.control.gpio_calls, [(34, 1), (34, 0)])
+        self.assertIn(mock.call(0.05), sleep_mock.call_args_list)
+        self.control.gpio_calls.clear()
+
+        with mock.patch("time.sleep"):
+            self.assertIsNone(ui.press_key("KEY2", duration_ms=20))
+        self.assertEqual(self.control.gpio_calls, [(11, 0), (11, 1)])
+        self.control.gpio_calls.clear()
+
+        # Release always restores the idle level, even when the hold is interrupted.
+        with mock.patch("time.sleep", side_effect=RuntimeError("interrupted")):
+            with self.assertRaises(RuntimeError):
+                ui.press_key("KEY1")
+        self.assertEqual(self.control.gpio_calls, [(34, 1), (34, 0)])
+
+    def test_press_key_unavailable_physical_key_explains_reason(self):
+        self.control.info_payload["input"] = {
+            "keys": [{"name": "KEY1", "pin": 34, "active_high": True}],
+            "encoder": None,
+            "reason": "KEY2 pin 128 is not modelled by the sf32lb52x QEMU GPIO model",
+        }
+        ui = QemuUi(Display(self.client), None, None, client=self.client)
+        with self.assertRaises(AssertionError) as caught:
+            ui.press_key("KEY2")
+        self.assertIn("KEY2", str(caught.exception))
+        self.assertIn("not modelled", str(caught.exception))
+
+        no_client = QemuUi(Display(self.client), None, None)
+        with self.assertRaises(AssertionError) as caught:
+            no_client.press_key("KEY1")
+        self.assertIn("KEY1", str(caught.exception))
+
+    def test_press_key_non_physical_tokens_use_firmware_ui_input(self):
+        ui = QemuUi(Display(self.client), None, None, client=self.client)
+        ui._lvgl = mock.MagicMock()
+        ui._lvgl.press_key.return_value = 7
+        self.assertEqual(ui.press_key("DOWN", duration_ms=40, wait=False), 7)
+        ui._lvgl.press_key.assert_called_once_with(
+            "DOWN", duration_ms=40, wait=False
+        )
+        ui._lvgl.press_key.return_value = 8
+        self.assertEqual(ui.press_key(13), 8)
+        ui._lvgl.press_key.assert_called_with(13, duration_ms=50, wait=True)
+
+    def test_rotate_encoder_gpio_quadrature_sequence(self):
+        ui = QemuUi(Display(self.client), None, None, client=self.client)
+        events = []
+        original_set = self.client.set_gpio
+
+        def recording_set(pin, level):
+            events.append(("gpio", int(pin), int(level)))
+            original_set(pin, level)
+
+        def record_sleep(seconds):
+            events.append(("sleep", round(float(seconds), 6)))
+
+        self.client.set_gpio = recording_set
+        try:
+            with mock.patch("time.sleep", side_effect=record_sleep):
+                self.assertIsNone(ui.rotate_encoder(2))
+                self.assertEqual(
+                    events,
+                    [
+                        ("gpio", 41, 1),
+                        ("gpio", 45, 1),
+                        ("sleep", 0.005),
+                        ("gpio", 45, 0),
+                        ("sleep", 0.005),
+                        ("gpio", 41, 1),
+                        ("gpio", 45, 1),
+                        ("sleep", 0.005),
+                        ("gpio", 45, 0),
+                        ("sleep", 0.005),
+                    ],
+                )
+                events.clear()
+                self.assertIsNone(ui.rotate_encoder(-1))
+                self.assertEqual(
+                    events,
+                    [
+                        ("gpio", 41, 0),
+                        ("gpio", 45, 1),
+                        ("sleep", 0.005),
+                        ("gpio", 45, 0),
+                        ("sleep", 0.005),
+                    ],
+                )
+        finally:
+            self.client.set_gpio = original_set
+
+    def test_rotate_encoder_falls_back_to_firmware_when_no_gpio_encoder(self):
+        self.control.info_payload["input"]["encoder"] = None
+        ui = QemuUi(Display(self.client), None, None, client=self.client)
+        ui._lvgl = mock.MagicMock()
+        ui._lvgl.rotate_encoder.return_value = 9
+        self.assertEqual(ui.rotate_encoder(3, wait=False), 9)
+        ui._lvgl.rotate_encoder.assert_called_once_with(3, wait=False)
+
+    def test_rotate_encoder_without_gpio_or_firmware_console_reports_error(self):
+        self.control.info_payload["input"]["encoder"] = None
+        ui = QemuUi(Display(self.client), None, object(), client=self.client)
+        with self.assertRaises(AssertionError) as caught:
+            ui.rotate_encoder(1)
+        self.assertIn("no firmware console", str(caught.exception))
+
+    def test_open_ui_binds_dut_and_client_on_qemu(self):
+        previous = os.environ.get(ENV_HOST_URL)
+        os.environ[ENV_HOST_URL] = self.server.url
+        self.addCleanup(
+            lambda: os.environ.pop(ENV_HOST_URL, None)
+            if previous is None
+            else os.environ.__setitem__(ENV_HOST_URL, previous)
+        )
+        previous_ui = os.environ.pop("SIFLI_TEST_UI", None)
+        self.addCleanup(
+            lambda: os.environ.__setitem__("SIFLI_TEST_UI", previous_ui)
+            if previous_ui is not None
+            else None
+        )
+        dut = self._bind_dut()
+        ui = open_ui(dut)
+        self.assertIsInstance(ui, QemuUi)
+        self.assertIs(ui._dut, dut)
+        self.assertIsNotNone(ui._client)
+        self.assertIsNotNone(ui._lvgl)
+
+    def test_ui_exports_widget_crash_error_and_fnv1a(self):
+        from sdk_test.suite_helpers import lvgl as lvgl_module
+
+        self.assertEqual(fnv1a_utf8("abc"), (3, "1a47e90b"))
+        self.assertEqual(fnv1a_utf8("abc"), lvgl_module.fnv1a_utf8("abc"))
+        self.assertIs(LvglCrashError, lvgl_module.LvglCrashError)
+        self.assertIs(Widget, lvgl_module.Widget)
+
+
+class TestFirmwareUi(SdkTestCase):
+    def test_firmware_ui_delegates_all_firmware_methods(self):
+        lvgl = mock.MagicMock()
+        lvgl.last_screen_size = (390, 450)
+        lvgl.last_rotation = 90
+        lvgl.get_ui_tree.return_value = ["tree"]
+        lvgl.find_widgets.return_value = ["list"]
+        lvgl.find_widget.return_value = "widget"
+        lvgl.get_render_stats.return_value = {"frames": 1}
+        lvgl.run_cmd.return_value = "msh />"
+        lvgl.get_active_app.return_value = "clock"
+        lvgl.get_memory_info.return_value = {"total": 1}
+        lvgl.tap.return_value = 1
+        lvgl.double_tap.return_value = (1, 2)
+        lvgl.long_press.return_value = 3
+        lvgl.swipe.return_value = 4
+        lvgl.press_key.return_value = 5
+        lvgl.rotate_encoder.return_value = 6
+        ui = FirmwareUi(mock.MagicMock())
+        ui._lvgl = lvgl
+
+        self.assertEqual(ui.get_ui_tree(timeout=2.0), ["tree"])
+        lvgl.get_ui_tree.assert_called_once_with(timeout=2.0)
+        self.assertEqual(ui.find_widgets(type="label", text="A"), ["list"])
+        lvgl.find_widgets.assert_called_once_with(
+            type="label",
+            text="A",
+            text_contains=None,
+            text_startswith=None,
+            text_regex=None,
+            checked=None,
+            focused=None,
+            within=None,
+            near=None,
+            sort_by=None,
+            tree=None,
+        )
+        self.assertEqual(ui.find_widget(index=1, type="label"), "widget")
+        lvgl.find_widget.assert_called_once_with(index=1, type="label")
+        self.assertEqual(ui.get_render_stats(200, timeout=1.0), {"frames": 1})
+        lvgl.get_render_stats.assert_called_once_with(200, timeout=1.0)
+        self.assertEqual(ui.run_cmd("free", timeout=2.0), "msh />")
+        lvgl.run_cmd.assert_called_once_with(
+            "free", expect=r"msh\s*/?>", timeout=2.0
+        )
+        self.assertEqual(ui.get_active_app(timeout=1.0), "clock")
+        lvgl.get_active_app.assert_called_once_with(timeout=1.0)
+        self.assertEqual(ui.get_memory_info(timeout=1.0), {"total": 1})
+        lvgl.get_memory_info.assert_called_once_with(timeout=1.0)
+
+        self.assertEqual(ui.tap("widget"), 1)
+        lvgl.tap.assert_called_once_with("widget", None, duration_ms=50, wait=True)
+        self.assertEqual(ui.double_tap("widget", gap_ms=10, duration_ms=5), (1, 2))
+        lvgl.double_tap.assert_called_once_with(
+            "widget", None, gap_ms=10, duration_ms=5
+        )
+        self.assertEqual(ui.long_press("widget", duration_ms=700, wait=False), 3)
+        lvgl.long_press.assert_called_once_with(
+            "widget", None, duration_ms=700, wait=False
+        )
+        self.assertEqual(
+            ui.swipe(1, 2, 3, 4, duration_ms=10, steps=3, hold_ms=5, wait=False), 4
+        )
+        lvgl.swipe.assert_called_once_with(
+            1, 2, 3, 4, duration_ms=10, steps=3, hold_ms=5, wait=False
+        )
+        self.assertEqual(ui.press_key("ENTER", duration_ms=40, wait=False), 5)
+        lvgl.press_key.assert_called_once_with(
+            "ENTER", duration_ms=40, wait=False
+        )
+        self.assertEqual(ui.rotate_encoder(-3, wait=False), 6)
+        lvgl.rotate_encoder.assert_called_once_with(-3, wait=False)
+
+        self.assertEqual(ui.last_screen_size, (390, 450))
+        self.assertEqual(ui.last_rotation, 90)
+        ui.check_health()
+        lvgl.poll_health.assert_called_once_with(0.0)
+
+    def test_firmware_ui_snapshot_roi_saves_under_out_dir(self):
+        img = RgbImage(2, 2, bytes([1, 2, 3] * 4))
+        calls = []
+
+        class _Lvgl:
+            def snapshot(self, *args, **kwargs):
+                calls.append((args, kwargs))
+                return img
+
+        ui = FirmwareUi(mock.MagicMock())
+        ui._lvgl = _Lvgl()
+        out = self.mkdir("out")
+        previous = os.environ.get("SIFLI_TEST_OUT_DIR")
+        os.environ["SIFLI_TEST_OUT_DIR"] = out
+        self.addCleanup(
+            lambda: os.environ.pop("SIFLI_TEST_OUT_DIR", None)
+            if previous is None
+            else os.environ.__setitem__("SIFLI_TEST_OUT_DIR", previous)
+        )
+
+        result = ui.snapshot((1, 2, 3, 4), save_as="roi.png")
+        self.assertIs(result, img)
+        self.assertEqual(calls[-1], (((1, 2, 3, 4),), {}))
+        self.assertTrue(os.path.isfile(os.path.join(out, "roi.png")))
+
+        ui.snapshot((1, 2, 3, 4), timeout=0.5)
+        self.assertEqual(
+            calls[-1],
+            (((1, 2, 3, 4),), {"timeout": 0.5, "strict_timeout": True}),
+        )
+        ui.snapshot()
+        self.assertEqual(calls[-1], ((), {}))
+
+    def test_snapshot_roi_does_not_change_reported_screen_size(self):
+        class _Lvgl:
+            def snapshot(self, roi=None, **kwargs):
+                if roi is not None:
+                    return RgbImage(1, 1, bytes([9, 9, 9]))
+                return RgbImage(4, 3, bytes(4 * 3 * 3))
+
+        ui = FirmwareUi(mock.MagicMock())
+        ui._lvgl = _Lvgl()
+        self.assertEqual(ui.size, (4, 3))
+        roi_img = ui.snapshot((0, 0, 1, 1))
+        self.assertEqual(roi_img.size, (1, 1))
+        self.assertEqual(ui.size, (4, 3))
 
 
 class TestBackendSelection(SdkTestCase):

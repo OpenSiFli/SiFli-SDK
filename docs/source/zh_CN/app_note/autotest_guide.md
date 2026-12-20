@@ -376,13 +376,34 @@ sdk.py test run -T example/multimedia/lvgl/lvgl_v8_examples --backend qemu_syste
 `harness: pytest` 用例有两个层次的 fixture：
 
 - **跨载体通用：`ui` fixture**（推荐）。同一份脚本在真板和 `qemu_system` 上都能跑：
-  `.screenshot(save_as=...)` / `.snapshot(...)`、`.wait_for(predicate, ...)`、`.wait_ready()`、
-  `.tap(x, y)`、`.swipe(...)`。真板侧走后端固件里的 `lv_autotest` agent（`ui_snap` / `ui_input`，
-  用例用 `extra_configs: [CONFIG_LVGL_USING_AUTOTEST=y]` 打开）；QEMU 侧走仿真面板
-  （`screendump`）和 ft6146 触摸模型。QEMU 上 `.wait_ready()` 还会等到截图分辨率达到板卡配置的
-  显示分辨率（EPD / DSI / ramless 屏在固件配置控制器前是 QEMU 默认尺寸）；板卡带 ft6146 触摸时
-  还会等固件打印 `ft6146 ... id_L=`（固件须编译进日志能力：`RT_USING_ULOG`、`RT_DEBUG` 或
-  `DBG_ENABLE`，否则无法判断就绪并给出明确报错）。两边返回的图像类型一致，比较逻辑（`lvgl_image` 的
+  - 截图：`.screenshot(save_as=...)`、`.snapshot(roi=None, save_as=...)`（`roi` 为 `Widget` 或
+    `(x, y, w, h)`）、`.wait_for(predicate, ...)`、`.wait_stable(...)`、`.wait_ready()`、`.size`。
+  - 触摸：`.tap(x, y)` / `.tap(widget)`、`.double_tap(...)`、`.long_press(...)`、
+    `.swipe(x1, y1, x2, y2, ..., hold_ms=...)`。
+  - 固件控制台：`.get_ui_tree()`、`.find_widgets(...)`、`.find_widget(...)`、
+    `.get_render_stats(sample_ms=...)`、`.get_active_app()`、`.get_memory_info()`、
+    `.run_cmd(cmd)`、`.press_key(key)`、`.rotate_encoder(steps)`、`.check_health()`，以及
+    `.last_screen_size` / `.last_rotation` 属性。`ui_tree` / `ui_stats` / `ui_input` 命令需要
+    固件开启 `CONFIG_LVGL_USING_AUTOTEST=y`（用例用 `extra_configs: [CONFIG_LVGL_USING_AUTOTEST=y]`
+    打开；固件回 `command not found` 时错误信息会提示该配置项）；`run_cmd`、`get_active_app`、
+    `get_memory_info` 只需要 MSH 串口控制台。`Widget`、`LvglCrashError`、`fnv1a_utf8` 也从
+    `sdk_test.suite_helpers.ui` 重导出，脚本可以只从一个模块导入。
+
+  真板侧走后端固件里的 `lv_autotest` agent（`ui_snap` / `ui_input`）。QEMU 侧截图走仿真面板
+  （`screendump`）、触摸走 ft6146 触摸模型，上述固件控制台能力经 DUT 串口会话；板级物理键
+  （`"KEY1"` / `"KEY2"`，大小写不敏感，引脚取自 `BSP_USING_KEY*` / `BSP_KEY*_PIN` /
+  `BSP_KEY*_ACTIVE_HIGH`）和旋转编码器（`ENCODER_USING_DK05E01TF412`、`ENCODE_INPUT_PIN_A/B`）
+  走仿真 GPIO 输入线（qtest `set_irq_in`），不走 `ui_input`。`ui.press_key("KEY1")` /
+  `ui.press_key("KEY2")` 仅在 `qemu_system` 上走 GPIO；真板上 `press_key` 使用 LVGL 逻辑键名 /
+  数字键码（`ui_input key`），QEMU 上其它键名/键码也仍回退到 `ui_input key`。超出芯片 GPIO 建模范围的按键/编码器引脚会在 `/sim/info` 的
+  `input.reason` 中说明；不可用的物理键调用时明确报错，没有 GPIO 编码器时回退到固件
+  `ui_input enc`。QEMU 上 `.wait_ready()` 还会等到截图分辨率达到板卡
+  配置的显示分辨率（EPD / DSI / ramless 屏在固件配置控制器前是 QEMU 默认尺寸）；板卡带 ft6146
+  触摸时还会等固件打印 `ft6146 ... id_L=`（固件须编译进日志能力：`RT_USING_ULOG`、`RT_DEBUG`
+  或 `DBG_ENABLE`，否则无法判断就绪并给出明确报错）。两个载体都会轮询串口控制台里的
+  崩溃/断言横幅：`.check_health()` 命中立即抛 `LvglCrashError`，`screenshot` / 触摸输入 /
+  `wait_ready` 入口都会先检查（因此 `wait_for` / `wait_stable` 在固件崩溃时立即失败，而不是
+  等到超时）。两边返回的图像类型一致，比较逻辑（`lvgl_image` 的
   `region_diff` / `image_similarity` 等）完全相同。可选环境变量 `SIFLI_TEST_UI`：`firmware`（强制执行
   固件 `ui_snap`/`ui_input` 路径，用于和真板抓同一份 LVGL 帧缓冲做逐像素对比）或 `qemu`（强制
   仿真面板/ft6146 路径）；不设置时，有 QEMU host 会话走 `qemu`，真板走 `firmware`。
@@ -390,7 +411,7 @@ sdk.py test run -T example/multimedia/lvgl/lvgl_v8_examples --backend qemu_syste
   - `display`：`.size`、`.screenshot(save_as=...)`、`.wait_for(...)`；显式传入 `save_as`
     时保存 PNG，相对路径以 `SIFLI_TEST_OUT_DIR`（即实例日志目录）为基准。
   - `touch`：`.wait_ready()`（等固件打印 `ft6146 ... id_L=`；要求固件开启日志：
-    `RT_USING_ULOG`、`RT_DEBUG` 或 `DBG_ENABLE`）、`.tap` / `.down` / `.up` / `.swipe`；
+    `RT_USING_ULOG`、`RT_DEBUG` 或 `DBG_ENABLE`）、`.tap` / `.down` / `.up` / `.swipe(..., hold_ms=...)`；
     固件未选 ft6146（如 GT911 的 56x DPI / 58x DSI 板）时 fixture 直接失败。
 
 **标记在 qemu_system 上运行的用例**：给 testcase 加 `qemu_system` tag（如

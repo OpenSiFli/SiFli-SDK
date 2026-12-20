@@ -399,6 +399,56 @@ class TestSnapshotAndFaultTolerance(SdkTestCase):
         self.assertIn("out of sync", str(caught.exception))
         self.assertEqual(dut.sent_lines, ["ui_snap"])
 
+    def test_poll_health_reads_and_scans_new_output(self):
+        class _HealthDut:
+            def __init__(self, chunks):
+                self._buffer = ""
+                self._chunks = list(chunks)
+                self.read_timeouts = []
+
+            def read(self, timeout=0.1, request_timeout=None):
+                self.read_timeouts.append(timeout)
+                if self._chunks:
+                    chunk = self._chunks.pop(0)
+                    self._buffer += chunk
+                    return chunk
+                return ""
+
+        dut = _HealthDut(["[I/main] normal log\r\n"])
+        lvgl = LvglSession(dut, command_timeout=0.5)
+        lvgl.poll_health(0.25)
+        self.assertEqual(dut.read_timeouts, [0.25])
+
+        dut._chunks.append("ERROR: LV_ASSERT failed\r\n")
+        with self.assertRaises(LvglCrashError) as caught:
+            lvgl.poll_health()
+        self.assertEqual(dut.read_timeouts[-1], 0.0)
+        self.assertIn("LV_ASSERT", str(caught.exception))
+
+    def test_command_not_found_hint_mentions_lvgl_autotest_config(self):
+        def responder(_dut: ScriptedDut, payload: str, is_line: bool):
+            if not is_line and payload == "\r":
+                return ["ui_tree: command not found.\r\nmsh />\r\n"]
+            return []
+
+        dut = ScriptedDut(responder)
+        lvgl = LvglSession(dut, command_timeout=0.05, probe_timeout=0.05)
+        with self.assertRaises(AssertionError) as caught:
+            lvgl.get_ui_tree(timeout=0.05)
+        self.assertIn("command not found", str(caught.exception))
+        self.assertIn("CONFIG_LVGL_USING_AUTOTEST", str(caught.exception))
+
+    def test_command_timeout_without_command_not_found_has_no_autotest_hint(self):
+        def responder(_dut: ScriptedDut, payload: str, is_line: bool):
+            return []
+
+        dut = ScriptedDut(responder)
+        lvgl = LvglSession(dut, command_timeout=0.05, probe_timeout=0.05)
+        with self.assertRaises(AssertionError) as caught:
+            lvgl.get_ui_tree(timeout=0.05)
+        self.assertIn("board reset triggered", str(caught.exception))
+        self.assertNotIn("CONFIG_LVGL_USING_AUTOTEST", str(caught.exception))
+
     def test_hardfault_or_rt_assert_aborts_immediately(self):
         def responder(_dut: ScriptedDut, payload: str, is_line: bool):
             if is_line:

@@ -312,6 +312,10 @@ class HostSessionClient:
     def touch_set(self, x: int, y: int, down: bool) -> None:
         self._post_json("/sim/touch", {"x": int(x), "y": int(y), "down": bool(down)})
 
+    def set_gpio(self, pin: int, level: int) -> None:
+        """Drive one emulated GPIO input line (SDK ``rt_pin`` number, level 0/1)."""
+        self._post_json("/sim/gpio", {"pin": int(pin), "level": int(level)})
+
     def transcript(
         self, timeout: Optional[float] = None, cursor: int = 0
     ) -> str:
@@ -438,9 +442,20 @@ class Touch:
             "(no 'ft6146 ... id_L=' in the console)"
         )
 
-    def wait_ready(self, timeout: float = 30.0) -> None:
-        """Wait until the firmware's ft6146 driver has printed ``id_L=``."""
+    def wait_ready(
+        self,
+        timeout: float = 30.0,
+        *,
+        check: Optional[Callable[[], None]] = None,
+    ) -> None:
+        """Wait until the firmware's ft6146 driver has printed ``id_L=``.
+
+        ``check`` runs on every polling round so a caller can fail fast when
+        the firmware crashes instead of waiting out the timeout.
+        """
         deadline = time.monotonic() + float(timeout)
+        if check is not None:
+            check()
         remaining = max(0.001, deadline - time.monotonic())
         try:
             info = self._client.info(timeout=remaining)
@@ -464,6 +479,8 @@ class Touch:
         console = info.get("console") or {}
         start_cursor = int(console.get("reset_cursor") or 0)
         while True:
+            if check is not None:
+                check()
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise self._not_ready(timeout)
@@ -530,14 +547,18 @@ class Touch:
         y2: int,
         duration_ms: int = 300,
         steps: int = 15,
+        hold_ms: int = 0,
     ) -> None:
         px1, py1 = self._point(x1, y1)
         px2, py2 = self._point(x2, y2)
         self._require()
         count = max(1, int(steps))
         duration = max(1, int(duration_ms))
+        hold = max(0, int(hold_ms))
         try:
             self.down(px1, py1)
+            if hold:
+                time.sleep(hold / 1000.0)
             for step in range(1, count + 1):
                 time.sleep(duration / 1000.0 / count)
                 frac = step / float(count)

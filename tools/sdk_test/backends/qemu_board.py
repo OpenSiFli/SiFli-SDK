@@ -23,6 +23,7 @@ import re
 import struct
 import sys
 from dataclasses import dataclass
+from dataclasses import field
 from typing import Any
 from typing import Dict
 from typing import List
@@ -100,6 +101,32 @@ class TouchConfig:
 
 
 @dataclass(frozen=True)
+class KeyInputConfig:
+    """One board key wired to an emulated GPIO input line."""
+
+    name: str  # "KEY1" / "KEY2"
+    pin: int  # SDK rt_pin number (BSP_KEY*_PIN)
+    active_high: bool
+
+
+@dataclass(frozen=True)
+class EncoderInputConfig:
+    """Rotary encoder A/B pins (SDK rt_pin numbers)."""
+
+    pin_a: int
+    pin_b: int
+
+
+@dataclass(frozen=True)
+class BoardInputConfig:
+    """Physical inputs the full-chip QEMU GPIO models can drive."""
+
+    keys: Tuple[KeyInputConfig, ...] = ()
+    encoder: Optional[EncoderInputConfig] = None
+    reason: Optional[str] = None
+
+
+@dataclass(frozen=True)
 class BoardQemuConfig:
     """Everything the full-chip QEMU command line is derived from."""
 
@@ -111,6 +138,22 @@ class BoardQemuConfig:
     panel: Optional[PanelConfig]
     touch: Optional[TouchConfig]
     ezip_tool: Optional[str] = None
+    input: BoardInputConfig = field(default_factory=BoardInputConfig)
+
+
+#: GPIO lines modelled by each machine's ``sifli-gpio`` instances:
+#: machine -> (gpio1 line count, gpio2 line count; 0 = no gpio2).
+_GPIO_MODEL_LINES: Dict[str, Tuple[int, int]] = {
+    "sf32lb52x": (64, 32),
+    "sf32lb56x": (96, 64),
+    "sf32lb57x": (64, 0),
+    "sf32lb58x": (96, 64),
+}
+
+#: SDK rt_pin layout: 0..95 -> GPIO1, 96..159 -> GPIO2 (line = pin - 96).
+_GPIO1_PIN_BASE = 0
+_GPIO2_PIN_BASE = 96
+_GPIO_PIN_LIMIT = 160
 
 
 # -- rtconfig.h --------------------------------------------------------------
@@ -644,6 +687,78 @@ def _display_kind(defines: Dict[str, str]) -> str:
     return "unsupported"
 
 
+def _gpio_pin_modelled(machine: str, pin: int) -> bool:
+    """Whether the full-chip QEMU GPIO model of ``machine`` has this input line."""
+    if not (_GPIO1_PIN_BASE <= pin < _GPIO_PIN_LIMIT):
+        return False
+    gpio1_lines, gpio2_lines = _GPIO_MODEL_LINES.get(machine, (0, 0))
+    if pin < _GPIO2_PIN_BASE:
+        return pin < gpio1_lines
+    return (pin - _GPIO2_PIN_BASE) < gpio2_lines
+
+
+def _pin_problem(machine: str, pin: int, label: str) -> Optional[str]:
+    if not (_GPIO1_PIN_BASE <= pin < _GPIO_PIN_LIMIT):
+        return f"{label} pin {pin} is outside the rt_pin range 0..159"
+    if not _gpio_pin_modelled(machine, pin):
+        return f"{label} pin {pin} is not modelled by the {machine} QEMU GPIO model"
+    return None
+
+
+def _derive_input_config(
+    defines: Dict[str, str], machine: str
+) -> BoardInputConfig:
+    """Derive the key/encoder GPIO lines from the build's resolved config."""
+    keys: List[KeyInputConfig] = []
+    reasons: List[str] = []
+    for name in ("KEY1", "KEY2"):
+        if not _flag(defines, f"BSP_USING_{name}"):
+            continue
+        pin = _int_value(defines, f"BSP_{name}_PIN")
+        if pin is None:
+            reasons.append(f"{name} is enabled but BSP_{name}_PIN is missing")
+            continue
+        problem = _pin_problem(machine, pin, name)
+        if problem is not None:
+            reasons.append(problem)
+            continue
+        keys.append(
+            KeyInputConfig(
+                name=name,
+                pin=pin,
+                active_high=_flag(defines, f"BSP_{name}_ACTIVE_HIGH"),
+            )
+        )
+
+    encoder: Optional[EncoderInputConfig] = None
+    if _flag(defines, "ENCODER_USING_DK05E01TF412"):
+        # Kconfig defaults when the symbols are not emitted by rtconfig.h.
+        pin_a = _int_value(defines, "ENCODE_INPUT_PIN_A")
+        pin_b = _int_value(defines, "ENCODE_INPUT_PIN_B")
+        pin_a = 45 if pin_a is None else pin_a
+        pin_b = 41 if pin_b is None else pin_b
+        problems = [
+            problem
+            for problem in (
+                _pin_problem(machine, pin_a, "encoder A"),
+                _pin_problem(machine, pin_b, "encoder B"),
+            )
+            if problem is not None
+        ]
+        if problems:
+            reasons.extend(problems)
+        else:
+            encoder = EncoderInputConfig(pin_a=pin_a, pin_b=pin_b)
+
+    if not keys and encoder is None and not reasons:
+        reasons.append("no physical key or encoder is enabled in the build config")
+    return BoardInputConfig(
+        keys=tuple(keys),
+        encoder=encoder,
+        reason="; ".join(reasons) if reasons else None,
+    )
+
+
 def derive_board_config(
     build_dir: str,
     board: str,
@@ -739,6 +854,7 @@ def derive_board_config(
         panel=panel,
         touch=touch,
         ezip_tool=ezip_tool,
+        input=_derive_input_config(defines, machine),
     )
 
 
@@ -753,6 +869,7 @@ def build_command(
     display: str = "none",
     extra: Sequence[str] = (),
     name: Optional[str] = None,
+    qtest_port: Optional[int] = None,
 ) -> List[str]:
     """The full-chip QEMU invocation for one test session."""
     machine = cfg.machine
@@ -810,6 +927,13 @@ def build_command(
         "stdio",
         "-qmp",
         f"tcp:127.0.0.1:{qmp_port},server=on,wait=off",
+    ]
+    if qtest_port is not None:
+        # QEMU connects to our loopback listener as a qtest client; the
+        # channel drives emulated GPIO input lines with `set_irq_in`. `-S`
+        # keeps the guest paused until those initial levels are applied.
+        command += ["-S", "-qtest", f"tcp:127.0.0.1:{int(qtest_port)}"]
+    command += [
         "-kernel",
         elf,
     ]
@@ -818,7 +942,10 @@ def build_command(
 
 
 __all__ = [
+    "BoardInputConfig",
     "BoardQemuConfig",
+    "EncoderInputConfig",
+    "KeyInputConfig",
     "PanelConfig",
     "TouchConfig",
     "build_command",

@@ -392,20 +392,47 @@ automation runs headless and grabs frames with QMP `screendump` and injects touc
 A `harness: pytest` suite has two layers of fixtures:
 
 - **Carrier-independent: the `ui` fixture** (preferred). One script runs on both a real board and
-  `qemu_system`: `.screenshot(save_as=...)` / `.snapshot(...)`, `.wait_for(predicate, ...)`,
-  `.wait_ready()`, `.tap(x, y)`, `.swipe(...)`. On a real board it is backed by the firmware's
-  `lv_autotest` agent (`ui_snap` / `ui_input`; the testcase enables it with
-  `extra_configs: [CONFIG_LVGL_USING_AUTOTEST=y]`); on QEMU it uses the emulated panel
-  (`screendump`) and the ft6146 touch model. On QEMU, `.wait_ready()` also waits until the
-  screenshot reaches the board's configured display resolution (EPD / DSI / ramless panels start
-  at QEMU's default size until firmware programs the controller) and, when the board has ft6146
-  touch, until the firmware prints `ft6146 ... id_L=` (the firmware must compile in logging via
-  `RT_USING_ULOG`, `RT_DEBUG` or `DBG_ENABLE`, otherwise readiness cannot be observed and the call
-  fails with an explicit error). Both return the same image types, so comparison code
-  (`sdk_test.suite_helpers.lvgl_image`, e.g. `region_diff`) is identical. `SIFLI_TEST_UI` selects
-  the implementation: `firmware` (force the firmware `ui_snap` / `ui_input` path, e.g. to compare
-  the same LVGL framebuffer data as a real board) or `qemu` (force the emulated panel / ft6146
-  path). When unset, a QEMU host session uses `qemu` and a real board uses `firmware`.
+  `qemu_system`:
+  - Frame capture: `.screenshot(save_as=...)`, `.snapshot(roi=None, save_as=...)` (`roi` is a
+    `Widget` or `(x, y, w, h)`), `.wait_for(predicate, ...)`, `.wait_stable(...)`,
+    `.wait_ready()`, `.size`.
+  - Touch: `.tap(x, y)` / `.tap(widget)`, `.double_tap(...)`, `.long_press(...)`,
+    `.swipe(x1, y1, x2, y2, ..., hold_ms=...)`.
+  - Firmware console: `.get_ui_tree()`, `.find_widgets(...)`, `.find_widget(...)`,
+    `.get_render_stats(sample_ms=...)`, `.get_active_app()`, `.get_memory_info()`,
+    `.run_cmd(cmd)`, `.press_key(key)`, `.rotate_encoder(steps)`, `.check_health()`, plus the
+    `.last_screen_size` / `.last_rotation` properties. The `ui_tree` / `ui_stats` / `ui_input`
+    commands need the firmware built with `CONFIG_LVGL_USING_AUTOTEST=y` (the testcase enables
+    it with `extra_configs: [CONFIG_LVGL_USING_AUTOTEST=y]`; a firmware that answers
+    `command not found` produces a hint naming that symbol); `run_cmd`, `get_active_app` and
+    `get_memory_info` only need the MSH console. `Widget`, `LvglCrashError` and `fnv1a_utf8`
+    are re-exported from `sdk_test.suite_helpers.ui`, so suites can import them from one place.
+
+  On a real board the fixture is backed by the firmware's `lv_autotest` agent (`ui_snap` /
+  `ui_input`). On QEMU, frame capture uses the emulated panel (`screendump`) and touch uses the
+  ft6146 touch model, while the firmware-console capabilities above go through the DUT serial
+  session. Physical keys (`"KEY1"` / `"KEY2"`, case-insensitive, derived from `BSP_USING_KEY*` /
+  `BSP_KEY*_PIN` / `BSP_KEY*_ACTIVE_HIGH`) and the rotary encoder (`ENCODER_USING_DK05E01TF412`,
+  `ENCODE_INPUT_PIN_A/B`) are driven through the emulated GPIO input lines (qtest `set_irq_in`),
+  not through `ui_input`. `ui.press_key("KEY1")` / `ui.press_key("KEY2")` therefore only drive
+  GPIO on `qemu_system`; on a real board `press_key` uses LVGL key names / numeric key codes
+  (`ui_input key`), which on QEMU also remain the fallback for any other token.
+  Keys or encoder pins outside the chip's modelled GPIO range are listed in `/sim/info`
+  (`input.reason`); an unavailable physical key fails with a clear error when used, and an
+  encoder without GPIO pins falls back to firmware `ui_input enc`. On QEMU, `.wait_ready()` also waits
+  until the screenshot reaches the board's configured display resolution (EPD / DSI / ramless
+  panels start at QEMU's default size until firmware programs the controller) and, when the
+  board has ft6146 touch, until the firmware prints `ft6146 ... id_L=` (the firmware must
+  compile in logging via `RT_USING_ULOG`, `RT_DEBUG` or `DBG_ENABLE`, otherwise readiness
+  cannot be observed and the call fails with an explicit error). Both carriers poll the console
+  for fault/assertion banners: `.check_health()` raises `LvglCrashError` immediately, and
+  `screenshot` / touch input / `wait_ready` check on entry (so `wait_for` and `wait_stable`
+  fail fast when the firmware crashes instead of waiting out the timeout). Both return the same
+  image types, so comparison code (`sdk_test.suite_helpers.lvgl_image`, e.g. `region_diff`) is
+  identical. `SIFLI_TEST_UI` selects the implementation: `firmware` (force the firmware
+  `ui_snap` / `ui_input` path, e.g. to compare the same LVGL framebuffer data as a real board)
+  or `qemu` (force the emulated panel / ft6146 path). When unset, a QEMU host session uses
+  `qemu` and a real board uses `firmware`.
 - **Low-level fixtures available only on the full-chip QEMU backend** (for checking the emulated
   panel / touch device itself):
   - `display`: `.size`, `.screenshot(save_as=...)`, `.wait_for(...)`; pass `save_as` to
@@ -413,8 +440,9 @@ A `harness: pytest` suite has two layers of fixtures:
     directory).
   - `touch`: `.wait_ready()` (waits for the firmware's `ft6146 ... id_L=` log; requires firmware
     logging via `RT_USING_ULOG`, `RT_DEBUG` or `DBG_ENABLE`), `.tap(x, y)`,
-    `.down(x, y)` / `.up()`, `.swipe(...)`. When the firmware does not select ft6146 (for example the
-    GT911-based 56x DPI / 58x DSI boards) the fixture fails with an explicit message.
+    `.down(x, y)` / `.up()`, `.swipe(..., hold_ms=...)`. When the firmware does not select
+    ft6146 (for example the GT911-based 56x DPI / 58x DSI boards) the fixture fails with an
+    explicit message.
 
 **Marking cases to run on `qemu_system`**: add the `qemu_system` tag to the testcase
 (`tags: [lvgl, touch, qemu_system]`) and run `sdk.py test run --tag qemu_system --backend qemu_system`

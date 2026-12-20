@@ -134,6 +134,28 @@ class _Handler(BaseHTTPRequestHandler):
                 control.touch_set(x, y, down)
                 self._send_json(200, {"ok": True})
                 return
+            if parsed.path == "/sim/gpio":
+                pin = payload.get("pin")
+                level = payload.get("level")
+                if not isinstance(pin, int) or isinstance(pin, bool):
+                    self._send_json(400, {"error": "gpio needs an integer \"pin\""})
+                    return
+                if (
+                    isinstance(level, bool)
+                    or not isinstance(level, int)
+                    or level not in (0, 1)
+                ):
+                    self._send_json(
+                        400, {"error": "gpio needs an integer \"level\" of 0 or 1"}
+                    )
+                    return
+                try:
+                    control.set_gpio(pin, level)
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc)})
+                    return
+                self._send_json(200, {"ok": True})
+                return
             self._send_json(404, {"error": f"unknown path {parsed.path!r}"})
         except Exception as exc:  # noqa: BLE001 - reported to the client
             self._send_json(500, {"error": f"{type(exc).__name__}: {exc}"})

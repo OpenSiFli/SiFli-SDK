@@ -31,6 +31,7 @@ from typing import Any
 from typing import Dict
 from typing import List
 from typing import Optional
+from typing import Tuple
 
 from ..errors import BackendError
 from ..host_session import HostSessionServer
@@ -40,6 +41,8 @@ from .qemu import QemuConsole
 from .qemu import find_qemu
 from .qemu import wait_until_ready
 from .qemu_board import BoardQemuConfig
+from .qemu_board import EncoderInputConfig
+from .qemu_board import KeyInputConfig
 from .qemu_board import build_command
 from .qemu_board import derive_board_config
 
@@ -102,6 +105,19 @@ def _free_loopback_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
         return int(sock.getsockname()[1])
+
+
+def _start_qtest_listener() -> Tuple[socket.socket, int]:
+    """Listen on a loopback port that QEMU connects to as a qtest client."""
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        return listener, int(listener.getsockname()[1])
+    except OSError:
+        listener.close()
+        raise
 
 
 def _terminate_process(process: subprocess.Popen) -> None:
@@ -269,20 +285,132 @@ class QmpClient:
         self._invalidate()
 
 
+class QtestClient:
+    """Tiny synchronous qtest client over the loopback socket QEMU connects to."""
+
+    def __init__(self, sock: socket.socket) -> None:
+        self._sock = sock
+        self._reader = sock.makefile("r", encoding="utf-8", newline="\n")
+        self._lock = threading.Lock()
+        self._closed = False
+
+    @classmethod
+    def accept(
+        cls,
+        listener: socket.socket,
+        timeout: float = 10.0,
+        process: Optional[subprocess.Popen] = None,
+    ) -> "QtestClient":
+        deadline = time.monotonic() + float(timeout)
+        last_error: Optional[BaseException] = None
+        while True:
+            if process is not None:
+                returncode = process.poll()
+                if returncode is not None:
+                    raise BackendError(
+                        f"QEMU exited with code {returncode} before connecting qtest"
+                    )
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise BackendError(
+                    f"Cannot accept QEMU qtest connection: {last_error or 'timed out'}"
+                )
+            try:
+                listener.settimeout(min(0.2, max(0.001, remaining)))
+                conn, _address = listener.accept()
+            except socket.timeout:
+                continue
+            except OSError as exc:
+                last_error = exc
+                time.sleep(0.05)
+                continue
+            conn.settimeout(10.0)
+            return cls(conn)
+
+    def command(self, text: str) -> str:
+        with self._lock:
+            if self._closed:
+                raise BackendError("QEMU qtest connection is closed")
+            try:
+                self._sock.sendall((text.rstrip("\n") + "\n").encode("utf-8"))
+            except OSError as exc:
+                self._invalidate()
+                raise BackendError(f"QEMU qtest write failed: {exc}") from exc
+            try:
+                reply = self._reader.readline()
+            except OSError as exc:
+                self._invalidate()
+                raise BackendError(f"QEMU qtest read failed: {exc}") from exc
+            if not reply:
+                self._invalidate()
+                raise BackendError("QEMU qtest connection closed")
+            response = reply.strip()
+            if response != "OK":
+                raise BackendError(
+                    f'QEMU qtest command "{text.strip()}" failed: {response}'
+                )
+            return response
+
+    def _invalidate(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            self._reader.close()
+        except OSError:
+            pass
+        try:
+            self._sock.close()
+        except OSError:
+            pass
+
+    def close(self) -> None:
+        self._invalidate()
+
+
 class QemuControl:
-    """Display/touch/reset controls for one full-chip QEMU session."""
+    """Display/touch/GPIO/reset controls for one full-chip QEMU session."""
 
     def __init__(
-        self, qmp: QmpClient, config: BoardQemuConfig, out_dir: Optional[str]
+        self,
+        qmp: QmpClient,
+        config: BoardQemuConfig,
+        out_dir: Optional[str],
+        qtest: Optional[QtestClient] = None,
     ) -> None:
         self._qmp = qmp
         self.config = config
         self._out_dir = out_dir
+        self._qtest = qtest
         self._touch_lock = threading.Lock()
+        input_config = config.input
+        self._input_keys: List[KeyInputConfig] = (
+            list(input_config.keys) if input_config is not None else []
+        )
+        self._input_encoder: Optional[EncoderInputConfig] = (
+            input_config.encoder if input_config is not None else None
+        )
+        self._input_reasons: List[str] = []
+        if input_config is not None and input_config.reason:
+            self._input_reasons.append(input_config.reason)
 
     def info(self) -> Dict[str, Any]:
         width, height = self.config.display_size
         touch = self.config.touch
+        keys = [
+            {
+                "name": key.name,
+                "pin": key.pin,
+                "active_high": bool(key.active_high),
+            }
+            for key in self._input_keys
+        ]
+        encoder = None
+        if self._input_encoder is not None:
+            encoder = {
+                "pin_a": self._input_encoder.pin_a,
+                "pin_b": self._input_encoder.pin_b,
+            }
         return {
             "board": self.config.board,
             "machine": self.config.machine,
@@ -298,7 +426,73 @@ class QemuControl:
                 "max_y": touch.max_y if touch is not None else 0,
                 "log_ready": bool(touch is not None and touch.logger_enabled),
             },
+            "input": {
+                "keys": keys,
+                "encoder": encoder,
+                "reason": "; ".join(self._input_reasons) if self._input_reasons else None,
+            },
         }
+
+    def set_gpio(self, pin: int, level: int) -> None:
+        """Drive one emulated GPIO input line, addressed by SDK ``rt_pin`` number."""
+        if isinstance(pin, bool) or not isinstance(pin, int):
+            raise ValueError(f"GPIO pin must be an integer, got {pin!r}")
+        if isinstance(level, bool) or not isinstance(level, int) or level not in (0, 1):
+            raise ValueError(f"GPIO level must be 0 or 1, got {level!r}")
+        if not 0 <= pin <= 159:
+            raise ValueError(
+                f"rt_pin {pin} is outside the QEMU GPIO input range 0..159"
+            )
+        if pin < 96:
+            path, line = "/machine/gpio1", pin
+        else:
+            path, line = "/machine/gpio2", pin - 96
+        qtest = self._qtest
+        if qtest is None:
+            raise BackendError("the QEMU qtest channel is not available")
+        qtest.command(f"set_irq_in {path} unnamed-gpio-in {line} {int(level)}")
+
+    def apply_initial_inputs(self) -> None:
+        """Drive derived input lines to idle levels, dropping pins the model lacks.
+
+        QEMU does not model pull-ups, so an active-low key would read as
+        pressed until its line is driven high. A pin the installed QEMU does
+        not model (for example ``/machine/gpio2`` before its model exists) must
+        not break the whole session: it is removed from the effective input
+        list and the reason is reported by :meth:`info`.
+        """
+        effective_keys: List[KeyInputConfig] = []
+        for key in self._input_keys:
+            idle = 0 if key.active_high else 1
+            try:
+                self.set_gpio(key.pin, idle)
+            except BackendError as exc:
+                self._input_reasons.append(
+                    f"{key.name} pin {key.pin} is unavailable on this QEMU build: "
+                    f"{exc}"
+                )
+                continue
+            effective_keys.append(key)
+        self._input_keys = effective_keys
+
+        if self._input_encoder is not None:
+            encoder = self._input_encoder
+            failed_pin = encoder.pin_a
+            try:
+                self.set_gpio(encoder.pin_a, 0)
+                failed_pin = encoder.pin_b
+                self.set_gpio(encoder.pin_b, 0)
+            except BackendError as exc:
+                self._input_reasons.append(
+                    f"encoder pin {failed_pin} is unavailable on this QEMU build: "
+                    f"{exc}"
+                )
+                self._input_encoder = None
+
+    def close(self) -> None:
+        qtest, self._qtest = self._qtest, None
+        if qtest is not None:
+            qtest.close()
 
     def screendump(self) -> bytes:
         if self.config.display_kind in ("none", "unsupported"):
@@ -442,6 +636,10 @@ class QemuSystemSession:
         except Exception:  # noqa: BLE001 - closing must continue
             pass
         try:
+            self.control.close()
+        except Exception:  # noqa: BLE001 - closing must continue
+            pass
+        try:
             self._qmp.execute("quit")
         except Exception:  # noqa: BLE001 - process may already be gone
             pass
@@ -502,66 +700,107 @@ class QemuSystemBackend(Backend):
         process: Optional[subprocess.Popen] = None
         console: Optional[QemuConsole] = None
         qmp: Optional[QmpClient] = None
+        qtest: Optional[QtestClient] = None
         for attempt in range(_QMP_START_ATTEMPTS):
             port = _free_loopback_port()
-            qemu_name = f"sdk-test-{os.getpid()}-{next(_QEMU_NAME_SEQ)}"
-            command = build_command(
-                config,
-                qemu_exe,
-                elf,
-                port,
-                display=display,
-                extra=extra,
-                name=qemu_name,
-            )
             try:
-                process = subprocess.Popen(
-                    command,
-                    stdin=subprocess.PIPE,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    bufsize=0,
-                    cwd=build_dir,
-                )
+                listener, qtest_port = _start_qtest_listener()
             except OSError as exc:
-                raise BackendError(f"Cannot start QEMU: {exc}") from exc
-            console = QemuConsole(process)
-            console.start()
-            try:
-                qmp = QmpClient.connect(
-                    "127.0.0.1",
-                    port,
-                    timeout=10.0,
-                    expected_name=qemu_name,
-                    process=process,
-                )
-                break
-            except BackendError as exc:
-                exited = process.poll() is not None
-                console.stop()
-                tail = console.transcript[-2000:].strip()
-                _terminate_process(process)
-                detail = (
-                    f"\n--- QEMU output ---\n{tail}\n--------------------"
-                    if tail
-                    else ""
-                )
-                retryable = attempt + 1 < _QMP_START_ATTEMPTS and (
-                    exited or "does not belong" in str(exc)
-                )
-                if retryable:
-                    continue
                 raise BackendError(
-                    f'"{instance.id}": QEMU did not expose QMP on port {port}: '
-                    f"{exc}{detail}"
+                    f'"{instance.id}": cannot listen for QEMU qtest: {exc}'
                 ) from exc
+            try:
+                qemu_name = f"sdk-test-{os.getpid()}-{next(_QEMU_NAME_SEQ)}"
+                command = build_command(
+                    config,
+                    qemu_exe,
+                    elf,
+                    port,
+                    display=display,
+                    extra=extra,
+                    name=qemu_name,
+                    qtest_port=qtest_port,
+                )
+                try:
+                    process = subprocess.Popen(
+                        command,
+                        stdin=subprocess.PIPE,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT,
+                        bufsize=0,
+                        cwd=build_dir,
+                    )
+                except OSError as exc:
+                    raise BackendError(f"Cannot start QEMU: {exc}") from exc
+                console = QemuConsole(process)
+                console.start()
+                stage = "qmp"
+                try:
+                    qmp = QmpClient.connect(
+                        "127.0.0.1",
+                        port,
+                        timeout=10.0,
+                        expected_name=qemu_name,
+                        process=process,
+                    )
+                    stage = "qtest"
+                    qtest = QtestClient.accept(
+                        listener, timeout=10.0, process=process
+                    )
+                    break
+                except BackendError as exc:
+                    exited = process.poll() is not None
+                    console.stop()
+                    tail = console.transcript[-2000:].strip()
+                    if qmp is not None:
+                        try:
+                            qmp.close()
+                        except Exception:  # noqa: BLE001 - cleanup must continue
+                            pass
+                        qmp = None
+                    _terminate_process(process)
+                    detail = (
+                        f"\n--- QEMU output ---\n{tail}\n--------------------"
+                        if tail
+                        else ""
+                    )
+                    retryable = attempt + 1 < _QMP_START_ATTEMPTS and (
+                        exited or "does not belong" in str(exc)
+                    )
+                    if retryable:
+                        continue
+                    if stage == "qtest":
+                        raise BackendError(
+                            f'"{instance.id}": QEMU did not connect to the qtest '
+                            f"channel on port {qtest_port} (the QEMU binary may not "
+                            f"support -qtest / SiFli GPIO inputs): {exc}{detail}"
+                        ) from exc
+                    raise BackendError(
+                        f'"{instance.id}": QEMU did not expose QMP on port {port}: '
+                        f"{exc}{detail}"
+                    ) from exc
+            finally:
+                try:
+                    listener.close()
+                except OSError:
+                    pass
         else:  # pragma: no cover - every failed attempt raises
             raise BackendError(f'"{instance.id}": QEMU did not expose QMP')
-        assert process is not None and console is not None and qmp is not None
+        assert (
+            process is not None
+            and console is not None
+            and qmp is not None
+            and qtest is not None
+        )
 
         host_server = None
+        control: Optional[QemuControl] = None
         try:
-            control = QemuControl(qmp, config, out_dir)
+            control = QemuControl(qmp, config, out_dir, qtest)
+            control.apply_initial_inputs()
+            # The guest is paused by `-S`; resume only after the initial GPIO
+            # levels are in place so an active-low key never reads as pressed.
+            qmp.execute("cont")
             host_server = HostSessionServer(console, control).start()
             wait_until_ready(console)
         except Exception:
@@ -570,6 +809,13 @@ class QemuSystemBackend(Backend):
                     host_server.close()
                 except Exception:  # noqa: BLE001 - cleanup must continue
                     pass
+            if control is not None:
+                try:
+                    control.close()
+                except Exception:  # noqa: BLE001 - cleanup must continue
+                    pass
+            else:
+                qtest.close()
             qmp.close()
             console.stop()
             _terminate_process(process)
@@ -587,4 +833,5 @@ __all__ = [
     "QemuSystemBackend",
     "QemuSystemSession",
     "QmpClient",
+    "QtestClient",
 ]

@@ -75,6 +75,16 @@ class LvglCrashError(AssertionError):
     """Raised immediately when the firmware emits a fault or assertion banner."""
 
 
+def _cmd_not_found_hint(text: str) -> str:
+    if not _CMD_NOT_FOUND_RE.search(text):
+        return ""
+    return (
+        "\nHint: the firmware reported 'command not found'; the LVGL autotest "
+        "commands (ui_tree/ui_stats/ui_input/ui_snap) need "
+        "CONFIG_LVGL_USING_AUTOTEST=y."
+    )
+
+
 def fnv1a_utf8(text: str) -> Tuple[int, str]:
     """Compute ``(byte_length, 8_hex_char_fnv1a)`` matching ``lv_autotest.c``."""
     raw = text.encode("utf-8")
@@ -373,6 +383,10 @@ class LvglSession:
                     f"Device fault/assertion detected ({match.group(0)!r}):\n{snippet}"
                 )
 
+    def poll_health(self, timeout: float = 0.0) -> None:
+        """Read pending console output and raise on crash/assertion banners."""
+        self._pull(max(0.0, float(timeout)))
+
     def _wait_slice(
         self,
         start_offset: int,
@@ -423,6 +437,7 @@ class LvglSession:
         raise AssertionError(
             f"Device console did not respond to `{cmd}` or bare `\\r` probe{reset_note}.\n"
             f"--- console tail ---\n{tail or '<silent>'}\n--------------------"
+            f"{_cmd_not_found_hint(tail)}"
         )
 
     def _execute_command(
@@ -501,10 +516,11 @@ class LvglSession:
             if found is not None:
                 return found
 
+        device_said = self._transcript()[start_offset:]
         raise AssertionError(
             f"Timed out waiting for /{end_re.pattern}/ after `{cmd}`.\n"
-            f"--- device said ---\n{self._transcript()[start_offset:] or '<nothing>'}\n"
-            "-------------------"
+            f"--- device said ---\n{device_said or '<nothing>'}\n"
+            f"-------------------{_cmd_not_found_hint(device_said)}"
         )
 
     # -- readiness -----------------------------------------------------------

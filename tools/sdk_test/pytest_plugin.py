@@ -687,11 +687,26 @@ def lvgl(dut: Union[Dut, DutGroup]):
 def ui(dut: Union[Dut, DutGroup]):
     """Unified UI fixture that works on real boards and ``qemu_system``.
 
-    The same script calls ``ui.screenshot()`` / ``ui.wait_for(...)`` /
-    ``ui.tap(...)`` / ``ui.swipe(...)`` on either carrier: on a real board the
-    firmware's ``lv_autotest`` agent (``ui_snap`` / ``ui_input``) backs it (the
-    testcase enables ``CONFIG_LVGL_USING_AUTOTEST=y`` via ``extra_configs``);
-    on ``qemu_system`` the emulated panel and ``ft6146`` touch controller do.
+    The same script calls ``ui.screenshot()`` / ``ui.snapshot(...)`` /
+    ``ui.wait_for(...)`` / ``ui.tap(...)`` / ``ui.swipe(...)`` on either
+    carrier: on a real board the firmware's ``lv_autotest`` agent
+    (``ui_snap`` / ``ui_input``) backs it (the testcase enables
+    ``CONFIG_LVGL_USING_AUTOTEST=y`` via ``extra_configs``); on ``qemu_system``
+    the emulated panel and ``ft6146`` touch controller do.
+
+    The firmware-console capabilities -- ``get_ui_tree`` / ``find_widget(s)``,
+    ``get_render_stats``, ``get_active_app``, ``get_memory_info``, ``run_cmd``
+    and ``check_health`` -- use the DUT serial session on both carriers. On a
+    real board ``press_key`` (LVGL key names / numeric codes) and
+    ``rotate_encoder`` also go through the firmware's ``ui_input``. On
+    ``qemu_system`` the board's physical keys (``"KEY1"`` / ``"KEY2"``) and the
+    rotary encoder are driven through emulated GPIO lines; ``press_key`` with an
+    LVGL key name/code falls back to ``ui_input key``, and ``rotate_encoder``
+    falls back to ``ui_input enc`` only when no GPIO encoder is configured. The
+    ``ui_tree`` / ``ui_stats`` / ``ui_input`` commands need the firmware built
+    with ``CONFIG_LVGL_USING_AUTOTEST=y``; ``run_cmd`` / ``get_active_app`` /
+    ``get_memory_info`` only need the MSH console. The health check polls the
+    console so a firmware crash fails the next UI call.
     """
     if isinstance(dut, DutGroup):
         raise RuntimeError(
