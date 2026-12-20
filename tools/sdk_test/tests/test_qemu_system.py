@@ -734,6 +734,336 @@ class TestQemuBoard(SdkTestCase):
         with self.assertRaises(BackendError):
             derive_board_config(os.path.join(self.root, "empty"), "sf32lb52-lcd_a128r16")
 
+    _WATCH_RTCONFIG = """
+        #define SOC_SF32LB52X 1
+        #define BSP_USING_LCD 1
+        #define BSP_LCDC_USING_QADSPI 1
+        #define LCD_HOR_RES_MAX 390
+        #define LCD_VER_RES_MAX 450
+        #define LCD_USING_TFT_CO5300 1
+        #define BSP_USING_PSRAM1 1
+        #define BSP_QSPI1_MEM_SIZE 16
+    """
+
+    def _create_image(self, build_dir: str, path: str) -> str:
+        full = os.path.join(build_dir, *path.replace("\\", "/").split("/"))
+        parent = os.path.dirname(full)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        with open(full, "wb") as handle:
+            handle.write(b"image")
+        return full
+
+    def _write_manifest(self, build_dir: str, entries, kind: str) -> str:
+        if kind == "sftool":
+            return self.write(
+                os.path.relpath(
+                    os.path.join(build_dir, "sftool_param.json"), self.root
+                ),
+                json.dumps(
+                    {
+                        "write_flash": {
+                            "files": [
+                                {"path": path, "address": addr}
+                                for path, addr in entries
+                            ]
+                        }
+                    }
+                ),
+            )
+        return self.write(
+            os.path.relpath(os.path.join(build_dir, "download.jlink"), self.root),
+            "\n".join(f"loadbin {path} {addr}" for path, addr in entries) + "\n",
+        )
+
+    def _watch_entries(self):
+        return [
+            ("bootloader\\output\\bootloader.bin", "0x12010000"),
+            ("output\\main.app.bin", "0x12020000"),
+            ("output\\main.hcpu_flash2_img.bin", "0x12320000"),
+            ("output\\main.hcpu_flash2_font.bin", "0x12420000"),
+            ("ftab.bin", "0x12000000"),
+        ]
+
+    def _assert_watch_config(self, build_dir: str, cfg) -> None:
+        kernel = os.path.join(build_dir, "output", "main.app.bin")
+        self.assertEqual(cfg.kernel, kernel)
+        self.assertEqual(
+            [loader.name for loader in cfg.loaders],
+            ["output\\main.hcpu_flash2_img.bin", "output\\main.hcpu_flash2_font.bin"],
+        )
+        self.assertEqual(
+            [loader.addr for loader in cfg.loaders], [0x12320000, 0x12420000]
+        )
+        self.assertEqual(
+            [loader.file for loader in cfg.loaders],
+            [
+                os.path.join(build_dir, "output", "main.hcpu_flash2_img.bin"),
+                os.path.join(build_dir, "output", "main.hcpu_flash2_font.bin"),
+            ],
+        )
+        command = build_command(cfg, "qemu-system-arm", "main.elf", 12345)
+        self.assertEqual(command[-2:], ["-kernel", kernel])
+        kernel_index = command.index("-kernel")
+        loader_args = []
+        loader_indices = []
+        for index, value in enumerate(command):
+            if value == "-device" and command[index + 1].startswith("loader,"):
+                loader_args.append(command[index + 1])
+                loader_indices.append(index)
+        self.assertEqual(
+            loader_args,
+            [
+                f"loader,file={os.path.join(build_dir, 'output', 'main.hcpu_flash2_img.bin')},addr=0x12320000",
+                f"loader,file={os.path.join(build_dir, 'output', 'main.hcpu_flash2_font.bin')},addr=0x12420000",
+            ],
+        )
+        self.assertTrue(all(index < kernel_index for index in loader_indices))
+
+    def test_sftool_manifest_derives_kernel_and_loaders(self):
+        build_dir = self._build("sf32lb52-lcd_n16r8", self._WATCH_RTCONFIG)
+        entries = self._watch_entries()
+        for path, _addr in entries:
+            self._create_image(build_dir, path)
+        manifest = self._write_manifest(build_dir, entries, "sftool")
+        self.assertTrue(os.path.isfile(manifest))
+        cfg = derive_board_config(build_dir, "sf32lb52-lcd_n16r8")
+        self._assert_watch_config(build_dir, cfg)
+
+    def test_download_jlink_fallback_matches_sftool_manifest(self):
+        build_dir = self._build("sf32lb52-lcd_n16r8", self._WATCH_RTCONFIG)
+        entries = self._watch_entries()
+        for path, _addr in entries:
+            self._create_image(build_dir, path)
+        self._write_manifest(build_dir, entries, "jlink")
+        self.assertFalse(
+            os.path.isfile(os.path.join(build_dir, "sftool_param.json"))
+        )
+        cfg = derive_board_config(build_dir, "sf32lb52-lcd_n16r8")
+        self._assert_watch_config(build_dir, cfg)
+
+    def test_manifest_excludes_bootloader_and_ftab_directory_forms(self):
+        build_dir = self._build("sf32lb52-lcd_n16r8", self._WATCH_RTCONFIG)
+        entries = [
+            ("bootloader\\output\\bootloader.bin", "0x12010000"),
+            ("bootloader\\extra.bin", "0x12011000"),
+            ("ftab.bin", "0x12000000"),
+            ("ftab\\debug.bin", "0x12001000"),
+            ("output\\main.bin", "0x12020000"),
+            ("output\\app.bin", "0x12320000"),
+        ]
+        for path, _addr in entries:
+            self._create_image(build_dir, path)
+        self._write_manifest(build_dir, entries, "sftool")
+        cfg = derive_board_config(build_dir, "sf32lb52-lcd_n16r8")
+        self.assertEqual(
+            cfg.kernel, os.path.join(build_dir, "output", "main.bin")
+        )
+        self.assertEqual(
+            [loader.name for loader in cfg.loaders], ["output\\app.bin"]
+        )
+        self.assertEqual([loader.addr for loader in cfg.loaders], [0x12320000])
+
+    def test_manifest_without_main_entry_keeps_main_elf_kernel(self):
+        build_dir = self._build("sf32lb52-lcd_n16r8", self._WATCH_RTCONFIG)
+        entries = [
+            ("bootloader\\output\\bootloader.bin", "0x12010000"),
+            ("output\\extra.bin", "0x12320000"),
+        ]
+        for path, _addr in entries:
+            self._create_image(build_dir, path)
+        self._write_manifest(build_dir, entries, "sftool")
+        cfg = derive_board_config(build_dir, "sf32lb52-lcd_n16r8")
+        self.assertIsNone(cfg.kernel)
+        self.assertEqual(cfg.loaders, ())
+        command = build_command(cfg, "qemu-system-arm", "main.elf", 12345)
+        self.assertEqual(command[-2:], ["-kernel", "main.elf"])
+        self.assertNotIn("loader,", " ".join(command))
+
+    def test_manifest_missing_kernel_or_loader_file_raises(self):
+        build_dir = self._build("sf32lb52-lcd_n16r8", self._WATCH_RTCONFIG)
+        entries = [
+            ("output\\main.app.bin", "0x12020000"),
+        ]
+        manifest = self._write_manifest(build_dir, entries, "sftool")
+        with self.assertRaises(BackendError) as caught:
+            derive_board_config(build_dir, "sf32lb52-lcd_n16r8")
+        message = str(caught.exception)
+        expected = os.path.join(build_dir, "output", "main.app.bin")
+        for needle in (manifest, "output\\main.app.bin", expected):
+            self.assertIn(needle, message)
+
+        self._create_image(build_dir, "output\\main.app.bin")
+        entries = [
+            ("output\\main.app.bin", "0x12020000"),
+            ("output\\main.hcpu_flash2_img.bin", "0x12320000"),
+        ]
+        manifest = self._write_manifest(build_dir, entries, "sftool")
+        with self.assertRaises(BackendError) as caught:
+            derive_board_config(build_dir, "sf32lb52-lcd_n16r8")
+        message = str(caught.exception)
+        expected = os.path.join(build_dir, "output", "main.hcpu_flash2_img.bin")
+        for needle in (
+            manifest,
+            "output\\main.hcpu_flash2_img.bin",
+            expected,
+        ):
+            self.assertIn(needle, message)
+
+    def test_missing_manifests_keep_main_elf_kernel(self):
+        build_dir = self._build("sf32lb52-lcd_n16r8", self._WATCH_RTCONFIG)
+        cfg = derive_board_config(build_dir, "sf32lb52-lcd_n16r8")
+        self.assertIsNone(cfg.kernel)
+        self.assertEqual(cfg.loaders, ())
+        command = build_command(cfg, "qemu-system-arm", "main.elf", 12345)
+        self.assertEqual(command[-2:], ["-kernel", "main.elf"])
+
+    def test_loader_path_commas_are_escaped(self):
+        build_dir = self._build("sf32lb52-lcd_n16r8", self._WATCH_RTCONFIG)
+        entries = [
+            ("output\\main.bin", "0x12020000"),
+            ("output\\flash,2.bin", "0x12320000"),
+        ]
+        for path, _addr in entries:
+            self._create_image(build_dir, path)
+        self._write_manifest(build_dir, entries, "sftool")
+        cfg = derive_board_config(build_dir, "sf32lb52-lcd_n16r8")
+        self.assertEqual(len(cfg.loaders), 1)
+        command = build_command(cfg, "qemu-system-arm", "main.elf", 12345)
+        index = command.index("-device")
+        while not command[index + 1].startswith("loader,"):
+            index = command.index("-device", index + 1)
+        expected = os.path.join(build_dir, "output", "flash,2.bin")
+        self.assertEqual(
+            command[index + 1],
+            f"loader,file={expected.replace(',', ',,')},addr=0x12320000",
+        )
+
+    def test_sftool_manifest_skips_hex_and_addressless_entries(self):
+        build_dir = self._build("sf32lb52-lcd_n16r8", self._WATCH_RTCONFIG)
+        self._create_image(build_dir, "output\\main.app.bin")
+        self._create_image(build_dir, "output\\main.hcpu_flash2_img.bin")
+        manifest = self.write(
+            "build_sf32lb52-lcd_n16r8_hcpu/sftool_param.json",
+            json.dumps(
+                {
+                    "write_flash": {
+                        "files": [
+                            {"path": "bootloader\\output\\bootloader.hex"},
+                            {"path": "ftab\\output\\ftab.hex"},
+                            {
+                                "path": "output\\main.app.bin",
+                                "address": "0x12020000",
+                            },
+                            {
+                                "path": "output\\main.hcpu_flash2_img.bin",
+                                "address": "0x12320000",
+                            },
+                        ]
+                    }
+                }
+            ),
+        )
+        cfg = derive_board_config(build_dir, "sf32lb52-lcd_n16r8")
+        self.assertEqual(
+            cfg.kernel, os.path.join(build_dir, "output", "main.app.bin")
+        )
+        self.assertEqual(
+            [loader.name for loader in cfg.loaders],
+            ["output\\main.hcpu_flash2_img.bin"],
+        )
+        self.assertEqual([loader.addr for loader in cfg.loaders], [0x12320000])
+        self.assertTrue(os.path.isfile(manifest))
+
+    def test_download_jlink_ignores_loadfile_lines(self):
+        build_dir = self._build("sf32lb52-lcd_n16r8", self._WATCH_RTCONFIG)
+        self._create_image(build_dir, "output\\main.bin")
+        manifest = self.write(
+            "build_sf32lb52-lcd_n16r8_hcpu/download.jlink",
+            """
+            si SWD
+            loadfile ftab\\output\\ftab.hex
+            loadbin bootloader\\output\\bootloader.bin 0x12010000
+            loadbin output\\main.bin 0x12020000
+            exit
+            """,
+        )
+        cfg = derive_board_config(build_dir, "sf32lb52-lcd_n16r8")
+        self.assertEqual(
+            cfg.kernel, os.path.join(build_dir, "output", "main.bin")
+        )
+        self.assertEqual(cfg.loaders, ())
+        self.assertTrue(os.path.isfile(manifest))
+
+    def test_manifest_uses_first_main_entry_and_rejects_bad_address(self):
+        build_dir = self._build("sf32lb52-lcd_n16r8", self._WATCH_RTCONFIG)
+        for path in (
+            "output\\main.bin",
+            "output\\main.app.bin",
+            "output\\extra.bin",
+        ):
+            self._create_image(build_dir, path)
+        self._write_manifest(
+            build_dir,
+            [
+                ("output\\main.bin", "0x12020000"),
+                ("output\\main.app.bin", "0x12040000"),
+                ("output\\extra.bin", "0x12320000"),
+            ],
+            "sftool",
+        )
+        cfg = derive_board_config(build_dir, "sf32lb52-lcd_n16r8")
+        self.assertEqual(
+            cfg.kernel, os.path.join(build_dir, "output", "main.bin")
+        )
+        self.assertEqual(
+            [loader.name for loader in cfg.loaders],
+            ["output\\main.app.bin", "output\\extra.bin"],
+        )
+
+        manifest = self.write(
+            "build_sf32lb52-lcd_n16r8_hcpu/sftool_param.json",
+            json.dumps(
+                {
+                    "write_flash": {
+                        "files": [
+                            {
+                                "path": "output\\main.bin",
+                                "address": "not-an-address",
+                            }
+                        ]
+                    }
+                }
+            ),
+        )
+        with self.assertRaises(BackendError) as caught:
+            derive_board_config(build_dir, "sf32lb52-lcd_n16r8")
+        message = str(caught.exception)
+        self.assertIn(manifest, message)
+        self.assertIn("output\\main.bin", message)
+
+    def test_manifest_rejects_paths_outside_build_dir(self):
+        build_dir = self._build("sf32lb52-lcd_n16r8", self._WATCH_RTCONFIG)
+        self._create_image(build_dir, "output\\main.bin")
+        self.write("escape.bin", "outside")
+        for escape in ("..\\escape.bin", "/abs/escape.bin", "C:\\abs\\escape.bin"):
+            with self.subTest(escape=escape):
+                manifest = self._write_manifest(
+                    build_dir,
+                    [
+                        ("output\\main.bin", "0x12020000"),
+                        (escape, "0x12320000"),
+                    ],
+                    "sftool",
+                )
+                with self.assertRaises(BackendError) as caught:
+                    derive_board_config(build_dir, "sf32lb52-lcd_n16r8")
+                message = str(caught.exception)
+                self.assertIn(manifest, message)
+                self.assertIn(escape, message)
+                self.assertIn("escapes the build directory", message)
+
+
 class TestQmpClient(SdkTestCase):
     def _server(self, handler):
         listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)

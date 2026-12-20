@@ -32,6 +32,10 @@ from typing import Sequence
 from typing import Tuple
 
 from ..errors import BackendError
+from ..errors import FirmwareError
+from ..firmware import load_lines_from_download_script
+from ..firmware import portable
+from ..firmware import read_sftool_param
 from ..platforms import split_platform
 
 #: Repository root (``tools/sdk_test/backends/qemu_board.py`` -> 4 levels up).
@@ -127,6 +131,15 @@ class BoardInputConfig:
 
 
 @dataclass(frozen=True)
+class LoaderConfig:
+    """One flashed image preloaded with QEMU ``-device loader``."""
+
+    name: str  # manifest path, e.g. "output\\main.hcpu_flash2_img.bin"
+    file: str  # absolute path under build_dir
+    addr: int  # address from the flashing manifest
+
+
+@dataclass(frozen=True)
 class BoardQemuConfig:
     """Everything the full-chip QEMU command line is derived from."""
 
@@ -139,6 +152,8 @@ class BoardQemuConfig:
     touch: Optional[TouchConfig]
     ezip_tool: Optional[str] = None
     input: BoardInputConfig = field(default_factory=BoardInputConfig)
+    kernel: Optional[str] = None  # raw main image; None -> caller's main.elf
+    loaders: Tuple[LoaderConfig, ...] = ()
 
 
 #: GPIO lines modelled by each machine's ``sifli-gpio`` instances:
@@ -759,6 +774,154 @@ def _derive_input_config(
     )
 
 
+#: Build outputs that name every flashed image and its address.
+_SFTOOL_MANIFEST = "sftool_param.json"
+_JLINK_MANIFEST = "download.jlink"
+
+#: Flashed images that are not preloaded by QEMU; the main image boots as
+#: ``-kernel`` and the rest are preloaded with ``-device loader``.
+_EXCLUDED_MANIFEST_NAMES = ("bootloader.bin", "ftab.bin")
+_EXCLUDED_MANIFEST_DIRS = ("bootloader", "ftab")
+_KERNEL_MANIFEST_NAMES = ("main.bin", "main.app.bin")
+
+
+def _manifest_address(value: Any, manifest_path: str, entry_path: str) -> int:
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    try:
+        return int(str(value).strip(), 0)
+    except (TypeError, ValueError) as exc:
+        raise BackendError(
+            f'{manifest_path}: image "{entry_path}" has an invalid address {value!r}'
+        ) from exc
+
+
+def _flash_manifest_entries(
+    build_dir: str,
+) -> Tuple[Optional[str], List[Tuple[str, int]]]:
+    """Read ``(manifest_path, entries)`` from the build's flashing manifest.
+
+    ``sftool_param.json`` is preferred; ``download.jlink`` is the fallback when
+    only the probe script exists. Both are produced by the build regardless of
+    the partition table version.
+    """
+    sftool_path = os.path.join(build_dir, _SFTOOL_MANIFEST)
+    if os.path.isfile(sftool_path):
+        try:
+            config = read_sftool_param(build_dir)
+        except FirmwareError as exc:
+            raise BackendError(str(exc)) from exc
+        write_flash = config.get("write_flash") or {}
+        if not isinstance(write_flash, dict):
+            raise BackendError(f"{sftool_path}: write_flash must be an object")
+        files = write_flash.get("files") or []
+        if not isinstance(files, list):
+            raise BackendError(f"{sftool_path}: write_flash.files must be a list")
+        entries: List[Tuple[str, int]] = []
+        for entry in files:
+            if not isinstance(entry, dict) or not entry.get("path"):
+                continue
+            path = str(entry["path"])
+            address = entry.get("address")
+            # Hex/ELF images are written without an address; they are not
+            # raw flash images QEMU can preload.
+            if (
+                address is None
+                or (isinstance(address, str) and not address.strip())
+                or path.lower().endswith((".hex", ".elf"))
+            ):
+                continue
+            entries.append(
+                (path, _manifest_address(address, sftool_path, path))
+            )
+        return sftool_path, entries
+
+    script_path = os.path.join(build_dir, _JLINK_MANIFEST)
+    if os.path.isfile(script_path):
+        try:
+            lines = load_lines_from_download_script(script_path)
+        except FirmwareError as exc:
+            raise BackendError(str(exc)) from exc
+        entries = []
+        for line in lines:
+            parts = line.split()
+            if len(parts) < 3 or parts[0].lower() != "loadbin":
+                continue
+            path = parts[1].strip('"')
+            if path.lower().endswith((".hex", ".elf")):
+                continue
+            entries.append(
+                (path, _manifest_address(parts[2], script_path, path))
+            )
+        return script_path, entries
+
+    return None, []
+
+
+def _manifest_image(
+    build_dir: str, manifest_path: str, name: str, addr: int
+) -> LoaderConfig:
+    relative = portable(name)
+    parts = [part for part in relative.split("/") if part]
+    if (
+        not parts
+        or relative.startswith("/")
+        or re.match(r"^[A-Za-z]:", relative)
+        or any(part == ".." for part in parts)
+    ):
+        raise BackendError(
+            f'{manifest_path}: image "{name}" escapes the build directory'
+        )
+    expected = os.path.abspath(os.path.join(build_dir, *parts))
+    if not os.path.isfile(expected):
+        raise BackendError(
+            f'{manifest_path}: image "{name}" is missing; expected {expected}'
+        )
+    return LoaderConfig(name=name, file=expected, addr=addr)
+
+
+def _derive_flash_images(
+    build_dir: str,
+) -> Tuple[Optional[str], Tuple[LoaderConfig, ...]]:
+    """Turn the flashing manifest into the raw kernel and preloaded loaders.
+
+    ``main.elf`` already carries the flash2 PT_LOAD segments, so loading them
+    again with ``-device loader`` would overlap the ROM regions. The raw main
+    image from the manifest boots as ``-kernel`` and every other flashed image
+    is preloaded separately.
+    """
+    manifest_path, entries = _flash_manifest_entries(build_dir)
+    if manifest_path is None:
+        return None, ()
+
+    kernel_entry: Optional[Tuple[str, int]] = None
+    loader_entries: List[Tuple[str, int]] = []
+    for name, addr in entries:
+        relative = portable(name)
+        parts = [part for part in relative.split("/") if part not in ("", ".")]
+        if not parts:
+            continue
+        base = parts[-1].lower()
+        directories = {part.lower() for part in parts[:-1]}
+        if base in _EXCLUDED_MANIFEST_NAMES or any(
+            directory in _EXCLUDED_MANIFEST_DIRS for directory in directories
+        ):
+            continue
+        if kernel_entry is None and base in _KERNEL_MANIFEST_NAMES:
+            kernel_entry = (name, addr)
+        else:
+            loader_entries.append((name, addr))
+
+    if kernel_entry is None:
+        return None, ()
+    kernel = _manifest_image(build_dir, manifest_path, *kernel_entry)
+    loaders = tuple(
+        _manifest_image(build_dir, manifest_path, name, addr)
+        for name, addr in loader_entries
+    )
+    return kernel.file, loaders
+
+
 def derive_board_config(
     build_dir: str,
     board: str,
@@ -845,6 +1008,8 @@ def derive_board_config(
     if ezip_tool:
         props.append(("ezip-tool", ezip_tool))
 
+    kernel, loaders = _derive_flash_images(os.path.abspath(build_dir))
+
     return BoardQemuConfig(
         board=board_base,
         machine=machine,
@@ -855,6 +1020,8 @@ def derive_board_config(
         touch=touch,
         ezip_tool=ezip_tool,
         input=_derive_input_config(defines, machine),
+        kernel=kernel,
+        loaders=loaders,
     )
 
 
@@ -933,9 +1100,15 @@ def build_command(
         # channel drives emulated GPIO input lines with `set_irq_in`. `-S`
         # keeps the guest paused until those initial levels are applied.
         command += ["-S", "-qtest", f"tcp:127.0.0.1:{int(qtest_port)}"]
+    for loader in cfg.loaders:
+        command += [
+            "-device",
+            f"loader,file={str(loader.file).replace(',', ',,')},"
+            f"addr=0x{loader.addr:x}",
+        ]
     command += [
         "-kernel",
-        elf,
+        cfg.kernel or elf,
     ]
     command += [str(item) for item in extra]
     return command
@@ -946,6 +1119,7 @@ __all__ = [
     "BoardQemuConfig",
     "EncoderInputConfig",
     "KeyInputConfig",
+    "LoaderConfig",
     "PanelConfig",
     "TouchConfig",
     "build_command",
