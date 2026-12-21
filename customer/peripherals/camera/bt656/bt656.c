@@ -147,12 +147,21 @@ static const struct bt656_decoder_ops *s_ops;
 static const struct bt656_format *s_fmt;
 static struct bt656_capture s_cap;
 
+/* Control may wait on I2C or FRAME. Frame claims only serialize with gate close. */
+static struct rt_mutex s_lifecycle;
+static struct rt_mutex s_claim;
 static struct rt_semaphore s_sem;               /**< A published frame is waiting */
 static struct rt_semaphore s_frame_sem;         /**< DCMI frame event (RING alignment) */
+static struct rt_semaphore s_display_sem;       /**< Released once the frame phase is valid */
 static volatile rt_bool_t s_frame_wait;         /**< Start-up realignment is pending */
 static volatile rt_bool_t s_frame_busy;         /**< The FRAME ISR is realigning the ring */
 static volatile rt_int32_t s_frame_result;      /**< 0 idle, 1 aligned, <0 re-arm failed */
 static rt_bool_t s_frame_sem_inited;
+static rt_bool_t s_display_sem_inited;
+static volatile rt_bool_t s_display_ready;      /**< External display gate state */
+static struct rt_thread *s_monitor_thread;      /**< Link/error recovery worker */
+static volatile rt_bool_t s_monitor_run;        /**< Worker thread may keep running */
+static volatile rt_bool_t s_monitor_active;     /**< Worker is inside its loop */
 static rt_bool_t s_sem_inited;
 static rt_bool_t s_inited;
 
@@ -175,6 +184,7 @@ static rt_tick_t s_last_err_log;            /**< Rate limit for the DCMI error l
 static rt_tick_t s_last_nosignal_log;       /**< Rate limit for the "no signal" log */
 static rt_bool_t s_recover_deferred;        /**< All buffers lent out: log only once */
 static rt_bool_t s_resync_pending;          /**< Error seen while unlocked: re-sync once frames flow */
+static rt_bool_t s_stall_pending;           /**< No frame while locked: restart requested */
 static rt_bool_t s_align_pending;           /**< Last arm had no FRAME event: byte phase unknown */
 static rt_bool_t s_link_down;               /**< Decoder reported no signal for 2 consecutive polls */
 static rt_uint8_t s_link_down_cnt;          /**< Debounce counter for the "no signal" edge */
@@ -189,6 +199,52 @@ static const struct dma_config s_dma_cfg =
     .dma_irq      = DCMI_DMA_IRQ,
     .dma_irq_prio = DCMI_DMA_IRQ_PRIO,
 };
+
+/**
+ * @brief Open the external display gate and wake a blocked consumer.
+ *
+ * @details The gate is opened only after the frame phase is known to be valid
+ *          (start or a successful FRAME realignment). The semaphore is the
+ *          wakeup source; s_display_ready keeps the gate observable without
+ *          consuming the release.
+ */
+static void bt656_display_open(void)
+{
+    rt_base_t level;
+    rt_bool_t was_ready;
+
+    level = rt_hw_interrupt_disable();
+    was_ready = s_display_ready;
+    s_display_ready = RT_TRUE;
+    rt_hw_interrupt_enable(level);
+
+    if ((!was_ready) && s_display_sem_inited)
+    {
+        (void)rt_sem_release(&s_display_sem);
+    }
+}
+
+/**
+ * @brief Close the external display gate and drop a pending release.
+ */
+static void bt656_display_close(void)
+{
+    rt_base_t level;
+
+    /* Drain a claim through cache invalidation before resetting any slots. */
+    rt_mutex_take(&s_claim, RT_WAITING_FOREVER);
+    level = rt_hw_interrupt_disable();
+    s_display_ready = RT_FALSE;
+    rt_hw_interrupt_enable(level);
+    rt_mutex_release(&s_claim);
+
+    if (s_display_sem_inited)
+    {
+        while (rt_sem_take(&s_display_sem, 0) == RT_EOK)
+        {
+        }
+    }
+}
 
 static void bt656_dcmi_prepare(void);
 static void bt656_dma_half(DMA_HandleTypeDef *hdma);
@@ -794,6 +850,11 @@ static void bt656_capture_restart(void)
     rt_uint32_t reading = 0U;
     rt_base_t level;
 
+    if (!s_running)
+    {
+        return;
+    }
+
     if ((s_cap.xfer == BT656_XFER_PER_FRAME) && (s_cap.slots > 0U))
     {
         level = rt_hw_interrupt_disable();
@@ -821,6 +882,7 @@ static void bt656_capture_restart(void)
     }
     s_recover_deferred = RT_FALSE;
 
+    bt656_display_close();
     bt656_capture_stop();
     bt656_slots_reset(s_cap.zero_on_recover,
                       (s_cap.xfer == BT656_XFER_PER_FRAME), RT_FALSE);
@@ -846,8 +908,14 @@ static void bt656_capture_restart(void)
      */
     s_error = RT_FALSE;
     s_resync_pending = RT_FALSE;
+    s_stall_pending = RT_FALSE;
     s_last_recover = rt_tick_get();
     rt_hw_interrupt_enable(level);
+
+    if ((!s_link_down) && (!s_align_pending))
+    {
+        bt656_display_open();
+    }
 
     LOG_W("capture restarted after DCMI module reset");
 }
@@ -1042,18 +1110,18 @@ static rt_bool_t bt656_handle_error(void)
  *          FRAME interrupt, which stops and re-arms the DMA inside the vertical
  *          blanking (see HAL_DCMI_FrameEventCallback()).
  *
- * @param[in] allow_recover RT_TRUE only for a blocking bt656_get(): the restart
- *                          can hold the caller for one arm period, which must not
- *                          happen inside a non-blocking snapshot call.
+ * @note Runs in the driver's recovery worker, never in bt656_get(), so the
+ *       decoder reset and restart may block without stalling the consumer.
  *
  * @note RING only: PER_FRAME has no fixed byte phase to realign, and it would
  *       never clear s_align_pending again.
  */
-static void bt656_track_link(rt_bool_t allow_recover)
+static void bt656_track_link(void)
 {
     rt_tick_t now;
     rt_tick_t backoff;
     rt_bool_t locked;
+    rt_bool_t link_just_up = RT_FALSE;
 
     /*
      * Only the ring has a byte phase that can be skewed: PER_FRAME ends every
@@ -1090,6 +1158,22 @@ static void bt656_track_link(rt_bool_t allow_recover)
                 {
                     s_link_down = RT_TRUE;
                     s_realign_attempts = 0U;
+                    s_stall_pending = RT_FALSE;
+                    bt656_display_close();
+
+                    /*
+                     * No signal: clear the decoder's timing counters and lock
+                     * state now, while there is no valid stream to disturb, so
+                     * the next acquisition starts from a clean phase instead of
+                     * keeping the horizontal offset of the previous lock.
+                     */
+                    if (s_ops->configure != RT_NULL)
+                    {
+                        if (s_ops->configure(s_fmt) != RT_EOK)
+                        {
+                            LOG_W("decoder reset on signal loss failed");
+                        }
+                    }
                 }
             }
             else
@@ -1107,6 +1191,7 @@ static void bt656_track_link(rt_bool_t allow_recover)
                     s_link_up_cnt = 0U;
                     s_align_pending = RT_TRUE;
                     s_realign_attempts = 0U;
+                    link_just_up = RT_TRUE;
                 }
             }
         }
@@ -1118,7 +1203,7 @@ static void bt656_track_link(rt_bool_t allow_recover)
         return;
     }
 
-    if (s_link_down || !allow_recover)
+    if (s_link_down)
     {
         return;
     }
@@ -1130,7 +1215,7 @@ static void bt656_track_link(rt_bool_t allow_recover)
      */
     backoff = rt_tick_from_millisecond(1000U << ((s_realign_attempts > 3U) ? 3U : s_realign_attempts));
 
-    if ((now - s_last_recover) < backoff)
+    if ((!link_just_up) && ((now - s_last_recover) < backoff))
     {
         return;
     }
@@ -1145,6 +1230,56 @@ static void bt656_track_link(rt_bool_t allow_recover)
         s_realign_attempts++;
     }
     bt656_capture_restart();
+}
+
+/**
+ * @brief Recovery worker: link polling, decoder reset and realignment.
+ *
+ * @details All operations that may block (I2C register download and waiting for
+ *          a FRAME event) run here, so bt656_get() never has to hold the
+ *          consumer through a recovery.
+ */
+static void bt656_monitor_entry(void *parameter)
+{
+    rt_tick_t now;
+
+    (void)parameter;
+    /* The creator marks us active before startup, including delayed startup. */
+
+    while (s_monitor_run)
+    {
+        if (rt_mutex_take(&s_lifecycle, RT_WAITING_FOREVER) != RT_EOK)
+        {
+            rt_thread_mdelay(5);
+            continue;
+        }
+        if (s_monitor_run && s_inited && s_running)
+        {
+            if (s_stall_pending && (!s_link_down))
+            {
+                now = rt_tick_get();
+                if ((now - s_last_recover) >= rt_tick_from_millisecond(1000))
+                {
+                    s_last_recover = now;
+                    s_stall_pending = RT_FALSE;
+                    LOG_W("no frame, restart capture");
+                    bt656_capture_restart();
+                }
+            }
+
+            if (s_error || s_resync_pending)
+            {
+                (void)bt656_handle_error();
+            }
+
+            bt656_track_link();
+        }
+        rt_mutex_release(&s_lifecycle);
+
+        rt_thread_mdelay(5);
+    }
+
+    s_monitor_active = RT_FALSE;
 }
 
 int bt656_get(struct bt656_frame *frame, rt_int32_t timeout_ms)
@@ -1171,6 +1306,7 @@ int bt656_get(struct bt656_frame *frame, rt_int32_t timeout_ms)
     for (;;)
     {
         rt_base_t level;
+        rt_err_t taken = -RT_ETIMEOUT;
 
         /*
          * Drop the notification flag *before* scanning: a boundary that arrives
@@ -1186,30 +1322,17 @@ int bt656_get(struct bt656_frame *frame, rt_int32_t timeout_ms)
             return -RT_EIO;
         }
 
-        /*
-         * A hot-plug may keep the frames coming with a skewed byte phase and
-         * without any DCMI error, so the link state is tracked independently of
-         * both the error path and the no-frame timeout. A non-blocking call only
-         * polls: the restart itself may hold the caller for one arm period, so
-         * it is left to a blocking call.
-         */
-        bt656_track_link((tmo > 0) ? RT_TRUE : RT_FALSE);
-
-        if (!s_running)
+        /* External display is allowed only after the driver releases the
+         * display semaphore (frame phase valid). */
+        if (rt_mutex_take(&s_claim, 0) == RT_EOK)
         {
-            return -RT_EIO;
-        }
-
-        if ((s_error || s_resync_pending) && bt656_handle_error())
-        {
-            if (!s_running)
+            if (s_display_ready)
             {
-                return -RT_EIO;
+                taken = bt656_slot_take(frame);
             }
-            continue;
+            rt_mutex_release(&s_claim);
         }
-
-        if (bt656_slot_take(frame) == RT_EOK)
+        if (taken == RT_EOK)
         {
             /*
              * A boundary that arrived while this frame was being fetched may
@@ -1231,12 +1354,7 @@ int bt656_get(struct bt656_frame *frame, rt_int32_t timeout_ms)
         {
             if (s_running)
             {
-                /*
-                 * With no signal, resetting DCMI and wiping the pool on every
-                 * timeout would never end and would flood the log, so only
-                 * rate-limit the message and keep waiting for a source.
-                 */
-                if ((s_ops->signal_locked != RT_NULL) && !s_ops->signal_locked())
+                if (s_link_down)
                 {
                     rt_tick_t now = rt_tick_get();
 
@@ -1250,21 +1368,9 @@ int bt656_get(struct bt656_frame *frame, rt_int32_t timeout_ms)
                 }
                 else
                 {
-                    rt_tick_t now = rt_tick_get();
-
-                    /*
-                     * "Signal present but no frame" is what a stalled DMA looks
-                     * like. Rate limit the restart to once a second: a short
-                     * timeout would otherwise reset the DCMI on every call, and
-                     * it would also undo a re-arm that just happened in this same
-                     * call (track_link or the error path).
-                     */
-                    if ((now - s_last_recover) >= rt_tick_from_millisecond(1000))
-                    {
-                        s_last_recover = now;
-                        LOG_W("no frame in %d ms, restart capture", (int)timeout_ms);
-                        bt656_capture_restart();
-                    }
+                    rt_base_t level = rt_hw_interrupt_disable();
+                    s_stall_pending = RT_TRUE;
+                    rt_hw_interrupt_enable(level);
                 }
             }
             return -RT_ETIMEOUT;
@@ -1272,8 +1378,16 @@ int bt656_get(struct bt656_frame *frame, rt_int32_t timeout_ms)
 
         /* Must block and wait, otherwise the capture thread would starve the
          * display thread. One tick bounds the latency even if a notification
-         * races with the scan above. */
-        (void)rt_sem_take(&s_sem, rt_tick_from_millisecond(1));
+         * races with the scan above. While the display gate is closed, wait on
+         * its semaphore so the gate release is the wakeup. */
+        if (!s_display_ready && s_display_sem_inited)
+        {
+            (void)rt_sem_take(&s_display_sem, rt_tick_from_millisecond(1));
+        }
+        else
+        {
+            (void)rt_sem_take(&s_sem, rt_tick_from_millisecond(1));
+        }
     }
 }
 
@@ -1317,6 +1431,8 @@ void bt656_release(struct bt656_frame *frame)
  */
 int bt656_register_decoder(const struct bt656_decoder_ops *ops)
 {
+    rt_err_t ret;
+
     if ((ops == RT_NULL) || (ops->format == RT_NULL) ||
             (ops->buffer == RT_NULL) || (ops->buffer_count < 2U) ||
             (ops->buffer_count > BT656_MAX_SLOTS) || (ops->buffer_stride == 0U))
@@ -1329,6 +1445,18 @@ int bt656_register_decoder(const struct bt656_decoder_ops *ops)
         return -RT_EBUSY;
     }
 
+    /* Registration runs once, before the first capture session. */
+    ret = rt_mutex_init(&s_lifecycle, "bt656l", RT_IPC_FLAG_PRIO);
+    if (ret != RT_EOK)
+    {
+        return ret;
+    }
+    ret = rt_mutex_init(&s_claim, "bt656c", RT_IPC_FLAG_PRIO);
+    if (ret != RT_EOK)
+    {
+        rt_mutex_detach(&s_lifecycle);
+        return ret;
+    }
     s_ops = ops;
     return RT_EOK;
 }
@@ -1583,7 +1711,34 @@ int bt656_init(void)
         s_frame_sem_inited = RT_TRUE;
     }
 
+    if (!s_display_sem_inited)
+    {
+        ret = rt_sem_init(&s_display_sem, "bt656d", 0, RT_IPC_FLAG_FIFO);
+        if (ret != RT_EOK)
+        {
+            return ret;
+        }
+        s_display_sem_inited = RT_TRUE;
+    }
+
     s_inited = RT_TRUE;
+
+    if (s_monitor_thread == RT_NULL)
+    {
+        s_monitor_run = RT_TRUE;
+        s_monitor_thread = rt_thread_create("bt656m", bt656_monitor_entry, RT_NULL,
+                                            4096, RT_THREAD_PRIORITY_LOW, 5);
+        if (s_monitor_thread == RT_NULL)
+        {
+            s_monitor_run = RT_FALSE;
+            s_inited = RT_FALSE;
+            LOG_E("create recovery thread failed");
+            return -RT_ENOMEM;
+        }
+        s_monitor_active = RT_TRUE;
+        rt_thread_startup(s_monitor_thread);
+    }
+
     LOG_I("ready: %s %ux%u, %u buffers", s_fmt->name, s_fmt->width,
           s_fmt->height, (unsigned int)s_ops->buffer_count);
     return RT_EOK;
@@ -1594,6 +1749,24 @@ int bt656_deinit(void)
     if (!s_inited)
     {
         return RT_EOK;
+    }
+
+    s_monitor_run = RT_FALSE;
+    if (s_monitor_thread != RT_NULL)
+    {
+        rt_uint32_t i;
+
+        for (i = 0U; (i < 200U) && s_monitor_active; i++)
+        {
+            rt_thread_mdelay(10);
+        }
+        if (s_monitor_active)
+        {
+            return -RT_EBUSY;
+        }
+        /* Returning from the entry lets RT-Thread reclaim the dynamic thread.
+         * The saved handle may already be freed: never delete it here. */
+        s_monitor_thread = RT_NULL;
     }
 
     (void)bt656_stop();
@@ -1623,10 +1796,22 @@ int bt656_start(void)
     {
         return -RT_EIO;
     }
+    ret = rt_mutex_take(&s_lifecycle, RT_WAITING_FOREVER);
+    if (ret != RT_EOK)
+    {
+        return ret;
+    }
+    if (!s_monitor_run)
+    {
+        ret = -RT_EBUSY;
+        goto out;
+    }
     if (s_running)
     {
-        return RT_EOK;
+        goto out;
     }
+
+    bt656_display_close();
 
     if (s_ops->configure != RT_NULL)
     {
@@ -1634,7 +1819,7 @@ int bt656_start(void)
         if (ret != RT_EOK)
         {
             LOG_E("decoder configure failed: %d", ret);
-            return ret;
+            goto out;
         }
     }
 
@@ -1663,6 +1848,7 @@ int bt656_start(void)
     level = rt_hw_interrupt_disable();
     s_error = RT_FALSE;
     s_resync_pending = RT_FALSE;
+    s_stall_pending = RT_FALSE;
     s_align_pending = RT_FALSE;
     s_link_down = RT_FALSE;
     s_link_down_cnt = 0U;
@@ -1676,7 +1862,8 @@ int bt656_start(void)
     if (bt656_capture_begin() != RT_EOK)
     {
         LOG_E("dcmi dma start failed");
-        return -RT_EIO;
+        ret = -RT_EIO;
+        goto out;
     }
 
     /* Published only after the DMA is armed, so a concurrent bt656_get() never
@@ -1685,23 +1872,44 @@ int bt656_start(void)
     s_running = RT_TRUE;
     rt_hw_interrupt_enable(level);
 
+    if ((!s_link_down) && (!s_align_pending))
+    {
+        bt656_display_open();
+    }
+
     LOG_I("started: %s, %u buffers%s, %u B/frame", s_fmt->name,
           (unsigned int)s_ops->buffer_count,
           (s_cap.xfer == BT656_XFER_RING) ? ", circular 2-frame DMA" : "",
           (unsigned int)s_fmt->frame_bytes);
-    return RT_EOK;
+    ret = RT_EOK;
+out:
+    rt_mutex_release(&s_lifecycle);
+    return ret;
 }
 
 int bt656_stop(void)
 {
     rt_base_t level;
     rt_uint32_t i;
+    rt_err_t ret;
 
-    if (!s_running)
+    if (!s_inited)
     {
         return RT_EOK;
     }
+    /* Recovery temporarily clears s_running while rearming the DMA. */
+    ret = rt_mutex_take(&s_lifecycle, RT_WAITING_FOREVER);
+    if (ret != RT_EOK)
+    {
+        return ret;
+    }
+    if (!s_running)
+    {
+        rt_mutex_release(&s_lifecycle);
+        return RT_EOK;
+    }
 
+    bt656_display_close();
     bt656_capture_stop();
 
     level = rt_hw_interrupt_disable();
@@ -1726,6 +1934,7 @@ int bt656_stop(void)
 
     LOG_I("stopped: %u frames, drop=%u err=%u", (unsigned int)s_frames,
           (unsigned int)s_dropped, (unsigned int)s_errors);
+    rt_mutex_release(&s_lifecycle);
     return RT_EOK;
 }
 
