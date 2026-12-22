@@ -38,8 +38,30 @@
 /* IWDT Timeout. */
 #define BSP_IWDT_TIMEOUT (10)
 
+#if defined(SOC_SF32LB57X)
+    /* IWDT Reload2 */
+    #define IWDT_REBOOT_TIMEOUT (60)
+#endif
+
 /* WDT handle */
 static WDT_HandleTypeDef hwdt;
+
+#if defined(SOC_SF32LB57X)
+/**
+ * @brief WDT interrupt handler.
+ */
+void WDT_IRQHandler(void)
+{
+    rt_interrupt_enter();
+    static int printed;
+    if (printed == 0)
+    {
+        printed++;
+        rt_kprintf("WDT timeout. Interrupt triggered.\n");
+    }
+    rt_interrupt_leave();
+}
+#endif
 
 /**
   * @brief  Main program
@@ -64,6 +86,10 @@ int main(void)
 
     /* Set IWDT timeout. */
     hwdt.Init.Reload = WDT_CLOCK_FREQ * BSP_IWDT_TIMEOUT;
+#if defined(SOC_SF32LB57X)
+    /* Set IWDT reload2 . */
+    hwdt.Init.Reload2 = WDT_CLOCK_FREQ * IWDT_REBOOT_TIMEOUT;
+#endif
 
     /* IWDT initalization and enable.*/
     if (HAL_WDT_Init(&hwdt) != HAL_OK)

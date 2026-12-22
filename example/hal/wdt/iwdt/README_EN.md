@@ -32,7 +32,7 @@ Switch to the example project directory and run the scons command to execute com
 scons --board=sf32lb52-lcd_n16r8 -j32
 ```
 Run `build_sf32lb52-lcd_n16r8_hcpu\uart_download.bat`, select the port as prompted for download:
-```
+
 
 ```
 $ ./uart_download.bat
@@ -53,7 +53,9 @@ After the example starts, the serial port outputs as follows:
 10-28 23:44:00:343    WDT_CVR0:0x50000 WDT_CVR1:0x0
 ```
 ```{tip}
-IWDT cannot generate interrupts. Here the working mode (`respond mode`) is configured as `reset only`, counting only one round, with timeout set to 10 seconds.  
+Here the working mode (`respond mode`) is configured as `reset only`, counting only one round, with timeout set to 10 seconds.  
++ 55x/52x/56x/58x: IWDT cannot generate interrupts.  
++ 57x: IWDT can generate interrupts. It can be configured as `interrupt and reset`, and the interrupt callback can be implemented by overriding `void WDT_IRQHandler(void)`.
 ```
 2. Feeding the dog (every 5 seconds):
 ```c
@@ -92,6 +94,8 @@ Need to confirm whether `reboot cause` is correctly configured, `HAL_PMU_SetWdt(
 
 ## Reference Documents
 <!-- For rt_device examples, RT-Thread official website documentation provides detailed explanations, web links can be added here, for example, refer to RT-Thread's [RTC documentation](https://www.rt-thread.org/document/site/#/rt-thread-version/rt-thread-standard/programming-manual/device/rtc/rtc) -->
+
+[WDT](/hal/wdt.md)
 
 ## Update History
 |Version |Date   |Release Notes |

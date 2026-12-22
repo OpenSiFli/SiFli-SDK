@@ -32,7 +32,7 @@
 scons --board=sf32lb52-lcd_n16r8 -j32
 ```
 运行`build_sf32lb52-lcd_n16r8_hcpu\uart_download.bat`，按提示选择端口即可进行下载：
-```
+
 
 ```
 $ ./uart_download.bat
@@ -53,7 +53,9 @@ please input the serial port num:5
 10-28 23:44:00:343    WDT_CVR0:0x50000 WDT_CVR1:0x0
 ```
 ```{tip}
-IWDT不能产生中断。此处工作模式（`respond mode`）配置为`reset only`，只计数一轮，超时设置为10秒。  
+此处工作模式（`respond mode`）配置为`reset only`，只计数一轮，超时设置为10秒。  
++ 55x/52x/56x/58x：IWDT不能产生中断。  
++ 57x：IWDT可以产生中断。可以配置为`interrupt and reset`，中断回调可以复写`void WDT_IRQHandler(void)`实现。
 ```
 2. 喂狗（每5秒）：
 ```c
@@ -91,7 +93,11 @@ IWDT不能产生中断。此处工作模式（`respond mode`）配置为`reset o
     ```
 
 ## 参考文档
-<!-- 对于rt_device的示例，rt-thread官网文档提供的较详细说明，可以在这里添加网页链接，例如，参考RT-Thread的[RTC文档](https://www.rt-thread.org/document/site/#/rt-thread-version/rt-thread-standard/programming-manual/device/rtc/rtc) -->
+<!-- 对于rt_device的示例，rt-thread官网文档提供的较详细说明，可以在这里添加网页链接，例如，参考RT-Thread的[RTC文档](https://www.rt-thread.org/document/site/#/rt-thread-version/rt-thread-standard/programming-manual/device/rtc/rtc) -->  
+
+
+[WDT](/hal/wdt.md)
+
 
 ## 更新记录
 |版本 |日期   |发布说明 |
