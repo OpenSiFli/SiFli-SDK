@@ -19,6 +19,7 @@ import urllib.request
 
 from _support import CONFIG_YAML
 from _support import LabTestCase
+from _support import serial_port_for_test
 
 from lab_agent.server import LabAgentServer
 from lab_agent.server import MAX_JSON_BODY_BYTES
@@ -297,7 +298,7 @@ class TestInstrumentConsoleOverHttp(ServerTestCase):
     default (``stream`` omitted) still means the DUT.
     """
 
-    config_yaml = """
+    config_yaml = f"""
     runner:
       name: test-runner
       host: 127.0.0.1
@@ -308,11 +309,11 @@ class TestInstrumentConsoleOverHttp(ServerTestCase):
       - id: tb_peer
         platform: sf32lb52-lcd_n16r8
         console:
-          port: COM13
+          port: {serial_port_for_test(13)}
         connections:
           - fixture: ble_peer
             console:
-              port: COM99
+              port: {serial_port_for_test(99)}
               baud: 1000000
     """
     fixture_script = "msh />\r\n"
@@ -421,7 +422,7 @@ class TestNamedDutConsoleOverHttp(ServerTestCase):
     advertises it for the SDK side to check before a build.
     """
 
-    config_yaml = """
+    config_yaml = f"""
     runner:
       name: test-runner
       host: 127.0.0.1
@@ -432,9 +433,9 @@ class TestNamedDutConsoleOverHttp(ServerTestCase):
       - id: tb58
         platform: sf32lb58-lcd_n16r32n1_qspi
         console:
-          port: COM6
+          port: {serial_port_for_test(6)}
         consoles:
-          - {name: lcpu, port: COM7}
+          - {{name: lcpu, port: {serial_port_for_test(7)}}}
     """
     named_script = "rx: hello\r\n"
 
@@ -444,7 +445,7 @@ class TestNamedDutConsoleOverHttp(ServerTestCase):
         testbed = payload["testbeds"][0]
         self.assertEqual(
             testbed["consoles"],
-            [{"name": "lcpu", "port": "COM7", "baud": 1000000}],
+            [{"name": "lcpu", "port": serial_port_for_test(7), "baud": 1000000}],
         )
 
     def test_open_read_write_close_round_trips(self):
@@ -608,7 +609,7 @@ class TestFirmwareUpload(ServerTestCase):
 
 
 #: A lab with one board that has no probe: downloaded over UART, reset by hand.
-MANUAL_CONFIG = """
+MANUAL_CONFIG = f"""
 runner:
   name: test-runner
   host: 127.0.0.1
@@ -618,9 +619,9 @@ runner:
 testbed:
   - id: tb_manual
     platform: sf32lb52-lcd_a128r16
-    console: {port: COM1}
-    flash: {method: sftool}
-    reset: {method: manual}
+    console: {{port: {serial_port_for_test(1)}}}
+    flash: {{method: sftool}}
+    reset: {{method: manual}}
 """
 
 
@@ -673,7 +674,7 @@ class TestManualResetOverHttp(ServerTestCase):
 
 #: The same probe-less board, but the download boots it, so nobody has to be
 #: standing by. The mode is the difference; the wiring is identical.
-AUTO_CONFIG = """
+AUTO_CONFIG = f"""
 runner:
   name: test-runner
   host: 127.0.0.1
@@ -683,9 +684,9 @@ runner:
 testbed:
   - id: tb_auto
     platform: sf32lb52-lcd_a128r16
-    console: {port: COM1}
-    flash: {method: sftool}
-    reset: {method: auto}
+    console: {{port: {serial_port_for_test(1)}}}
+    flash: {{method: sftool}}
+    reset: {{method: auto}}
 """
 
 
@@ -914,7 +915,7 @@ class TestMalformedRequests(ServerTestCase):
 
 
 #: A lab whose board carries the USB host-observation capability.
-USB_CONFIG = """
+USB_CONFIG = f"""
 runner:
   name: test-runner
   host: 127.0.0.1
@@ -924,7 +925,7 @@ runner:
 testbed:
   - id: tb_usb
     platform: sf32lb52-lcd_n16r8
-    console: {port: COM13}
+    console: {{port: {serial_port_for_test(13)}}}
     connections:
       - fixture: usb_host
 """
@@ -945,7 +946,7 @@ class UsbServerTestCase(ServerTestCase):
         self.backend = FakeBackend(devices=[CDC_DEVICE])
         self.usb_service = UsbHostService(
             self.backend,
-            forbidden_ports=["COM13"],
+            forbidden_ports=[serial_port_for_test(13)],
             serial_factory=self.serial_factory,
             cache_ttl=0,
         )
@@ -1086,7 +1087,7 @@ class TestUsbSerialOverHttp(UsbServerTestCase):
         status, payload = self.request(
             "POST",
             f"/testbed/{testbed}/usb/serial/open",
-            {"device_key": CDC_DEVICE.key, "com_port": "COM13"},
+            {"device_key": CDC_DEVICE.key, "com_port": serial_port_for_test(13)},
         )
         self.assertEqual(status, 409)
         self.assertEqual(payload["code"], "forbidden_port")
@@ -1195,7 +1196,7 @@ class TestUsbSerialOverHttp(UsbServerTestCase):
 class TestUsbUnsupportedOverHttp(ServerTestCase):
     """``backend: null`` -- capabilities says no, every other route is a 501."""
 
-    config_yaml = """
+    config_yaml = f"""
     runner:
       name: test-runner
       host: 127.0.0.1
@@ -1205,10 +1206,10 @@ class TestUsbUnsupportedOverHttp(ServerTestCase):
     testbed:
       - id: tb_null
         platform: sf32lb52-lcd_n16r8
-        console: {port: COM13}
+        console: {{port: {serial_port_for_test(13)}}}
         connections:
           - fixture: usb_host
-            usb: {backend: null}
+            usb: {{backend: null}}
     """
 
     def test_capabilities_are_a_200_with_supported_false(self):
@@ -1237,7 +1238,7 @@ class TestUsbUnsupportedOverHttp(ServerTestCase):
         self.assertEqual(payload["code"], "usb_host_unsupported")
 
 
-PAIRED_CONFIG = """
+PAIRED_CONFIG = f"""
 runner:
   name: test-runner
   host: 127.0.0.1
@@ -1248,16 +1249,16 @@ testbed:
   - id: tb_52d
     platform: sf32lb52-lcd_52d
     console:
-      port: COM13
+      port: {serial_port_for_test(13)}
   - id: tb_a128
     platform: sf32lb52-lcd_a128r16
     console:
-      port: COM14
+      port: {serial_port_for_test(14)}
 
 pairs:
   - id: i2c_pair_01
     members: [tb_52d, tb_a128]
-    link: {bus: i2c}
+    link: {{bus: i2c}}
 """
 
 

@@ -14,6 +14,7 @@ import unittest
 
 from _support import LabTestCase
 from _support import allocate_one
+from _support import serial_port_for_test
 
 from lab_agent.config import ConfigError
 from lab_agent.logic_analyzer import ArmRequest
@@ -34,7 +35,7 @@ from lab_agent.logic_analyzer import create_service
 from lab_agent.logic_analyzer import parse_la_options
 from lab_agent.logic_analyzer.base import LA_FIXTURE
 
-LA_CONFIG = """
+LA_CONFIG = f"""
 runner:
   name: test-runner
   host: 127.0.0.1
@@ -45,7 +46,7 @@ testbed:
   - id: tb_la
     platform: sf32lb52-lcd_n16r8
     console:
-      port: COM13
+      port: {serial_port_for_test(13)}
     connections:
       - fixture: logic_analyzer
         la:
@@ -227,12 +228,12 @@ class TestOptions(LabTestCase):
                     self.make_config(text)
 
     def test_the_block_belongs_on_the_logic_analyzer_connection(self):
-        wrong = """
+        wrong = f"""
 testbed:
   - id: tb_la
     platform: sf32lb52-lcd_n16r8
     console:
-      port: COM13
+      port: {serial_port_for_test(13)}
     connections:
       - fixture: usb_host
         la:
@@ -242,12 +243,12 @@ testbed:
             self.make_config(wrong)
 
     def test_the_block_does_not_belong_on_the_testbed(self):
-        wrong = """
+        wrong = f"""
 testbed:
   - id: tb_la
     platform: sf32lb52-lcd_n16r8
     console:
-      port: COM13
+      port: {serial_port_for_test(13)}
     la:
       driver: kingst-la2016
 """

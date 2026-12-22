@@ -19,12 +19,13 @@ import unittest
 
 from _support import CONFIG_YAML
 from _support import LabTestCase
+from _support import serial_port_for_test
 
 from lab_agent import runner as runner_module
 from lab_agent.errors import ConfigError
 
 #: Downloaded over UART and reset by hand: no probe is involved anywhere.
-NO_PROBE_YAML = """
+NO_PROBE_YAML = f"""
 runner:
   name: test-runner
   host: 127.0.0.1
@@ -33,13 +34,13 @@ runner:
 testbed:
   - id: tb_manual
     platform: sf32lb52-lcd_a128r16
-    console: {port: COM1}
-    flash: {method: sftool}
-    reset: {method: manual}
+    console: {{port: {serial_port_for_test(1)}}}
+    flash: {{method: sftool}}
+    reset: {{method: manual}}
 """
 
 #: Manual reset, but the probe is still how images get in.
-MANUAL_RESET_ONLY_YAML = """
+MANUAL_RESET_ONLY_YAML = f"""
 runner:
   name: test-runner
   host: 127.0.0.1
@@ -48,8 +49,8 @@ runner:
 testbed:
   - id: tb
     platform: b
-    console: {port: COM1}
-    reset: {method: manual}
+    console: {{port: {serial_port_for_test(1)}}}
+    reset: {{method: manual}}
 """
 
 

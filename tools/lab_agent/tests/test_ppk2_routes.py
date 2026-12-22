@@ -23,6 +23,7 @@ import urllib.parse
 from unittest import mock
 
 from _support import LabTestCase
+from _support import serial_port_for_test
 
 from lab_agent.ppk2 import Ppk2Options
 from lab_agent.ppk2 import Ppk2Service
@@ -32,7 +33,7 @@ from test_ppk2_service import FakeBackend
 from test_ppk2_service import SlowStopBackend
 from test_server import ServerTestCase
 
-PPK2_CONFIG = """
+PPK2_CONFIG = f"""
 runner:
   name: test-runner
   host: 127.0.0.1
@@ -43,7 +44,7 @@ testbed:
   - id: tb_01
     platform: sf32lb52-lcd_n16r8
     console:
-      port: COM13
+      port: {serial_port_for_test(13)}
     connections:
       - fixture: ppk2
         ppk2:

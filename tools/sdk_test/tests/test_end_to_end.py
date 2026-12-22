@@ -21,12 +21,14 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import time
 import unittest
 import xml.etree.ElementTree as ElementTree
 
 from _support import SdkTestCase  # noqa: F401  (also fixes sys.path)
 
+from lab_agent.config import _host_os
 from lab_agent.config import parse_runner_config
 from lab_agent.server import LabAgentServer
 from lab_agent.testbed import LabManager
@@ -135,6 +137,15 @@ class FakeProbe:
         return "ok"
 
 
+def _serial_port_for_test(index: int) -> str:
+    host = _host_os()
+    if host == "windows":
+        return f"COM{index}"
+    if host == "macos":
+        return f"/dev/cu.usbmodem{index}"
+    return f"/dev/ttyACM{index}"
+
+
 class EndToEndCase(SdkTestCase):
     """Builds a suite tree and a live agent with a faked device.
 
@@ -154,7 +165,7 @@ class EndToEndCase(SdkTestCase):
 
     #: The lab the agent serves. Override in a subclass to describe a different
     #: bench.
-    testbeds_yaml = """
+    testbeds_yaml = f"""
     runner:
       name: e2e
       console_poll: 0.005
@@ -163,7 +174,7 @@ class EndToEndCase(SdkTestCase):
       - id: tb_01
         platform: sf32lb52-lcd_n16r8
         console:
-          port: COM13
+          port: {_serial_port_for_test(13)}
         connections:
           - fixture: spi_nor_flash:spi1
     """
@@ -752,7 +763,7 @@ class TestPlanIsHonest(EndToEndCase):
 
 #: A bench with no probe. Download still goes through one in this fake lab --
 #: what makes it manual is only that nothing resets the board automatically.
-MANUAL_RESET_BENCH = """
+MANUAL_RESET_BENCH = f"""
 runner:
   name: e2e
   console_poll: 0.005
@@ -761,7 +772,7 @@ testbed:
   - id: tb_manual
     platform: sf32lb52-lcd_a128r16
     console:
-      port: COM8
+      port: {_serial_port_for_test(8)}
     reset:
       method: manual
 """
@@ -909,7 +920,7 @@ class EndToEndManualResetCase(EndToEndCase):
 #: The manual bench with the one word that changes everything: nothing resets the
 #: board, and nothing needs to. The boot is the download's, and the lab says so
 #: once instead of every caller vouching for it per run.
-AUTO_RESET_BENCH = """
+AUTO_RESET_BENCH = f"""
 runner:
   name: e2e
   console_poll: 0.005
@@ -918,7 +929,7 @@ testbed:
   - id: tb_auto
     platform: sf32lb52-lcd_a128r16
     console:
-      port: COM8
+      port: {_serial_port_for_test(8)}
     reset:
       method: auto
 """

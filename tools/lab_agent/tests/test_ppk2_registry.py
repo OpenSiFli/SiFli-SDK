@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from _support import LabTestCase
+from _support import serial_port_for_test
 
 from lab_agent.ppk2 import Ppk2Busy
 from lab_agent.ppk2 import Ppk2Options
@@ -25,7 +26,7 @@ from lab_agent.usb_host.errors import UsbHostPortForbidden
 from lab_agent.usb_host.service import UsbHostService
 
 
-CONFIG = """
+CONFIG = f"""
 runner:
   name: test-runner
   host: 127.0.0.1
@@ -36,7 +37,7 @@ testbed:
   - id: bench_a
     platform: sf32lb52-lcd_n16r8
     console:
-      port: COM13
+      port: {serial_port_for_test(13)}
     connections:
       - fixture: ppk2
         ppk2:
@@ -45,12 +46,12 @@ testbed:
   - id: bench_b
     platform: eh-lb563
     console:
-      port: COM30
+      port: {serial_port_for_test(30)}
     connections:
       - fixture: usb_host
 """
 
-EXPLICIT_CONFIG = """
+EXPLICIT_CONFIG = f"""
 runner:
   name: test-runner
   host: 127.0.0.1
@@ -61,7 +62,7 @@ testbed:
   - id: bench_a
     platform: sf32lb52-lcd_n16r8
     console:
-      port: COM13
+      port: {serial_port_for_test(13)}
     connections:
       - fixture: ppk2
         ppk2:

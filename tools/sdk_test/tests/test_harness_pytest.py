@@ -21,6 +21,7 @@ from unittest import mock
 
 from _support import SdkTestCase  # noqa: F401  (also fixes sys.path)
 
+from lab_agent.config import _host_os
 from lab_agent.config import parse_runner_config
 from lab_agent.server import LabAgentServer
 from lab_agent.testbed import LabManager
@@ -268,6 +269,15 @@ class FakeTransport:
         return "".join(self.written)
 
 
+def _serial_port_for_test(index: int) -> str:
+    host = _host_os()
+    if host == "windows":
+        return f"COM{index}"
+    if host == "macos":
+        return f"/dev/cu.usbmodem{index}"
+    return f"/dev/ttyACM{index}"
+
+
 class PytestAgainstFakeAgentMixin:
     """The full pytest path: a real subprocess, a real agent, a faked device.
 
@@ -286,12 +296,12 @@ class PytestAgainstFakeAgentMixin:
 
     #: The lab the agent serves. The platform below is the one the run names,
     #: as a user's `-p` would name it; the agent picks the board that answers it.
-    LAB_YAML = """
-    runner: {name: pytest-e2e, console_poll: 0.005}
+    LAB_YAML = f"""
+    runner: {{name: pytest-e2e, console_poll: 0.005}}
     testbed:
       - id: tb_01
         platform: sf32lb52-lcd_n16r8
-        console: {port: COM13}
+        console: {{port: {_serial_port_for_test(13)}}}
     """
 
     #: The platform the suite is built for. Allocation is the agent's job, so
@@ -577,15 +587,15 @@ class TestPeerInstrumentAgainstFakeAgent(PytestAgainstFakeAgentMixin, SdkTestCas
     DUT's.
     """
 
-    LAB_YAML = """
-    runner: {name: pytest-e2e, console_poll: 0.005}
+    LAB_YAML = f"""
+    runner: {{name: pytest-e2e, console_poll: 0.005}}
     testbed:
       - id: tb_01
         platform: sf32lb52-lcd_n16r8
-        console: {port: COM13}
+        console: {{port: {_serial_port_for_test(13)}}}
         connections:
           - fixture: bt_peer:ble
-            console: {port: COM99, baud: 1000000}
+            console: {{port: {_serial_port_for_test(99)}, baud: 1000000}}
     """
 
     #: What the generated testcase declares.
@@ -639,13 +649,13 @@ class TestPytestOnAManuallyBootedBoard(PytestAgainstFakeAgentMixin, SdkTestCase)
     is how this test came to exist.
     """
 
-    LAB_YAML = """
-    runner: {name: pytest-e2e, console_poll: 0.005}
+    LAB_YAML = f"""
+    runner: {{name: pytest-e2e, console_poll: 0.005}}
     testbed:
       - id: tb_01
         platform: sf32lb52-lcd_n16r8
-        console: {port: COM13}
-        reset: {method: manual}
+        console: {{port: {_serial_port_for_test(13)}}}
+        reset: {{method: manual}}
     """
 
     def test_the_run_is_not_refused(self):

@@ -9,6 +9,7 @@ from unittest import mock
 
 from _support import CONFIG_YAML  # noqa: F401  (also fixes sys.path)
 from _support import LabTestCase
+from _support import serial_port_for_test
 
 from sdk_test.binding import parse_binding
 from sdk_test.model import Connection
@@ -119,14 +120,15 @@ class TestSerialPortResolution(LabTestCase):
         ]
 
     def test_com_ports_are_preserved_case_insensitively(self):
-        config = self.make_config(
-            """
-            testbed:
-              - id: tb
-                platform: board_a
-                console: {port: com5}
-            """
-        )
+        with mock.patch("lab_agent.config._host_os", return_value="windows"):
+            config = self.make_config(
+                """
+                testbed:
+                  - id: tb
+                    platform: board_a
+                    console: {port: com5}
+                """
+            )
         self.assertEqual(config.by_id("tb").console.port, "com5")
 
     @mock.patch("serial.tools.list_ports.comports")
@@ -190,19 +192,19 @@ class TestSerialPortResolution(LabTestCase):
 class TestNamedConsoles(LabTestCase):
     """``consoles:`` on a testbed reaches the agent through the shared parser."""
 
-    NAMED_CONFIG = """
+    NAMED_CONFIG = f"""
     testbed:
       - id: tb
         platform: board_a
-        console: {port: COM6}
+        console: {{port: {serial_port_for_test(6)}}}
         consoles:
-          - {name: lcpu, port: COM7, baud: 921600}
+          - {{name: lcpu, port: {serial_port_for_test(7)}, baud: 921600}}
     """
 
     def test_the_shared_parser_carries_them_into_the_config(self):
         testbed = self.make_config(self.NAMED_CONFIG).by_id("tb")
         self.assertEqual(sorted(testbed.consoles), ["lcpu"])
-        self.assertEqual(testbed.consoles["lcpu"].port, "COM7")
+        self.assertEqual(testbed.consoles["lcpu"].port, serial_port_for_test(7))
         self.assertEqual(testbed.consoles["lcpu"].baud, 921600)
 
     def test_consoles_is_not_treated_as_a_runner_owned_testbed_key(self):
@@ -210,7 +212,8 @@ class TestNamedConsoles(LabTestCase):
         # path may reject it as unknown. The raw view keeps it as written.
         testbed = self.make_config(self.NAMED_CONFIG).by_id("tb")
         self.assertEqual(
-            testbed.raw["consoles"], [{"name": "lcpu", "port": "COM7", "baud": 921600}]
+            testbed.raw["consoles"],
+            [{"name": "lcpu", "port": serial_port_for_test(7), "baud": 921600}],
         )
 
     def test_a_named_console_port_may_be_a_serial_descriptor(self):
@@ -261,14 +264,14 @@ class TestNamedConsoles(LabTestCase):
             ]
             with self.assertRaises(ConfigError) as caught:
                 self.make_config(
-                    """
+                    f"""
                     testbed:
                       - id: tb
                         platform: board_a
-                        console: {port: COM6}
+                        console: {{port: {serial_port_for_test(6)}}}
                         consoles:
-                          - {name: lcpu, port: LCPU-SERIAL}
-                          - {name: acpu, port: ACPU-SERIAL}
+                          - {{name: lcpu, port: LCPU-SERIAL}}
+                          - {{name: acpu, port: ACPU-SERIAL}}
                     """
                 )
         self.assertIn("both resolve to", str(caught.exception))
@@ -279,13 +282,13 @@ class TestNamedConsoles(LabTestCase):
             comports.return_value = []
             with self.assertRaises(ConfigError) as caught:
                 self.make_config(
-                    """
+                    f"""
                     testbed:
                       - id: tb
                         platform: board_a
-                        console: {port: COM6}
+                        console: {{port: {serial_port_for_test(6)}}}
                         consoles:
-                          - {name: lcpu, port: UNKNOWN-SERIAL}
+                          - {{name: lcpu, port: UNKNOWN-SERIAL}}
                     """
                 )
         message = str(caught.exception)
@@ -306,7 +309,7 @@ class TestNamedConsoles(LabTestCase):
         # code, and reports it at startup rather than as a failed open.
         config = self.make_config(self.NAMED_CONFIG)
         console = config.by_id("tb").consoles["lcpu"]
-        console.port = " com6 "
+        console.port = f" {serial_port_for_test(6).lower()} "
         warnings = config.check()
         self.assertTrue(
             any('"lcpu"' in warning and "same port" in warning for warning in warnings),
@@ -360,7 +363,8 @@ class TestUsbHostConfig(LabTestCase):
     def test_a_usb_host_connection_parses(self):
         from lab_agent.usb_host.base import parse_usb_options
 
-        config = self.make_config(self.USB_CONFIG)
+        with mock.patch("lab_agent.config._host_os", return_value="windows"):
+            config = self.make_config(self.USB_CONFIG)
         connection = config.by_id("tb_usb").connections[0]
         self.assertEqual(connection.fixture.spec, "usb_host")
         options = parse_usb_options(connection.options["usb"])
@@ -413,7 +417,8 @@ class TestUsbHostConfig(LabTestCase):
         self.assertIn("usb_host", str(caught.exception))
 
     def test_a_non_windows_runner_is_warned_about_usb_host(self):
-        config = self.make_config(self.USB_CONFIG)
+        with mock.patch("lab_agent.config._host_os", return_value="windows"):
+            config = self.make_config(self.USB_CONFIG)
         with mock.patch("lab_agent.config.os.name", "posix"):
             warnings = config.check()
         self.assertTrue(
@@ -422,7 +427,8 @@ class TestUsbHostConfig(LabTestCase):
         )
 
     def test_a_windows_runner_is_not_warned(self):
-        config = self.make_config(self.USB_CONFIG)
+        with mock.patch("lab_agent.config._host_os", return_value="windows"):
+            config = self.make_config(self.USB_CONFIG)
         with mock.patch("lab_agent.config.os.name", "nt"):
             warnings = config.check()
         self.assertFalse(any("usb_host" in warning for warning in warnings))
@@ -455,9 +461,10 @@ class TestLoadRunnerConfig(LabTestCase):
         example = os.path.join(
             TOOLS_DIR, "lab_agent", "examples", "runner.local.yaml"
         )
-        config = load_runner_config(example)
-        self.assertGreaterEqual(len(config.testbeds), 1)
-        self.assertEqual(config.check(), [])
+        with mock.patch("lab_agent.config._host_os", return_value="windows"):
+            config = load_runner_config(example)
+            self.assertGreaterEqual(len(config.testbeds), 1)
+            self.assertEqual(config.check(), [])
 
 
 class TestFindJlink(LabTestCase):
@@ -554,17 +561,17 @@ class TestFixtureContractAtLoad(LabTestCase):
     start.
     """
 
-    BAD_AND_GOOD = """
+    BAD_AND_GOOD = f"""
     testbed:
       - id: tb_bad
         platform: board_a
-        console: {port: COM1}
+        console: {{port: {serial_port_for_test(1)}}}
         connections:
           - fixture: wifi_ap:5g
             psk: leaked
       - id: tb_good
         platform: board_a
-        console: {port: COM2}
+        console: {{port: {serial_port_for_test(2)}}}
         connections:
           - fixture: spi_nor_flash:spi1
     """
@@ -584,11 +591,11 @@ class TestFixtureContractAtLoad(LabTestCase):
 
     def test_an_unknown_connection_key_is_a_warning_not_a_drop(self):
         config = self.make_config(
-            """
+            f"""
             testbed:
               - id: tb
                 platform: board_a
-                console: {port: COM1}
+                console: {{port: {serial_port_for_test(1)}}}
                 connections:
                   - fixture: wifi_ap:5g
                     password: typo
@@ -617,7 +624,7 @@ class TestFixtureContractAtLoad(LabTestCase):
                 {
                     "id": "tb_bad",
                     "platform": "board_a",
-                    "console": {"port": "COM1"},
+                    "console": {"port": serial_port_for_test(1)},
                     "connections": [
                         {"fixture": "spi_nor_flash:spi1"},
                         {"fixture": "wifi_ap:5g", "psk": "leaked"},
@@ -626,7 +633,7 @@ class TestFixtureContractAtLoad(LabTestCase):
                 {
                     "id": "tb_good",
                     "platform": "board_b",
-                    "console": {"port": "COM2"},
+                    "console": {"port": serial_port_for_test(2)},
                     "connections": [{"fixture": "spi_nor_flash:spi1"}],
                 },
             ]
@@ -661,13 +668,13 @@ class TestFixtureContractAtLoad(LabTestCase):
                 {
                     "id": "tb_bad",
                     "platform": "board_a",
-                    "console": {"port": "COM1"},
+                    "console": {"port": serial_port_for_test(1)},
                     "connections": [{"fixture": "wifi_ap:5g", "psk": "leaked"}],
                 },
                 {
                     "id": "tb_wired",
                     "platform": "board_a",
-                    "console": {"port": "COM2"},
+                    "console": {"port": serial_port_for_test(2)},
                     "connections": [{"fixture": "spi_nor_flash:spi1"}],
                 },
             ]
@@ -691,13 +698,13 @@ class TestPairsAtLoad(LabTestCase):
                     "id": "tb_a",
                     "platform": "board_a",
                     "runner": "local",
-                    "console": {"port": "COM1"},
+                    "console": {"port": serial_port_for_test(1)},
                 },
                 {
                     "id": "tb_b",
                     "platform": "board_b",
                     "runner": "local",
-                    "console": {"port": "COM2"},
+                    "console": {"port": serial_port_for_test(2)},
                 },
             ],
             "pairs": [

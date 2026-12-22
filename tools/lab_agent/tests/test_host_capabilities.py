@@ -15,6 +15,7 @@ import time
 import unittest
 
 from _support import LabTestCase
+from _support import serial_port_for_test
 
 from lab_agent.config import HOST_CONNECTION_OPTIONS
 from lab_agent.config import parse_runner_config
@@ -38,7 +39,7 @@ from lab_agent.usb_host.base import USB_HOST_FIXTURE
 from lab_agent.usb_host.errors import UsbHostFixtureNotRequested
 from lab_agent.usb_host.errors import UsbHostNotAllocated
 
-WIRED_CONFIG = """
+WIRED_CONFIG = f"""
 runner:
   name: test-runner
   host: 127.0.0.1
@@ -49,7 +50,7 @@ testbed:
   - id: tb_01
     platform: sf32lb52-lcd_n16r8
     console:
-      port: COM13
+      port: {serial_port_for_test(13)}
     connections:
       - fixture: usb_host
       - fixture: ppk2
@@ -64,7 +65,7 @@ testbed:
           samplerate: 48000000
 """
 
-UNWIRED_CONFIG = """
+UNWIRED_CONFIG = f"""
 runner:
   name: test-runner
   host: 127.0.0.1
@@ -75,7 +76,7 @@ testbed:
   - id: tb_01
     platform: sf32lb52-lcd_n16r8
     console:
-      port: COM13
+      port: {serial_port_for_test(13)}
 """
 
 
@@ -497,7 +498,7 @@ class TestAFourthCapabilityIsOneRow(LabTestCase):
     module*; the row points at a stand-in service instead.
     """
 
-    CONFIG = """
+    CONFIG = f"""
 runner:
   name: test-runner
   host: 127.0.0.1
@@ -508,7 +509,7 @@ testbed:
   - id: tb_scope
     platform: sf32lb52-lcd_n16r8
     console:
-      port: COM13
+      port: {serial_port_for_test(13)}
     connections:
       - fixture: oscilloscope
         scope:

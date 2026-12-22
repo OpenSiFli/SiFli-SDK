@@ -19,6 +19,7 @@ from _support import FakeJLink
 from _support import FakeSerialTransport
 from _support import LabTestCase
 from _support import allocate_one
+from _support import serial_port_for_test
 
 from lab_agent import testbed as testbed_module
 from lab_agent.errors import AllocationError
@@ -46,7 +47,7 @@ class _SlowCloseTransport(FakeSerialTransport):
 
 
 class TestAllocation(LabTestCase):
-    TWO_PEERS_CONFIG = """
+    TWO_PEERS_CONFIG = f"""
     runner:
       name: test-runner
       host: 127.0.0.1
@@ -57,20 +58,20 @@ class TestAllocation(LabTestCase):
       - id: tb_a
         platform: sf32lb52-lcd_n16r8
         console:
-          port: COM13
+          port: {serial_port_for_test(13)}
         connections:
           - fixture: ble_peer
             console:
-              port: COM99
+              port: {serial_port_for_test(99)}
 
       - id: tb_b
         platform: sf32lb52-lcd_n16r8
         console:
-          port: COM14
+          port: {serial_port_for_test(14)}
         connections:
           - fixture: ble_peer
             console:
-              port: COM98
+              port: {serial_port_for_test(98)}
     """
 
     def test_a_releasing_testbed_is_skipped_by_selection(self):
@@ -189,7 +190,7 @@ class TestManagerDoesNotHoldTheBenchDuringAPowerUp(LabTestCase):
     board in between.
     """
 
-    CONFIG = """
+    CONFIG = f"""
     runner:
       name: test-runner
       host: 127.0.0.1
@@ -200,7 +201,7 @@ class TestManagerDoesNotHoldTheBenchDuringAPowerUp(LabTestCase):
       - id: tb_a
         platform: sf32lb52-lcd_n16r8
         console:
-          port: COM13
+          port: {serial_port_for_test(13)}
         connections:
           - fixture: ppk2
             ppk2:
@@ -210,7 +211,7 @@ class TestManagerDoesNotHoldTheBenchDuringAPowerUp(LabTestCase):
       - id: tb_b
         platform: eh-lb563
         console:
-          port: COM30
+          port: {serial_port_for_test(30)}
     """
 
     def setUp(self):
@@ -391,7 +392,7 @@ class TestJLinkDeviceResolution(LabTestCase):
             testbed:
               - id: tb
                 platform: {platform}
-                console: {{port: COM1}}
+                console: {{port: {serial_port_for_test(1)}}}
 {configured}"""
         )
         runtime = manager.get("tb")
@@ -469,12 +470,12 @@ class TestJLinkDeviceResolution(LabTestCase):
 
     def test_a_testbed_without_a_probe_and_without_board_metadata_fails_clearly(self):
         manager = self.make_manager(
-            """
+            f"""
             testbed:
               - id: tb
                 platform: unknown-board
                 console:
-                  port: COM1
+                  port: {serial_port_for_test(1)}
             """
         )
         runtime = manager.get("tb")
@@ -540,11 +541,11 @@ class TestFlashDispatch(LabTestCase):
 
     def test_jlink_is_the_default_transport(self):
         manager = self.make_manager(
-            """
+            f"""
             testbed:
               - id: tb
                 platform: b
-                console: {port: COM1}
+                console: {{port: {serial_port_for_test(1)}}}
             """
         )
         manager.get("tb").flash("/tmp/build")
@@ -562,12 +563,12 @@ class TestFlashDispatch(LabTestCase):
 
     def test_an_unknown_method_is_refused_with_the_valid_ones(self):
         manager = self.make_manager(
-            """
+            f"""
             testbed:
               - id: tb
                 platform: b
-                console: {port: COM1}
-                flash: {method: telepathy}
+                console: {{port: {serial_port_for_test(1)}}}
+                flash: {{method: telepathy}}
             """
         )
         with self.assertRaises(TestbedError) as caught:
@@ -579,12 +580,12 @@ class TestFlashDispatch(LabTestCase):
         # The download port IS the console port; pretending otherwise would
         # produce a port conflict or a corrupt download.
         manager = self.make_manager(
-            """
+            f"""
             testbed:
               - id: tb
                 platform: b
-                console: {port: COM1}
-                flash: {method: sftool}
+                console: {{port: {serial_port_for_test(1)}}}
+                flash: {{method: sftool}}
             """
         )
         runtime = manager.get("tb")
@@ -596,28 +597,30 @@ class TestFlashDispatch(LabTestCase):
     @mock.patch.object(testbed_module, "SftoolTransport")
     def test_sftool_defaults_to_the_console_port(self, sftool_transport):
         manager = self.make_manager(
-            """
+            f"""
             testbed:
               - id: tb
                 platform: b
-                console: {port: COM1}
-                flash: {method: sftool}
+                console: {{port: {serial_port_for_test(1)}}}
+                flash: {{method: sftool}}
             """
         )
         manager.get("tb").flash("/tmp/build")
-        sftool_transport.assert_called_once_with(port="COM1", sftool=None)
+        sftool_transport.assert_called_once_with(
+            port=serial_port_for_test(1), sftool=None
+        )
 
     @mock.patch.object(testbed_module, "SftoolTransport")
     def test_sftool_uses_a_separate_flash_port_while_console_is_open(
         self, sftool_transport
     ):
         manager = self.make_manager(
-            """
+            f"""
             testbed:
               - id: tb
                 platform: b
-                console: {port: COM1}
-                flash: {method: sftool, port: COM2}
+                console: {{port: {serial_port_for_test(1)}}}
+                flash: {{method: sftool, port: {serial_port_for_test(2)}}}
             """
         )
         runtime = manager.get("tb")
@@ -627,21 +630,25 @@ class TestFlashDispatch(LabTestCase):
         finally:
             runtime.console_close()
 
-        sftool_transport.assert_called_once_with(port="COM2", sftool=None)
+        sftool_transport.assert_called_once_with(
+            port=serial_port_for_test(2), sftool=None
+        )
         sftool_transport.return_value.flash.assert_called_once_with("/tmp/build")
 
     @mock.patch.object(testbed_module, "SftoolTransport")
     def test_sftool_can_use_flash_port_without_a_console(self, sftool_transport):
         manager = self.make_manager(
-            """
+            f"""
             testbed:
               - id: tb
                 platform: b
-                flash: {method: sftool, port: COM2}
+                flash: {{method: sftool, port: {serial_port_for_test(2)}}}
             """
         )
         manager.get("tb").flash("/tmp/build")
-        sftool_transport.assert_called_once_with(port="COM2", sftool=None)
+        sftool_transport.assert_called_once_with(
+            port=serial_port_for_test(2), sftool=None
+        )
 
     def test_sftool_flashing_needs_a_console_or_flash_port(self):
         manager = self.make_manager(
@@ -682,12 +689,12 @@ class TestPreparation(LabTestCase):
 
     def test_the_watchdog_script_is_passed_through_when_configured(self):
         manager = self.make_manager(
-            """
+            f"""
             testbed:
               - id: tb
                 platform: b
-                console: {port: COM1}
-                jlink: {wdt_script: tools/segger/halt_all_cpu_and_disable_all_wdt_56x.jlink}
+                console: {{port: {serial_port_for_test(1)}}}
+                jlink: {{wdt_script: tools/segger/halt_all_cpu_and_disable_all_wdt_56x.jlink}}
             """
         )
         manager.get("tb").reset()
@@ -697,22 +704,22 @@ class TestPreparation(LabTestCase):
         )
 
 
-MANUAL_YAML = """
+MANUAL_YAML = f"""
 testbed:
   - id: tb
     platform: b
-    console: {port: COM1}
+    console: {{port: {serial_port_for_test(1)}}}
     reset:
       method: manual
 """
 
 #: The same probe-less bench, but with the boot guaranteed by the download
 #: rather than left to whoever is standing there. Same no-op, opposite promise.
-AUTO_YAML = """
+AUTO_YAML = f"""
 testbed:
   - id: tb
     platform: b
-    console: {port: COM1}
+    console: {{port: {serial_port_for_test(1)}}}
     reset:
       method: auto
 """
@@ -761,12 +768,12 @@ class TestResetMode(LabTestCase):
 
     def test_an_unknown_reset_method_is_refused(self):
         manager = self.make_manager(
-            """
+            f"""
             testbed:
               - id: tb
                 platform: b
-                console: {port: COM1}
-                reset: {method: telepathy}
+                console: {{port: {serial_port_for_test(1)}}}
+                reset: {{method: telepathy}}
             """
         )
         with self.assertRaises(TestbedError) as caught:
@@ -776,11 +783,11 @@ class TestResetMode(LabTestCase):
 
     def test_a_non_mapping_reset_block_is_refused(self):
         manager = self.make_manager(
-            """
+            f"""
             testbed:
               - id: tb
                 platform: b
-                console: {port: COM1}
+                console: {{port: {serial_port_for_test(1)}}}
                 reset: manual
             """
         )
@@ -803,12 +810,12 @@ class TestResetMode(LabTestCase):
         # take those down -- the SDK side would report an unreachable agent,
         # which points nowhere near the actual mistake.
         manager = self.make_manager(
-            """
+            f"""
             testbed:
               - id: tb
                 platform: b
-                console: {port: COM1}
-                reset: {method: telepathy}
+                console: {{port: {serial_port_for_test(1)}}}
+                reset: {{method: telepathy}}
             """
         )
         self.assertEqual(manager.get("tb").describe()["reset"], "telepathy")
@@ -817,11 +824,11 @@ class TestResetMode(LabTestCase):
 
     def test_describe_survives_a_non_mapping_reset_block(self):
         manager = self.make_manager(
-            """
+            f"""
             testbed:
               - id: tb
                 platform: b
-                console: {port: COM1}
+                console: {{port: {serial_port_for_test(1)}}}
                 reset: manual
             """
         )
@@ -838,26 +845,26 @@ class TestNeedsJlink(LabTestCase):
 
     def test_a_manual_reset_over_uart_needs_no_probe(self):
         manager = self.make_manager(
-            """
+            f"""
             testbed:
               - id: tb
                 platform: b
-                console: {port: COM1}
-                reset: {method: manual}
-                flash: {method: sftool}
+                console: {{port: {serial_port_for_test(1)}}}
+                reset: {{method: manual}}
+                flash: {{method: sftool}}
             """
         )
         self.assertFalse(manager.get("tb").needs_jlink())
 
     def test_an_auto_reset_over_uart_needs_no_probe(self):
         manager = self.make_manager(
-            """
+            f"""
             testbed:
               - id: tb
                 platform: b
-                console: {port: COM1}
-                reset: {method: auto}
-                flash: {method: sftool}
+                console: {{port: {serial_port_for_test(1)}}}
+                reset: {{method: auto}}
+                flash: {{method: sftool}}
             """
         )
         self.assertFalse(manager.get("tb").needs_jlink())
@@ -868,12 +875,12 @@ class TestNeedsJlink(LabTestCase):
 
     def test_a_probe_reset_over_uart_still_needs_the_probe(self):
         manager = self.make_manager(
-            """
+            f"""
             testbed:
               - id: tb
                 platform: b
-                console: {port: COM1}
-                flash: {method: sftool}
+                console: {{port: {serial_port_for_test(1)}}}
+                flash: {{method: sftool}}
             """
         )
         self.assertTrue(manager.get("tb").needs_jlink())
@@ -920,7 +927,9 @@ class TestDescribe(LabTestCase):
 
         first = described["tb_01"]
         self.assertEqual(first["platform"], "sf32lb52-lcd_n16r8")
-        self.assertEqual(first["console"], {"port": "COM13", "baud": 1000000})
+        self.assertEqual(
+            first["console"], {"port": serial_port_for_test(13), "baud": 1000000}
+        )
         self.assertEqual(first["fixtures"], ["spi_nor_flash:spi1", "i2c_sensor"])
         self.assertFalse(first["busy"])
         self.assertIsNone(first["holder"])
@@ -952,7 +961,7 @@ class TestInstrumentConsoles(LabTestCase):
     quietly driving hardware it never declared.
     """
 
-    PEER_CONFIG = """
+    PEER_CONFIG = f"""
     runner:
       name: test-runner
       host: 127.0.0.1
@@ -963,22 +972,22 @@ class TestInstrumentConsoles(LabTestCase):
       - id: tb_peer
         platform: sf32lb52-lcd_n16r8
         console:
-          port: COM13
+          port: {serial_port_for_test(13)}
         connections:
           - fixture: ble_peer
             console:
-              port: COM99
+              port: {serial_port_for_test(99)}
               baud: 1000000
 
       - id: tb_peer_no_console
         platform: sf32lb52-lcd_n16r8
         console:
-          port: COM14
+          port: {serial_port_for_test(14)}
         connections:
           - fixture: ble_peer
     """
 
-    PINNED_CONFIG = """
+    PINNED_CONFIG = f"""
     runner:
       name: test-runner
       host: 127.0.0.1
@@ -989,11 +998,11 @@ class TestInstrumentConsoles(LabTestCase):
       - id: tb_peer
         platform: sf32lb52-lcd_n16r8
         console:
-          port: COM13
+          port: {serial_port_for_test(13)}
         connections:
           - fixture: ble_peer@peer1
             console:
-              port: COM99
+              port: {serial_port_for_test(99)}
               baud: 1000000
     """
 
@@ -1029,7 +1038,7 @@ class TestInstrumentConsoles(LabTestCase):
         self.assertIn("ble_peer@peer2", message)
         self.assertIn("ble_peer@peer1", message)  # says what does exist
 
-    SUBSET_CONFIG = """
+    SUBSET_CONFIG = f"""
     runner:
       name: test-runner
       host: 127.0.0.1
@@ -1040,14 +1049,14 @@ class TestInstrumentConsoles(LabTestCase):
       - id: tb_peer
         platform: sf32lb52-lcd_n16r8
         console:
-          port: COM13
+          port: {serial_port_for_test(13)}
         connections:
           - fixture: ble_peer:ble
             console:
-              port: COM99
+              port: {serial_port_for_test(99)}
           - fixture: ble_peer:ble,classic
             console:
-              port: COM98
+              port: {serial_port_for_test(98)}
     """
 
     def test_a_case_asking_for_less_uses_the_exact_wiring(self):
@@ -1283,7 +1292,7 @@ class TestNamedDutConsoles(LabTestCase):
     ``dut:<name>``.
     """
 
-    NAMED_CONFIG = """
+    NAMED_CONFIG = f"""
     runner:
       name: test-runner
       host: 127.0.0.1
@@ -1294,10 +1303,10 @@ class TestNamedDutConsoles(LabTestCase):
       - id: tb58
         platform: board_a
         console:
-          port: COM6
+          port: {serial_port_for_test(6)}
         consoles:
-          - {name: lcpu, port: COM7}
-          - {name: acpu, port: COM8, baud: 921600}
+          - {{name: lcpu, port: {serial_port_for_test(7)}}}
+          - {{name: acpu, port: {serial_port_for_test(8)}, baud: 921600}}
         connections:
           - fixture: spi_nor_flash:spi1
     """
@@ -1373,8 +1382,8 @@ class TestNamedDutConsoles(LabTestCase):
         self.assertEqual(
             consoles,
             [
-                {"name": "acpu", "port": "COM8", "baud": 921600},
-                {"name": "lcpu", "port": "COM7", "baud": 1000000},
+                {"name": "acpu", "port": serial_port_for_test(8), "baud": 921600},
+                {"name": "lcpu", "port": serial_port_for_test(7), "baud": 1000000},
             ],
         )
 
@@ -1389,7 +1398,7 @@ class TestNamedDutConsoles(LabTestCase):
 
     def test_a_fixture_stream_still_routes_to_the_instrument_path(self):
         manager = self.make_manager(
-            """
+            f"""
             runner:
               name: test-runner
               port: 0
@@ -1397,12 +1406,12 @@ class TestNamedDutConsoles(LabTestCase):
             testbed:
               - id: tb
                 platform: board_a
-                console: {port: COM6}
+                console: {{port: {serial_port_for_test(6)}}}
                 consoles:
-                  - {name: lcpu, port: COM7}
+                  - {{name: lcpu, port: {serial_port_for_test(7)}}}
                 connections:
                   - fixture: ble_peer
-                    console: {port: COM99}
+                    console: {{port: {serial_port_for_test(99)}}}
             """,
             fixture_script="msh />\r\n",
         )
@@ -1420,14 +1429,14 @@ class TestNamedDutConsoles(LabTestCase):
         self, sftool_transport
     ):
         manager = self.make_manager(
-            """
+            f"""
             testbed:
               - id: tb
                 platform: board_a
-                console: {port: COM6}
+                console: {{port: {serial_port_for_test(6)}}}
                 consoles:
-                  - {name: lcpu, port: COM7}
-                flash: {method: sftool, port: COM7}
+                  - {{name: lcpu, port: {serial_port_for_test(7)}}}
+                flash: {{method: sftool, port: {serial_port_for_test(7)}}}
             """
         )
         runtime = manager.get("tb")
@@ -1444,20 +1453,22 @@ class TestNamedDutConsoles(LabTestCase):
         self, sftool_transport
     ):
         manager = self.make_manager(
-            """
+            f"""
             testbed:
               - id: tb
                 platform: board_a
-                console: {port: COM6}
+                console: {{port: {serial_port_for_test(6)}}}
                 consoles:
-                  - {name: lcpu, port: COM7}
-                flash: {method: sftool, port: COM9}
+                  - {{name: lcpu, port: {serial_port_for_test(7)}}}
+                flash: {{method: sftool, port: {serial_port_for_test(9)}}}
             """
         )
         runtime = manager.get("tb")
         runtime.console_open("dut:lcpu")
         runtime.flash("/tmp/build")
-        sftool_transport.assert_called_once_with(port="COM9", sftool=None)
+        sftool_transport.assert_called_once_with(
+            port=serial_port_for_test(9), sftool=None
+        )
         sftool_transport.return_value.flash.assert_called_once_with("/tmp/build")
 
 
@@ -1484,7 +1495,7 @@ class TestProbeMemory(LabTestCase):
     testbed never drives two J-Link processes at once.
     """
 
-    EMPTY_JLINK_CONFIG = """
+    EMPTY_JLINK_CONFIG = f"""
 runner:
   name: test-runner
   host: 127.0.0.1
@@ -1495,8 +1506,8 @@ testbed:
   - id: tb_probe
     platform: sf32lb52-lcd_n16r8
     console:
-      port: COM13
-    jlink: {}
+      port: {serial_port_for_test(13)}
+    jlink: {{}}
     flash:
       method: sftool
     reset:
@@ -1540,7 +1551,7 @@ testbed:
         self.assertEqual(probe.max_active, 1)
 
 
-PAIR_CONFIG = """
+PAIR_CONFIG = f"""
 runner:
   name: test-runner
   host: 127.0.0.1
@@ -1551,16 +1562,16 @@ testbed:
   - id: tb_52d_a
     platform: sf32lb52-lcd_52d
     console:
-      port: COM13
+      port: {serial_port_for_test(13)}
   - id: tb_a128_b
     platform: sf32lb52-lcd_a128r16
     console:
-      port: COM14
+      port: {serial_port_for_test(14)}
 
 pairs:
   - id: i2c_pair_01
     members: [tb_52d_a, tb_a128_b]
-    link: {bus: i2c}
+    link: {{bus: i2c}}
 """
 
 
@@ -2156,7 +2167,7 @@ class _ConcurrencyProbe:
 class TestSftoolSingleUsbBench(LabTestCase):
     """Single-USB benches use sftool for both flashing and resetting over the console UART."""
 
-    SFTOOL_BENCH_CONFIG = """
+    SFTOOL_BENCH_CONFIG = f"""
     runner:
       name: uart-only-runner
       host: 127.0.0.1
@@ -2167,7 +2178,7 @@ class TestSftoolSingleUsbBench(LabTestCase):
       - id: tb_uart
         platform: sf32lb52-lcd_n16r8
         console:
-          port: COM13
+          port: {serial_port_for_test(13)}
           dtr: false
           rts: false
         flash:

@@ -21,6 +21,7 @@ from unittest import mock
 from _support import CONFIG_YAML
 from _support import FakeSerialTransport
 from _support import LabTestCase
+from _support import serial_port_for_test
 from lab_agent.config import RunnerSettings
 from lab_agent.errors import AllocationError
 from lab_agent.errors import ConfigError
@@ -28,7 +29,7 @@ from lab_agent.server import debug_remote_allowed
 from lab_agent.transport.serial import SerialPortInfo
 from test_server import ServerTestCase
 
-DEBUG_CONFIG_YAML = """
+DEBUG_CONFIG_YAML = f"""
 runner:
   name: test-runner
   host: 127.0.0.1
@@ -42,9 +43,9 @@ testbed:
   - id: tb_01
     platform: sf32lb52-lcd_n16r8
     console:
-      port: COM13
+      port: {serial_port_for_test(13)}
     consoles:
-      - {name: lcpu, port: COM7}
+      - {{name: lcpu, port: {serial_port_for_test(7)}}}
     connections:
       - fixture: spi_nor_flash:spi1
     jlink:
@@ -56,7 +57,7 @@ testbed:
   - id: tb_02
     platform: eh-lb563
     console:
-      port: COM30
+      port: {serial_port_for_test(30)}
 """
 
 PAIR_CONFIG_YAML = DEBUG_CONFIG_YAML + """
@@ -68,7 +69,7 @@ pairs:
 
 #: Two boards wired to different probes, plus one whose ``jlink`` block
 #: declares no serial at all. Used by the probe-serial ownership tests.
-SERIAL_CONFIG_YAML = """
+SERIAL_CONFIG_YAML = f"""
 runner:
   name: test-runner
   host: 127.0.0.1
@@ -82,7 +83,7 @@ testbed:
   - id: tb_a
     platform: sf32lb52-lcd_n16r8
     console:
-      port: COM13
+      port: {serial_port_for_test(13)}
     jlink:
       device: SF32LB52X
       serial: "11111111"
@@ -90,7 +91,7 @@ testbed:
   - id: tb_b
     platform: sf32lb52-lcd_n16r8
     console:
-      port: COM14
+      port: {serial_port_for_test(14)}
     jlink:
       device: SF32LB52X
       serial: "22222222"
@@ -98,7 +99,7 @@ testbed:
   - id: tb_no_serial
     platform: sf32lb52-lcd_n16r8
     console:
-      port: COM15
+      port: {serial_port_for_test(15)}
     jlink:
       device: SF32LB52X
 """

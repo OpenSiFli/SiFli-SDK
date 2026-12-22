@@ -27,6 +27,18 @@ if TOOLS_DIR not in sys.path:
     sys.path.insert(0, TOOLS_DIR)
 
 
+def serial_port_for_test(index: int) -> str:
+    """Return a valid direct serial port name for the active host OS."""
+    from lab_agent.config import _host_os
+
+    host = _host_os()
+    if host == "windows":
+        return f"COM{index}"
+    if host == "macos":
+        return f"/dev/cu.usbmodem{index}"
+    return f"/dev/ttyACM{index}"
+
+
 class FakeSerialTransport:
     """A console that replays a scripted transcript.
 
@@ -121,7 +133,7 @@ class FakeJLink:
 
 
 #: A minimal but complete runner config, with one 52x-flavoured testbed.
-CONFIG_YAML = """
+CONFIG_YAML = f"""
 runner:
   name: test-runner
   host: 127.0.0.1
@@ -132,7 +144,7 @@ testbed:
   - id: tb_01
     platform: sf32lb52-lcd_n16r8
     console:
-      port: COM13
+      port: {serial_port_for_test(13)}
     connections:
       - fixture: spi_nor_flash:spi1
       - fixture: i2c_sensor
@@ -144,7 +156,7 @@ testbed:
   - id: tb_02
     platform: eh-lb563
     console:
-      port: COM30
+      port: {serial_port_for_test(30)}
     connections:
       - fixture: spi_nor_flash:spi1
 """

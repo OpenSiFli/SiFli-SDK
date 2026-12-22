@@ -27,6 +27,7 @@ import numpy as np
 
 from _support import LabTestCase
 from _support import allocate_one
+from _support import serial_port_for_test
 
 from lab_agent.config import ConfigError
 from lab_agent.config import parse_runner_config
@@ -1149,7 +1150,7 @@ class TestUnsupported(ServiceTestCase):
         self.assertIsNone(backend.wait_for_sampling(0.01))
 
 
-CONFIG = """
+CONFIG = f"""
 runner:
   name: test-runner
   host: 127.0.0.1
@@ -1160,7 +1161,7 @@ testbed:
   - id: tb_01
     platform: sf32lb52-lcd_n16r8
     console:
-      port: COM13
+      port: {serial_port_for_test(13)}
     connections:
       - fixture: ppk2
         ppk2:
@@ -1750,12 +1751,12 @@ class TestBindingOptions(LabTestCase):
                     )
 
     def test_the_block_belongs_on_the_ppk2_connection(self):
-        wrong = """
+        wrong = f"""
 testbed:
   - id: tb_01
     platform: sf32lb52-lcd_n16r8
     console:
-      port: COM13
+      port: {serial_port_for_test(13)}
     connections:
       - fixture: usb_host
         ppk2:
@@ -1766,12 +1767,12 @@ testbed:
             self.make_config(wrong)
 
     def test_the_block_does_not_belong_on_the_testbed(self):
-        wrong = """
+        wrong = f"""
 testbed:
   - id: tb_01
     platform: sf32lb52-lcd_n16r8
     console:
-      port: COM13
+      port: {serial_port_for_test(13)}
     ppk2:
       port: COM7
       voltage_mv: 3300
@@ -1780,12 +1781,12 @@ testbed:
             self.make_config(wrong)
 
     def test_a_ppk2_connection_needs_its_block(self):
-        wrong = """
+        wrong = f"""
 testbed:
   - id: tb_01
     platform: sf32lb52-lcd_n16r8
     console:
-      port: COM13
+      port: {serial_port_for_test(13)}
     connections:
       - fixture: ppk2
 """
@@ -1872,25 +1873,27 @@ testbed:
                 self.assertIn("takes no capability", str(caught.exception))
 
     def test_a_ppk2_port_that_is_the_main_console_is_refused(self):
-        with self.assertRaises(ConfigError) as caught:
-            self.make_config(CONFIG.replace("port: COM7", "port: com13"))
+        win_cfg = CONFIG.replace(f"port: {serial_port_for_test(13)}", "port: COM13")
+        with mock.patch("lab_agent.config._host_os", return_value="windows"):
+            with self.assertRaises(ConfigError) as caught:
+                self.make_config(win_cfg.replace("port: COM7", "port: com13"))
         message = str(caught.exception)
         self.assertIn("ppk2.port", message)
         self.assertIn("console.port", message)
 
     def test_a_ppk2_port_that_is_a_named_console_is_refused(self):
-        conflicting = """
+        conflicting = f"""
 testbed:
   - id: tb_01
     platform: sf32lb52-lcd_n16r8
     console:
-      port: COM13
+      port: {serial_port_for_test(13)}
     consoles:
-      - {name: lcpu, port: COM15}
+      - {{name: lcpu, port: {serial_port_for_test(15)}}}
     connections:
       - fixture: ppk2
         ppk2:
-          port: COM15
+          port: {serial_port_for_test(15)}
           voltage_mv: 3300
 """
         with self.assertRaises(ConfigError) as caught:
@@ -1900,19 +1903,19 @@ testbed:
         self.assertIn("consoles[lcpu].port", message)
 
     def test_a_ppk2_port_that_is_the_sftool_port_is_refused(self):
-        conflicting = """
+        conflicting = f"""
 testbed:
   - id: tb_01
     platform: sf32lb52-lcd_n16r8
     console:
-      port: COM13
+      port: {serial_port_for_test(13)}
     flash:
       method: sftool
-      port: COM17
+      port: {serial_port_for_test(17)}
     connections:
       - fixture: ppk2
         ppk2:
-          port: COM17
+          port: {serial_port_for_test(17)}
           voltage_mv: 3300
 """
         with self.assertRaises(ConfigError) as caught:

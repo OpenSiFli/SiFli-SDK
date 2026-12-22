@@ -21,7 +21,16 @@ from _support import TOOLS_DIR
 
 _SCENARIO_SCRIPT = r"""
 import json
+import os
 import sys
+
+
+def _port(index):
+    if os.name == "nt":
+        return f"COM{index}"
+    if sys.platform == "darwin":
+        return f"/dev/cu.usbmodem{index}"
+    return f"/dev/ttyACM{index}"
 
 
 class _BlockNumpy:
@@ -35,7 +44,7 @@ def _config(ppk2):
     testbed = {
         "id": "tb_01",
         "platform": "sf32lb52-lcd_n16r8",
-        "console": {"port": "COM13"},
+        "console": {"port": _port(13)},
         "connections": [],
     }
     if ppk2:
