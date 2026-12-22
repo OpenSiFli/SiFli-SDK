@@ -10,8 +10,9 @@ controls, so every rule is enforced here rather than trusted to the caller:
 * no ``..`` (and no ``.``) segment, so the path cannot climb out;
 * after ``realpath`` the file must still be under the volume root, which is
   what stops a junction or symlink from redirecting the read;
-* every existing component is checked for the reparse-point attribute, so a
-  link *inside* the volume is refused too, not just one that escapes;
+* every existing component is checked for a symlink or the reparse-point
+  attribute, so a link *inside* the volume is refused too, not just one that
+  escapes;
 * the size is checked before reading and the read is bounded, so a device that
   lies about its file size cannot make the agent allocate an arbitrary buffer.
 
@@ -22,6 +23,7 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 from typing import List
 from typing import Tuple
 
@@ -108,11 +110,12 @@ def validate_relative_path(path: str) -> Tuple[str, ...]:
 def _reject_reparse(path: str) -> None:
     """Refuse a component that is a link, junction or other reparse point."""
     try:
-        stat = os.lstat(path)
+        entry_stat = os.lstat(path)
     except OSError:
         return
-    attributes = getattr(stat, "st_file_attributes", 0) or 0
-    if attributes & FILE_ATTRIBUTE_REPARSE_POINT:
+    mode = getattr(entry_stat, "st_mode", 0) or 0
+    attributes = getattr(entry_stat, "st_file_attributes", 0) or 0
+    if stat.S_ISLNK(mode) or (attributes & FILE_ATTRIBUTE_REPARSE_POINT):
         raise _deny(path, "a reparse point (link or junction) is refused")
 
 
@@ -153,7 +156,7 @@ def read_volume_file(
         raise _deny(path, "the resolved path leaves the volume")
 
     try:
-        stat = os.stat(candidate)
+        file_stat = os.stat(candidate)
     except OSError as exc:
         raise UsbHostFileNotFound(
             f'"{path}" does not exist on {volume.drive}: {exc}'
@@ -161,7 +164,7 @@ def read_volume_file(
     if not os.path.isfile(candidate):
         raise UsbHostFileNotFound(f'"{path}" is not a regular file')
 
-    size = stat.st_size
+    size = file_stat.st_size
     if size > max_bytes:
         raise UsbHostFileTooLarge(
             f'"{path}" is {size} bytes; at most {max_bytes} are read',

@@ -1192,18 +1192,41 @@ class TestVolumePaths(LabTestCase):
         with self.assertRaises(UsbHostPathDenied):
             read_volume_file(self.volume(), "link.txt", max_bytes=1024)
 
+    def test_a_directory_symlink_inside_the_volume_is_refused(self):
+        self.write("real_dir/data.txt", "content")
+        link_dir = os.path.join(self.root, "link_dir")
+        try:
+            os.symlink(
+                os.path.join(self.root, "real_dir"),
+                link_dir,
+                target_is_directory=True,
+            )
+        except (OSError, NotImplementedError):
+            self.skipTest("creating a symlink needs a privilege this host lacks")
+        with self.assertRaises(UsbHostPathDenied):
+            read_volume_file(self.volume(), "link_dir/data.txt", max_bytes=1024)
+
     def test_the_reparse_attribute_is_refused_even_without_a_link(self):
         # The symlink test above needs a privilege Developer Mode may not grant.
         # The rule under test is the attribute check, so exercise it directly.
+        import stat
         from types import SimpleNamespace
         from unittest import mock
 
-        self.write("link.txt", "content")
+        target = os.path.realpath(self.write("link.txt", "content"))
+        real_lstat = os.lstat
         attribute = SimpleNamespace(
-            st_file_attributes=0x400  # FILE_ATTRIBUTE_REPARSE_POINT
+            st_mode=stat.S_IFREG,
+            st_file_attributes=0x400,  # FILE_ATTRIBUTE_REPARSE_POINT
         )
+
+        def fake_lstat(path, *args, **kwargs):
+            if os.path.normcase(os.path.abspath(path)) == os.path.normcase(target):
+                return attribute
+            return real_lstat(path, *args, **kwargs)
+
         with mock.patch(
-            "lab_agent.usb_host.volume_paths.os.lstat", return_value=attribute
+            "lab_agent.usb_host.volume_paths.os.lstat", side_effect=fake_lstat
         ):
             with self.assertRaises(UsbHostPathDenied):
                 read_volume_file(self.volume(), "link.txt", max_bytes=1024)
