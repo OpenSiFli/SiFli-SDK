@@ -1,0 +1,4 @@
+#APP specific configuration.
+config CUSTOM_MEM_MAP
+    bool
+    default y if !SOC_SIMULATOR
