@@ -32,6 +32,7 @@ exclude:
     - ChangeLog
     - Kconfig
     - Kconfig.proj
+    - Kconfig_drv
     - rtconfig.h
     - "*ffmpeg/config.h"
     - rtconfig.py
