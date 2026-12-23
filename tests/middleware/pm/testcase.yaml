@@ -1,0 +1,11 @@
+# On-board Unity tests for pm_scenario_start()/pm_scenario_stop() concurrency
+# and state transitions. Runs on real hardware via sdk.py test run.
+tests:
+  - id: pm_scenario.board
+    description: On-device Unity tests for pm_scenario_start/stop mutex serialization and state transitions.
+    harness: unity
+    tags: [unit, middleware, pm]
+    timeout: 120
+    integration_platforms: [sf32lb52-lcd_a128r16]
+    harness_config:
+      autorun: true
