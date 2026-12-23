@@ -220,6 +220,10 @@ typedef struct
     uint32_t wakeup_time;
 } pm_record_t;
 
+#ifndef RT_USING_MUTEX
+    #error "BSP_USING_PM requires RT_USING_MUTEX"
+#endif /* RT_USING_MUTEX */
+
 typedef struct
 {
     /** active mask
@@ -228,6 +232,8 @@ typedef struct
      * e.g. if UI is active, bit0 is 1, if audio is active, bit1 is 1
      */
     uint32_t active;
+    struct rt_mutex lock;  /**< Mutex serializing scenario start/stop */
+    rt_bool_t lock_inited; /**< RT_TRUE once lock has been initialized */
 } pm_scenario_ctx_t;
 
 #if defined(CONTEXT_BACKUP_COMPRESSION_ENABLED) && defined(BSP_USING_PSRAM)
@@ -3182,15 +3188,70 @@ __ROM_USED int low_power_init(void)
 
 INIT_COMPONENT_EXPORT(low_power_init);
 
-rt_err_t pm_scenario_start(pm_scenario_name_t scenario)
+/**
+ * @brief Acquire the scenario mutex, lazily initializing it on first thread call.
+ *
+ * Skips locking before the scheduler starts (`rt_thread_self() == RT_NULL`).
+ * Must be called from thread context once the scheduler is running.
+ *
+ * @return RT_TRUE if the mutex was acquired, RT_FALSE if skipped pre-scheduler.
+ */
+static rt_bool_t pm_scenario_lock(void)
 {
-    uint32_t mask = 0;
+    rt_err_t err;
+    rt_thread_t self = rt_thread_self();
+
+    if (RT_NULL == self)
+    {
+        return RT_FALSE;
+    }
+
     rt_enter_critical();
-    mask = (1 << scenario);
-    pm_scenario_ctx.active |= mask;
+    if (!pm_scenario_ctx.lock_inited)
+    {
+#ifdef RT_USING_MODULE
+        /* Attach the global static mutex to the kernel list, not a dlmodule. */
+        void *saved_module_id = self->module_id;
+        self->module_id = RT_NULL;
+        err = rt_mutex_init(&pm_scenario_ctx.lock, "pm_scen", RT_IPC_FLAG_FIFO);
+        self->module_id = saved_module_id;
+#else
+        err = rt_mutex_init(&pm_scenario_ctx.lock, "pm_scen", RT_IPC_FLAG_FIFO);
+#endif /* RT_USING_MODULE */
+        RT_ASSERT(RT_EOK == err);
+        (void)err;
+        pm_scenario_ctx.lock_inited = RT_TRUE;
+    }
     rt_exit_critical();
 
+    err = rt_mutex_take(&pm_scenario_ctx.lock, RT_WAITING_FOREVER);
+    RT_ASSERT(RT_EOK == err);
+    (void)err;
 
+    return RT_TRUE;
+}
+
+/**
+ * @brief Release the scenario mutex if it was acquired.
+ *
+ * @param locked Return value from the matching pm_scenario_lock() call.
+ */
+static void pm_scenario_unlock(rt_bool_t locked)
+{
+    if (locked)
+    {
+        rt_err_t err = rt_mutex_release(&pm_scenario_ctx.lock);
+        RT_ASSERT(RT_EOK == err);
+        (void)err;
+    }
+}
+
+rt_err_t pm_scenario_start(pm_scenario_name_t scenario)
+{
+    uint32_t mask = (1UL << scenario);
+    rt_bool_t locked = pm_scenario_lock();
+
+    pm_scenario_ctx.active |= mask;
 
     if (pm_scenario_ctx.active)
     {
@@ -3236,16 +3297,17 @@ rt_err_t pm_scenario_start(pm_scenario_name_t scenario)
     }
 #endif /* !SF32LB55X */
 
+    pm_scenario_unlock(locked);
+
     return RT_EOK;
 }
 
 rt_err_t pm_scenario_stop(pm_scenario_name_t scenario)
 {
-    uint32_t mask = 0;
-    rt_enter_critical();
-    mask = (1 << scenario);
+    uint32_t mask = (1UL << scenario);
+    rt_bool_t locked = pm_scenario_lock();
+
     pm_scenario_ctx.active &= (~mask);
-    rt_exit_critical();
 
     if (!pm_scenario_ctx.active)
     {
@@ -3266,6 +3328,8 @@ rt_err_t pm_scenario_stop(pm_scenario_name_t scenario)
 #endif /* !SF32LB52X */
     }
 #endif /* !SF32LB55X */
+
+    pm_scenario_unlock(locked);
 
     return RT_EOK;
 }

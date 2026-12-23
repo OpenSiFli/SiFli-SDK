@@ -1,6 +1,7 @@
 menuconfig BSP_USING_PM
     bool "Power Management (Low Power Configuration)"
     select RT_USING_PM
+    select RT_USING_MUTEX
     select USING_CONTEXT_BACKUP if !SOC_SF32LB52X
     default n
 if BSP_USING_PM
