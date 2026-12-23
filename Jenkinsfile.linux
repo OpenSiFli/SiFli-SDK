@@ -1,0 +1,157 @@
+// SPDX-FileCopyrightText: 2026 SiFli Technologies(Nanjing) Co., Ltd
+// SPDX-License-Identifier: Apache-2.0
+
+def sdkShell(String commands) {
+    sh '''#!/bin/bash
+set -eo pipefail
+# SDK activation updates the shared user environment registry.
+{
+    flock -w 180 9
+    source ./export.sh
+} 9>"$HOME/.sifli/sdk-verify-export.lock"
+set -u
+''' + commands
+}
+
+def buildExample(String project, String board) {
+    withEnv(["PROJECT=$project", "BOARD=$board"]) {
+        sdkShell '''
+cd "$PROJECT"
+if [[ -d resources ]]; then
+    (cd resources && scons --res="$PROJECT")
+fi
+scons --board="$BOARD" -j3 2>&1 | tee "$WORKSPACE/$REPORT_DIR/$BOARD.log"
+test -s "build_$BOARD/main.elf"
+'''
+    }
+}
+
+def unitTests(String suite) {
+    withEnv(["SUITE=$suite"]) {
+        sdkShell '''
+log="$WORKSPACE/$REPORT_DIR/$SUITE.log"
+python -m unittest discover -s "tools/$SUITE/tests" -p 'test_*.py' -v 2>&1 | tee "$log"
+grep -Eq '^Ran [1-9][0-9]* tests? in ' "$log"
+'''
+    }
+}
+
+def copyrightCheck() {
+    sdkShell '''
+reports="$WORKSPACE/$REPORT_DIR"
+scan=$(mktemp -d)
+trap 'rm -rf -- "$scan"' EXIT
+mkdir "$scan/scan"
+git diff --no-renames --name-only --diff-filter=AMT -z HEAD~1 HEAD -- > "$scan/changed"
+found=false
+while IFS= read -r -d '' file; do
+    if [[ -f "$file" && ! -L "$file" ]]; then
+        cp --parents -- "$file" "$scan/scan/"
+        found=true
+    fi
+done < "$scan/changed"
+if [[ "$found" == false ]]; then
+    echo 'No added or modified regular files to scan.'
+    exit 0
+fi
+"$HOME/scancode-env/bin/scancode" -clipeu --license --license-text --license-text-diagnostics \\
+    --classify --summary --verbose "$scan/scan" --processes 2 \\
+    --json "$reports/scancode.json" --html "$reports/scancode.html"
+if ! python tools/scancode/license_check.py -c tools/scancode/license_config.yml \\
+    -s "$reports/scancode.json" -f scan/ -o "$reports/report.txt"; then
+    if [[ -s "$reports/report.txt" ]]; then cat "$reports/report.txt"; fi
+    exit 1
+fi
+'''
+}
+
+pipeline {
+    agent { label 'sdk-linux-01' }
+    options {
+        skipDefaultCheckout(true)
+        timeout(time: 60, unit: 'MINUTES')
+    }
+    environment {
+        REPORT_DIR = "verify-reports/${env.BUILD_NUMBER}"
+    }
+    stages {
+        stage('Checkout Gerrit patch set') {
+            steps {
+                checkout scm
+                sh '''#!/bin/bash
+set -euo pipefail
+if [[ "$GERRIT_PROJECT" != SiFli-SDK ]]; then
+    echo "Unexpected Gerrit project: $GERRIT_PROJECT" >&2
+    exit 1
+fi
+actual=$(git rev-parse HEAD)
+echo "Node=$NODE_NAME project=$GERRIT_PROJECT branch=$GERRIT_BRANCH ref=$GERRIT_REFSPEC HEAD=$actual"
+if [[ "$actual" != "$GERRIT_PATCHSET_REVISION" ]]; then
+    echo "Expected $GERRIT_PATCHSET_REVISION, checked out $actual" >&2
+    exit 1
+fi
+git rev-parse --verify HEAD^1
+submodules=$(git submodule status --recursive)
+echo "$submodules"
+if grep -Eq '^[-+U]' <<< "$submodules"; then
+    echo 'Submodule checkout does not match the patch set' >&2
+    exit 1
+fi
+mkdir -p "$REPORT_DIR"
+'''
+            }
+        }
+        stage('Build SDK') {
+            parallel {
+                stage('HAL') {
+                    steps {
+                        buildExample('example/hal_example/project', 'ec-lb583_hcpu')
+                    }
+                }
+                stage('Watch') {
+                    steps {
+                        buildExample('example/multimedia/lvgl/watch/project', 'ec-lb587_hcpu')
+                    }
+                }
+                stage('BT') {
+                    steps {
+                        buildExample('example/bt/test_example/project', 'eh-lb563_hcpu')
+                    }
+                }
+                stage('RT Driver') {
+                    steps {
+                        buildExample('example/rt_driver/project', 'eh-lb523_hcpu')
+                    }
+                }
+                stage('BLE') {
+                    steps {
+                        buildExample('example/ble/central_and_peripheral/project/hcpu', 'eh-lb551_hcpu')
+                    }
+                }
+                stage('Hello World') {
+                    steps {
+                        buildExample('example/get-started/hello_world/rtt/project', 'dpi-hdk_lb57eybbn6_n16_qspi_hcpu')
+                    }
+                }
+            }
+        }
+        stage('Verify') {
+            parallel {
+                stage('sdk_test') {
+                    steps { unitTests('sdk_test') }
+                }
+                stage('lab_agent') {
+                    steps { unitTests('lab_agent') }
+                }
+                stage('Copyright Check') {
+                    steps { copyrightCheck() }
+                }
+            }
+        }
+    }
+    post {
+        always {
+            archiveArtifacts artifacts: "${env.REPORT_DIR}/*", allowEmptyArchive: true, followSymlinks: false
+        }
+    }
+}
