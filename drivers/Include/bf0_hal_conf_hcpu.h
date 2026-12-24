@@ -67,7 +67,9 @@ You can just include register.h which includes bf0_hal.h also"
 
 #define HAL_SYSTEM_CONFIG_ENABLED
 
+#ifndef SF32LB57X
 #define HAL_TSEN_MODULE_ENABLED
+#endif /* !SF32LB57X */
 #define HAL_UART_MODULE_ENABLED
 #define HAL_WDT_MODULE_ENABLED
 #ifdef PWM1_BASE

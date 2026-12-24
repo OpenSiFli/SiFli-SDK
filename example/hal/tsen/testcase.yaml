@@ -30,13 +30,8 @@ tests:
       - sf32lb58-lcd_n16r32n1_dsi
       - sf32lb58-lcd_n16r32n1_qspi
       - sf32lb58-lcd_n16r64n4
-      - sf32lb57-lcd_n16r16_dpi
-      - sf32lb57-lcd_n16r16_qspi
-      - sf32lb57-lcd_n16r8_dpi
-      - sf32lb57-epd_n16r16
     integration_platforms:
       - sf32lb52-lcd_a128r16
-      - sf32lb57-lcd_n16r16_dpi
     harness_config:
       record:
         - 'Start tsen demo!'

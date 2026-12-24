@@ -213,7 +213,7 @@ if "SF32LB56X" in tags:
 
 if "SF32LB57X" in tags:
     # HAL
-    exclude_patterns = ["**/busmon.md", "**/dsi.md", "**/facc.md", "**/fft.md", "**/nnacc.md", "**/psram.md", "**/qspi.md"]
+    exclude_patterns = ["**/busmon.md", "**/dsi.md", "**/facc.md", "**/fft.md", "**/nnacc.md", "**/psram.md", "**/qspi.md", "**/tsen.md"]
     # Drivers
     exclude_patterns += ["**/spi_flash.md"]
     # App note
@@ -221,7 +221,7 @@ if "SF32LB57X" in tags:
     # Middlware
     exclude_patterns += []
     # Example
-    exclude_patterns += ["example/multicore/**"]
+    exclude_patterns += ["example/multicore/**", "example/hal/tsen/**"]
 
 
 if "SF32LB52X" in tags:

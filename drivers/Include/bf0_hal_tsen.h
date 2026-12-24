@@ -14,6 +14,8 @@ extern "C" {
 /* Includes ------------------------------------------------------------------*/
 #include "bf0_hal_def.h"
 
+#if defined(HAL_TSEN_MODULE_ENABLED) || defined(_SIFLI_DOXYGEN_)
+
 /** @addtogroup BF0_HAL_Driver
  * @{
  */
@@ -158,6 +160,8 @@ HAL_TSEN_StateTypeDef HAL_TSEN_GetState(TSEN_HandleTypeDef *htsen);
  * @}  BF0_HAL_Driver
  */
 
+
+#endif /* HAL_TSEN_MODULE_ENABLED || _SIFLI_DOXYGEN_ */
 
 #ifdef __cplusplus
 }
