@@ -297,37 +297,6 @@ static inline uint32_t ll_rtc_is_bypass_shadow(RTC_TypeDef *rtc)
 }
 
 /*==============================================================================
- * Low-Power Clock Select
- *============================================================================*/
-
-/** @defgroup LL_RTC_LPCLK RTC Low-Power Clock Source */
-/** @{ */
-#define LL_RTC_LPCLK_LRC10 0U /**< clk_rtc = clk_lrc10 (~10kHz) */
-#define LL_RTC_LPCLK_LXT32 1U /**< clk_rtc = clk_lxt32 (32.768kHz) */
-/** @} */
-
-/**
- * @brief Select the clk_rtc low-power clock source (CR.LPCKSEL).
- * @param[in] rtc RTC instance pointer.
- * @param[in] src Use LL_RTC_LPCLK_xxx.
- */
-static inline void ll_rtc_set_lpclk_source(RTC_TypeDef *rtc, uint32_t src)
-{
-    MODIFY_REG(rtc->CR, RTC_CR_LPCKSEL,
-               MAKE_REG_VAL(src, RTC_CR_LPCKSEL_Msk, RTC_CR_LPCKSEL_Pos));
-}
-
-/**
- * @brief Get the clk_rtc low-power clock source (CR.LPCKSEL).
- * @param[in] rtc RTC instance pointer.
- * @return Current LPCKSEL value.
- */
-static inline uint32_t ll_rtc_get_lpclk_source(RTC_TypeDef *rtc)
-{
-    return GET_REG_VAL2(rtc->CR, RTC_CR_LPCKSEL);
-}
-
-/*==============================================================================
  * Initialization & Control
  *============================================================================*/
 
