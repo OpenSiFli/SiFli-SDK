@@ -178,7 +178,7 @@ HAL_StatusTypeDef HAL_PCD_DeInit(PCD_HandleTypeDef *hpcd)
  */
 __weak void HAL_PCD_MspInit(PCD_HandleTypeDef *hpcd)
 {
-#ifdef SOC_SF32LB57X
+#ifdef SF32LB57X
     if (0 == (hwp_hpsys_cfg->ANAU_CR & HPSYS_CFG_ANAU_CR_EN_BG))
     {
         hwp_hpsys_cfg->ANAU_CR |= HPSYS_CFG_ANAU_CR_EN_BG;
@@ -186,7 +186,7 @@ __weak void HAL_PCD_MspInit(PCD_HandleTypeDef *hpcd)
 
     hwp_hpsys_rcc->CSR &= ~HPSYS_RCC_CSR_SEL_USBC;
     hwp_hpsys_rcc->USBCR = 4;
-#endif /* SOC_SF32LB57X */
+#endif /* SF32LB57X */
 
     HAL_RCC_EnableModule(RCC_MOD_USBC);
 
