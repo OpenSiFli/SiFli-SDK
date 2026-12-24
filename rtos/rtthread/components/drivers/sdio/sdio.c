@@ -624,8 +624,13 @@ static rt_int32_t sdio_read_cis(struct rt_sdio_function *func)
             prev = &curr->next;
             LOG_D("function %d, CIS tuple code %#x, length %d",
                   func->num, tpl_code, tpl_link);
+            curr = RT_NULL;
             break;
         }
+
+        /* tuples parsed by the core are not kept */
+        if (curr)
+            rt_free(curr);
 
         cisptr += tpl_link;
     }
@@ -940,33 +945,22 @@ static rt_int32_t sdio_init_card(struct rt_mmcsd_host *host, rt_uint32_t ocr)
     return 0;
 
 err3:
-    if (host->card)
+    for (i = 1; i < function_num + 1; i++)
     {
-        for (i = 1; i < host->card->sdio_function_num + 1; i++)
+        if (card->sdio_function[i])
         {
-            if (host->card->sdio_function[i])
-            {
-                sdio_free_cis(host->card->sdio_function[i]);
-                rt_free(host->card->sdio_function[i]);
-                host->card->sdio_function[i] = RT_NULL;
-                rt_free(host->card);
-                host->card = RT_NULL;
-                break;
-            }
+            sdio_free_cis(card->sdio_function[i]);
+            rt_free(card->sdio_function[i]);
+            card->sdio_function[i] = RT_NULL;
         }
     }
 err2:
-    if (host->card && host->card->sdio_function[0])
-    {
-        sdio_free_cis(host->card->sdio_function[0]);
-        rt_free(host->card->sdio_function[0]);
-        host->card->sdio_function[0] = RT_NULL;
-    }
+    sdio_free_cis(card->sdio_function[0]);
+    rt_free(card->sdio_function[0]);
+    card->sdio_function[0] = RT_NULL;
 err1:
-    if (host->card)
-    {
-        rt_free(host->card);
-    }
+    rt_free(card);
+    host->card = RT_NULL;
 err:
     LOG_E("error %d while initialising SDIO card", err);
 
@@ -1000,15 +994,13 @@ rt_int32_t init_sdio(struct rt_mmcsd_host *host, rt_uint32_t ocr)
         goto err;
     }
 
+    /* on failure sdio_init_card() has already freed the card */
     err = sdio_init_card(host, current_ocr);
     if (err)
-        goto remove_card;
+        goto err;
 
     return 0;
 
-remove_card:
-    rt_free(host->card);
-    host->card = RT_NULL;
 err:
 
     LOG_E("init SDIO card failed");
