@@ -72,6 +72,7 @@ CHINA_MIRROR_PRESET = {
 }
 
 POSIX_SHELLS = {"bash", "zsh", "sh"}
+FISH_SHELLS = {"fish"}
 POWERSHELL_SHELLS = {"powershell", "pwsh"}
 STAGING_CLEANUP_MIN_AGE_SECONDS = 60 * 60
 STAGING_DIR_RE = re.compile(r"^.+-.+-[0-9a-f]{32}$")
@@ -494,6 +495,8 @@ def shell_kind(shell: str) -> str:
     normalized = shell.strip().lower()
     if normalized in POWERSHELL_SHELLS:
         return "powershell"
+    if normalized in FISH_SHELLS:
+        return "fish"
     if normalized in POSIX_SHELLS:
         return normalized
     raise SDKEnvError(f"unsupported shell '{shell}'")
@@ -505,6 +508,10 @@ def quote_sh(value: str) -> str:
 
 def quote_ps(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
+
+
+def quote_fish(value: str) -> str:
+    return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
 def atomic_write_text(path: str, content: str) -> None:
@@ -1773,7 +1780,12 @@ def keil_install_command_hint(profile: str) -> str:
 
 
 def export_command_name(shell: str) -> str:
-    return "export.ps1" if shell_kind(shell) == "powershell" else "export.sh"
+    shell_name = shell_kind(shell)
+    if shell_name == "powershell":
+        return "export.ps1"
+    if shell_name == "fish":
+        return "export.fish"
+    return "export.sh"
 
 
 def render_export_command(root: str, profile: str, shell: str, toolchain: str) -> str:
@@ -1897,7 +1909,7 @@ def write_export_script(env_map: Dict[str, str], shell: str) -> str:
     shell_name = shell_kind(shell)
     temp_root = os.path.join(tempfile.gettempdir(), "sifli-sdk-export")
     os.makedirs(temp_root, exist_ok=True)
-    suffix = ".ps1" if shell_name == "powershell" else ".sh"
+    suffix = ".ps1" if shell_name == "powershell" else ".fish" if shell_name == "fish" else ".sh"
     fd, script_path = tempfile.mkstemp(prefix="sdk-env-", suffix=suffix, dir=temp_root)
     os.close(fd)
 
@@ -1911,6 +1923,23 @@ def write_export_script(env_map: Dict[str, str], shell: str) -> str:
         lines.append('Write-Host ""')
         lines.append(f'Write-Host "Done! SiFli-SDK profile {env_map["SIFLI_SDK_PROFILE"]} is active."')
         lines.append('Write-Host "You can now run sdk.py from your project directory."')
+    elif shell_name == "fish":
+        lines = []
+        for key, value in env_map.items():
+            values = value.split(os.pathsep) if key == "PATH" else [value]
+            lines.append(f"set -gx {key} {' '.join(quote_fish(item) for item in values)}")
+        python_path = python_executable(env_map["SIFLI_SDK_PYTHON_ENV_PATH"])
+        sdk_py_path = os.path.join(env_map["SIFLI_SDK_PATH"], "tools", "sdk.py")
+        lines.extend(
+            [
+                "function sdk.py",
+                f"    command {quote_fish(python_path)} {quote_fish(sdk_py_path)} $argv",
+                "end",
+                "echo \"\"",
+                f"echo \"Done! SiFli-SDK profile {env_map['SIFLI_SDK_PROFILE']} is active.\"",
+                'echo "You can now run sdk.py from your project directory."',
+            ]
+        )
     else:
         lines = [f"export {key}={quote_sh(value)}" for key, value in env_map.items()]
         lines.append('echo ""')
