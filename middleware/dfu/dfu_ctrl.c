@@ -248,6 +248,14 @@ static void dfu_image_package_start_rsp(dfu_ctrl_env_t *env, uint16_t result, ui
     dfu_protocol_packet_send((uint8_t *)rsp);
 }
 
+#ifndef DFU_MB_SEND_MAX_RETRY
+#define DFU_MB_SEND_MAX_RETRY 50U
+#endif
+
+#ifndef DFU_MAX_IMAGE_COUNT
+#define DFU_MAX_IMAGE_COUNT 32U
+#endif
+
 static void dfu_image_package_start_handler(dfu_ctrl_env_t *env, uint8_t *data, uint16_t len)
 {
     LOG_I("dfu_image_package_start_handler");
@@ -255,7 +263,21 @@ static void dfu_image_package_start_handler(dfu_ctrl_env_t *env, uint8_t *data, 
     uint16_t status = DFU_ERR_NO_ERR;
     uint8_t erase_directly = 0;
 
+    if ((data == NULL) ||
+            ((len != sizeof(dfu_image_package_start_req_t)) &&
+             (len != sizeof(dfu_image_package_start_req_new_t))))
+    {
+        LOG_E("invalid start packet len %u", (unsigned int)len);
+        dfu_image_package_start_rsp(env, DFU_ERR_PARAMETER_INVALID, 0);
+        return;
+    }
+
     uint8_t *aligned_data = malloc(len);
+    if (!aligned_data)
+    {
+        dfu_image_package_start_rsp(env, DFU_ERR_GENERAL_ERR, 0);
+        return;
+    }
     memcpy(aligned_data, data, len);
 
     uint32_t file_len;
@@ -334,7 +356,20 @@ static void dfu_image_package_start_handler(dfu_ctrl_env_t *env, uint8_t *data, 
         if (completed_count == 0)
         {
             uint32_t size = file_len;
-            uint32_t align_size;
+            uint32_t align_size = 0;
+            uint32_t max_packets = (DFU_DOWNLOAD_REGION_SIZE / 2048U) +
+                                   ((DFU_DOWNLOAD_REGION_SIZE % 2048U) ? 1U : 0U);
+
+            if ((file_len == 0) || (file_len > DFU_DOWNLOAD_REGION_SIZE))
+            {
+                status = DFU_ERR_SPACE_NOT_ENOUGH;
+                break;
+            }
+            if ((packet_count == 0) || (packet_count > max_packets))
+            {
+                status = DFU_ERR_PARAMETER_INVALID;
+                break;
+            }
 
             int8_t flash_type = dfu_get_flash_type(DFU_DOWNLOAD_REGION_START_ADDR);
 
@@ -356,10 +391,22 @@ static void dfu_image_package_start_handler(dfu_ctrl_env_t *env, uint8_t *data, 
             {
                 align_size = 1;
             }
-
-            if (size % align_size != 0)
+            else
             {
-                size = (size + align_size) / align_size * align_size;
+                status = DFU_ERR_FLASH;
+                break;
+            }
+
+            uint32_t rem = size % align_size;
+            if (rem != 0)
+            {
+                uint32_t pad = align_size - rem;
+                if (size > UINT32_MAX - pad)
+                {
+                    status = DFU_ERR_SPACE_NOT_ENOUGH;
+                    break;
+                }
+                size += pad;
             }
             LOG_I("dfu_image_package_start_handler erase 0x%x, 0x%x", DFU_DOWNLOAD_REGION_START_ADDR, size);
 
@@ -448,6 +495,17 @@ static void dfu_package_image_packet_handler(dfu_ctrl_env_t *env, uint8_t *data,
             break;
         }
 
+        if ((data == NULL) || (len < sizeof(dfu_image_package_packet_t)))
+        {
+            status = DFU_ERR_PARAMETER_INVALID;
+            break;
+        }
+        if (env->prog.current_count >= env->prog.all_count)
+        {
+            status = DFU_ERR_INDEX_ERROR;
+            break;
+        }
+
         dfu_image_package_packet_t *packet = (dfu_image_package_packet_t *)data;
         if (packet->packet_index != env->prog.current_count + 1)
         {
@@ -455,6 +513,27 @@ static void dfu_package_image_packet_handler(dfu_ctrl_env_t *env, uint8_t *data,
             ("dfu_package_image_packet_handler index error, expect %d, receive %d", env->prog.current_count + 1, packet->packet_index);
             status = DFU_ERR_INDEX_ERROR;
             retrans = 1;
+            break;
+        }
+
+        if ((packet->data_len > (uint32_t)(len - sizeof(dfu_image_package_packet_t))) ||
+                (packet->data_len > sizeof(((flash_write_package_t *)0)->data)))
+        {
+            LOG_E("invalid packet data_len %u (len=%u)", (unsigned int)packet->data_len, (unsigned int)len);
+            status = DFU_ERR_PARAMETER_INVALID;
+            break;
+        }
+
+        if (env->prog.current_count > (DFU_DOWNLOAD_REGION_SIZE / 2048U))
+        {
+            status = DFU_ERR_SPACE_NOT_ENOUGH;
+            break;
+        }
+        uint32_t write_offset = env->prog.current_count * 2048U;
+        if ((write_offset > DFU_DOWNLOAD_REGION_SIZE) ||
+                (packet->data_len > DFU_DOWNLOAD_REGION_SIZE - write_offset))
+        {
+            status = DFU_ERR_SPACE_NOT_ENOUGH;
             break;
         }
 
@@ -470,7 +549,8 @@ static void dfu_package_image_packet_handler(dfu_ctrl_env_t *env, uint8_t *data,
         // last packet
         if (env->prog.current_count + 1 == env->prog.all_count)
         {
-            if (env->prog.all_length != env->prog.current_count * 2048 + packet->data_len)
+            if ((packet->data_len > env->prog.all_length) ||
+                    (env->prog.all_length - packet->data_len != write_offset))
             {
                 status = DFU_ERR_GENERAL_ERR;
                 retrans = 0;
@@ -483,27 +563,42 @@ static void dfu_package_image_packet_handler(dfu_ctrl_env_t *env, uint8_t *data,
         {
             flash_write_package_t *fwrite;
             fwrite = rt_malloc(sizeof(flash_write_package_t));
-            OS_ASSERT(fwrite);
+            if (!fwrite)
+            {
+                status = DFU_ERR_GENERAL_ERR;
+                retrans = 1;
+                break;
+            }
 
             fwrite->base_addr = DFU_DOWNLOAD_REGION_START_ADDR;
-            fwrite->offset = 2048 * env->prog.current_count;
+            fwrite->offset = write_offset;
             fwrite->size = packet->data_len;
             fwrite->msg_type = DFU_FLASH_MSG_TYPE_DATA;
             rt_memcpy(fwrite->data, packet->data, packet->data_len);
 
             rt_err_t mb_ret = rt_mb_send(env->mb_handle, (rt_uint32_t)fwrite);
-            env->prog.current_count++;
-            while (mb_ret != RT_EOK)
+            uint32_t retry = 0;
+            while ((mb_ret != RT_EOK) && (retry < DFU_MB_SEND_MAX_RETRY))
             {
                 LOG_I("MB RET %d", mb_ret);
                 rt_thread_mdelay(100);
-                rt_mb_send(env->mb_handle, (rt_uint32_t)fwrite);
+                mb_ret = rt_mb_send(env->mb_handle, (rt_uint32_t)fwrite);
+                retry++;
             }
+            if (mb_ret != RT_EOK)
+            {
+                LOG_E("dfu mailbox send failed after %u retries", (unsigned int)retry);
+                rt_free(fwrite);
+                status = DFU_ERR_FLASH;
+                retrans = 1;
+                break;
+            }
+            env->prog.current_count++;
             return;
         }
         else
         {
-            dfu_flash_write(DFU_DOWNLOAD_REGION_START_ADDR + 2048 * env->prog.current_count, packet->data, packet->data_len);
+            dfu_flash_write(DFU_DOWNLOAD_REGION_START_ADDR + write_offset, packet->data, packet->data_len);
 
             env->prog.current_count++;
         }
@@ -538,18 +633,33 @@ static dfu_package_install_packet_t *dfu_package_header_alloc(uint32_t data_addr
         return NULL;
     }
 
+    if ((image_count == 0) || (image_count > DFU_MAX_IMAGE_COUNT))
+    {
+        LOG_E("invalid image_count %u", (unsigned int)image_count);
+        return NULL;
+    }
+
     LOG_I("dfu_package_header_alloc image_count info_len %d, ver %d", image_count, remote_version);
 
-    dfu_package_install_packet_t *packet = malloc(sizeof(dfu_package_install_packet_t) + sizeof(dfu_package_image_info_t) * image_count);
+    uint32_t info_len = 6U * (uint32_t)image_count;
+    uint32_t read_len = (uint32_t)sizeof(dfu_package_install_packet_t) + info_len;
+    if (read_len > DFU_DOWNLOAD_REGION_SIZE)
+    {
+        LOG_E("header read_len %u exceeds region", (unsigned int)read_len);
+        return NULL;
+    }
 
-    uint16_t info_len = 6 * image_count;
-    uint16_t read_len = sizeof(dfu_package_install_packet_t) + info_len;
+    dfu_package_install_packet_t *packet = malloc(sizeof(dfu_package_install_packet_t) +
+                                                  sizeof(dfu_package_image_info_t) * (uint32_t)image_count);
     uint8_t *p_data = malloc(read_len);
+    if (!packet || !p_data)
+    {
+        free(p_data);
+        free(packet);
+        return NULL;
+    }
 
     uint8_t *data = p_data;
-
-    OS_ASSERT(p_data);
-    OS_ASSERT(packet);
 
     dfu_flash_read(data_addr, data, read_len);
 
@@ -568,11 +678,17 @@ static dfu_package_install_packet_t *dfu_package_header_alloc(uint32_t data_addr
     memcpy((uint8_t *)&packet->crc, data, 4);
     data += 4;
 
+    if (packet->image_count != image_count)
+    {
+        free(p_data);
+        free(packet);
+        return NULL;
+    }
 
     dfu_package_image_info_t *image_info = (dfu_package_image_info_t *)(&packet->image_info);
 
-    uint32_t offset = 12 + info_len;
-    for (uint8_t i = 0; i < packet->image_count; i++)
+    uint32_t offset = 12U + info_len;
+    for (uint32_t i = 0; i < packet->image_count; i++)
     {
         memcpy((uint8_t *)&image_info[i].id, data, 1);
         data += 1;
@@ -583,6 +699,14 @@ static dfu_package_install_packet_t *dfu_package_header_alloc(uint32_t data_addr
         memcpy((uint8_t *)&image_info[i].len, data, 4);
         data += 4;
 
+        if ((offset > DFU_DOWNLOAD_REGION_SIZE) ||
+                (image_info[i].len > DFU_DOWNLOAD_REGION_SIZE - offset))
+        {
+            LOG_E("image[%u] exceeds download region", (unsigned int)i);
+            free(p_data);
+            free(packet);
+            return NULL;
+        }
         image_info[i].offset = offset;
         offset += image_info[i].len;
     }
@@ -691,15 +815,31 @@ static uint8_t dfu_package_install(uint8_t type)
 
         dfu_package_image_info_t *image_info = (dfu_package_image_info_t *)(&packet->image_info);
 
-        uint32_t image_length = 0;
-        for (int i = 0; i < packet->image_count; i++)
+        uint32_t offset = 12U + 6U * (uint32_t)packet->image_count;
+        if (offset > DFU_DOWNLOAD_REGION_SIZE)
         {
+            dfu_package_header_free((uint8_t *)packet);
+            break;
+        }
+
+        uint32_t image_length = 0;
+        int bounds_ok = 1;
+        for (uint32_t i = 0; i < packet->image_count; i++)
+        {
+            if (image_info[i].len > (DFU_DOWNLOAD_REGION_SIZE - offset - image_length))
+            {
+                bounds_ok = 0;
+                break;
+            }
             image_length += image_info[i].len;
         }
-        LOG_I("dfu_package_install len %d header %d", image_length, (12 + 6 * packet->image_count));
-
-        uint32_t offset;
-        offset = 12 + 6 * packet->image_count;
+        if (!bounds_ok)
+        {
+            LOG_E("package image_length exceeds download region");
+            dfu_package_header_free((uint8_t *)packet);
+            break;
+        }
+        LOG_I("dfu_package_install len %d header %d", image_length, offset);
 
         uint32_t cal_crc = 0xFFFFFFFF; // 初始值
         uint8_t buffer[2048]; // Flash读取缓冲区
@@ -708,25 +848,20 @@ static uint8_t dfu_package_install(uint8_t type)
         uint32_t addr_offset = 0;
         uint32_t check_len = 0;
         uint32_t process_len = 0;
-        uint32_t read_len = 2048;
+        uint32_t read_len = sizeof(buffer);
 
-        while (addr_offset <= image_length)
+        while (addr_offset < image_length)
         {
-            dfu_flash_read(crc_addr + addr_offset, buffer, read_len);
-
-            if (process_len + read_len > image_length)
-            {
-                check_len = image_length - process_len;
-            }
-            else
+            check_len = image_length - addr_offset;
+            if (check_len > read_len)
             {
                 check_len = read_len;
             }
 
+            dfu_flash_read(crc_addr + addr_offset, buffer, check_len);
             cal_crc = crc32_update(cal_crc, buffer, check_len);
             process_len += check_len;
-
-            addr_offset += read_len;
+            addr_offset += check_len;
         }
 
         // align crc, for further use
@@ -1109,6 +1244,12 @@ static rt_thread_t ble_dfu_package_flash_thread_start()
 void dfu_protocol_packet_handler(dfu_tran_protocol_t *msg, uint16_t length)
 {
     DFU_ERR_CHECK(msg);
+    if ((length < sizeof(dfu_tran_protocol_t)) ||
+            (msg->length > (uint16_t)(length - sizeof(dfu_tran_protocol_t))))
+    {
+        LOG_E("invalid dfu frame length: total=%u payload=%u", (unsigned int)length, (unsigned int)msg->length);
+        return;
+    }
     dfu_ctrl_env_t *env = dfu_ctrl_get_env();
     env->current_command = msg->message_id;
 
