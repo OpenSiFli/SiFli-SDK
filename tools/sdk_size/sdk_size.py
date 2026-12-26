@@ -121,6 +121,11 @@ class MapFileParser:
         r'^(\.\S+)\s+(0x[0-9a-fA-F]+)\s+(0x[0-9a-fA-F]+)'
         r'(?:\s+load\s+address\s+(0x[0-9a-fA-F]+))?'
     )
+    RE_SECTION_NAME_ONLY = re.compile(r'^(\.\S+)\s*$')
+    RE_SECTION_ADDR = re.compile(
+        r'^\s+(0x[0-9a-fA-F]+)\s+(0x[0-9a-fA-F]+)'
+        r'(?:\s+load\s+address\s+(0x[0-9a-fA-F]+))?\s*$'
+    )
     RE_SYMBOL_DEF = re.compile(
         r'^\s+(0x[0-9a-fA-F]+)\s+(\S+)\s*=\s*(.+)'
     )
@@ -240,19 +245,26 @@ class MapFileParser:
                 i += 1
                 continue
 
-            # Parse section headers
+            # Parse section headers (single-line or wrapped onto two lines)
+            sec_name = None
             m = self.RE_SECTION_HEADER.match(line)
             if m:
                 sec_name = m.group(1)
+                vma, size = int(m.group(2), 16), int(m.group(3), 16)
+                lma = int(m.group(4), 16) if m.group(4) else None
+            elif (m_name := self.RE_SECTION_NAME_ONLY.match(line)) and i + 1 < len(lines):
+                m_addr = self.RE_SECTION_ADDR.match(lines[i + 1])
+                if m_addr:
+                    sec_name = m_name.group(1)
+                    vma, size = int(m_addr.group(1), 16), int(m_addr.group(2), 16)
+                    lma = int(m_addr.group(3), 16) if m_addr.group(3) else None
+                    i += 1
 
+            if sec_name is not None:
                 # Skip ignored sections
                 if any(sec_name.startswith(p) for p in self.IGNORED_SECTION_PREFIXES):
                     i += 1
                     continue
-
-                vma = int(m.group(2), 16)
-                size = int(m.group(3), 16)
-                lma = int(m.group(4), 16) if m.group(4) else None
 
                 # Skip zero-size sections (unused regions)
                 if size > 0:
