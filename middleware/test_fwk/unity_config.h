@@ -17,7 +17,7 @@
  * below is pinned down. The middleware/test_fwk group supplies the define and
  * points the include path here.
  *
- * The contract, as the host-side harness (tools/sdk_test/harness/unity.py)
+ * The contract, as the host-side harness (tools/lab/runner/harness/unity.py)
  * parses it, is plain text:
  *
  *     <file>:<line>:<name>:PASS

@@ -24,9 +24,9 @@ from __future__ import annotations
 import re
 import time
 
-from sdk_test.suite_helpers import cherryusb
-from sdk_test.usb_host import UsbConflict
-from sdk_test.usb_host import UsbNotFound
+from lab.runner.suite_helpers import cherryusb
+from lab.runner.usb_host import UsbConflict
+from lab.runner.usb_host import UsbNotFound
 
 #: Identity ``src/cdc_acm_uart_template.c`` puts in the device and string
 #: descriptors: USBD_VID / USBD_PID and the iSerialNumber at index 3.

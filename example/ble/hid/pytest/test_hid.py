@@ -12,8 +12,8 @@ from __future__ import annotations
 
 import pytest
 
-from sdk_test.suite_helpers import sifli_app
-from sdk_test.instruments.bt_peer import CCCD_UUID
+from lab.runner.suite_helpers import sifli_app
+from lab.runner.instruments.bt_peer import CCCD_UUID
 
 #: HID service, little-endian on the wire.
 HID_SERVICE_UUID = bytes([0x12, 0x18])

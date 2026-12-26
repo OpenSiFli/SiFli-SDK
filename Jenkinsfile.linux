@@ -30,7 +30,7 @@ def unitTests(String suite) {
     withEnv(["SUITE=$suite"]) {
         sdkShell '''
 log="$WORKSPACE/$REPORT_DIR/$SUITE.log"
-python -m unittest discover -s "tools/$SUITE/tests" -p 'test_*.py' -v 2>&1 | tee "$log"
+python -m unittest discover -s "tools/lab/$SUITE/tests" -p 'test_*.py' -v 2>&1 | tee "$log"
 grep -Eq '^Ran [1-9][0-9]* tests? in ' "$log"
 '''
     }
@@ -137,11 +137,14 @@ mkdir -p "$REPORT_DIR"
         }
         stage('Verify') {
             parallel {
-                stage('sdk_test') {
-                    steps { unitTests('sdk_test') }
+                stage('lab_runner') {
+                    steps { unitTests('runner') }
                 }
                 stage('lab_agent') {
-                    steps { unitTests('lab_agent') }
+                    steps { unitTests('agent') }
+                }
+                stage('la_analysis') {
+                    steps { unitTests('la_analysis') }
                 }
                 stage('Copyright Check') {
                     steps { copyrightCheck() }

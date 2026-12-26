@@ -18,9 +18,9 @@ from __future__ import annotations
 
 import time
 
-from sdk_test.suite_helpers import cherryusb
-from sdk_test.usb_host import UsbConflict
-from sdk_test.usb_host import UsbNotFound
+from lab.runner.suite_helpers import cherryusb
+from lab.runner.usb_host import UsbConflict
+from lab.runner.usb_host import UsbNotFound
 
 #: Identity ``src/cdc_acm_template.c`` puts in the device and string
 #: descriptors.

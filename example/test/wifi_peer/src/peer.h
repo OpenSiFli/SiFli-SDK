@@ -6,7 +6,7 @@
  * wifi_peer instrument firmware: protocol constants and shared types.
  *
  * The wire format is the one bt_peer uses, so the same host layer
- * (sdk_test.instruments.console) drives both instruments:
+ * (lab.runner.instruments.console) drives both instruments:
  *
  *   peer info                          -> @info proto=1 fw=... caps=... max_line=...
  *   peer req <id> <op> [key=value ...] -> @ok <id> [key=value ...] | @err <id> <code> <text>
@@ -33,7 +33,7 @@
  * configured name; the fallback keeps this header usable outside a build that
  * selects RT_USING_WIFI (a syntax-only check, for instance). */
 #ifndef RT_WLAN_DEVICE_AP_NAME
-#define RT_WLAN_DEVICE_AP_NAME  "wlan1"
+    #define RT_WLAN_DEVICE_AP_NAME  "wlan1"
 #endif
 
 #define PEER_PROTO_VERSION      1

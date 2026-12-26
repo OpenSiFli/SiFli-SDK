@@ -20,9 +20,9 @@ from __future__ import annotations
 import re
 import time
 
-from sdk_test.suite_helpers import cherryusb
-from sdk_test.usb_host import UsbConflict
-from sdk_test.usb_host import UsbNotFound
+from lab.runner.suite_helpers import cherryusb
+from lab.runner.usb_host import UsbConflict
+from lab.runner.usb_host import UsbNotFound
 
 #: Identity ``src/composite_device.h`` and the string descriptors declare.
 VID = 0x38F4

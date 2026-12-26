@@ -14,8 +14,8 @@ panel and ft6146 touch controller).
 
 from __future__ import annotations
 
-from sdk_test.suite_helpers.lvgl_image import is_blank_or_solid
-from sdk_test.suite_helpers.lvgl_image import region_diff
+from lab.runner.suite_helpers.lvgl_image import is_blank_or_solid
+from lab.runner.suite_helpers.lvgl_image import region_diff
 
 #: Minimum number of pixels that must change after the swipe.
 _MIN_CHANGED_PIXELS = 200

@@ -1,0 +1,221 @@
+# SPDX-FileCopyrightText: 2026 SiFli Technologies(Nanjing) Co., Ltd
+# SPDX-License-Identifier: Apache-2.0
+#
+# Lab Agent runner config -- a TEMPLATE. Copy it next to the machine it
+# describes and edit; do not commit a real one with real COM ports.
+#
+#   python tools/lab/agent/cli.py --config tools/lab/agent/examples/runner.local.yaml
+#   python tools/lab/agent/cli.py -c <this file> --check    # validate
+#   python tools/lab/agent/cli.py -c <this file> --list     # show testbeds
+#
+# This file describes ONE machine and the testbeds plugged into it. The SDK-side
+# binding file (tools/lab/runner/examples/binding.local.yaml) describes the same
+# objects from the test author's point of view; both are parsed by the same code,
+# so a testbed here and a testbed there are the same shape.
+#
+# The rule the whole design rests on: a test case names what it needs, never
+# ports. Physical detail belongs here, owned by whoever owns the hardware.
+
+# Machine-wide settings. All optional.
+runner:
+  name: local
+  host: 127.0.0.1          # localhost only: this API has no authentication
+  port: 8760
+  console_poll: 0.2        # seconds a console read waits between polls
+  max_buffer: 4194304      # console transcript retained per testbed, in chars
+  jlink_timeout: 60.0      # per J-Link invocation
+  # jlink_exe: C:\Program Files\SEGGER\JLink\JLink.exe   # Windows (if not auto-detected)
+  # jlink_exe: /Applications/SEGGER/JLink/JLinkExe       # macOS   (if not auto-detected)
+  # jlink_exe: /opt/SEGGER/JLink/JLinkExe                # Linux   (if not auto-detected)
+  #
+  # sdk.py debug --agent-url ... drives this bench outside a test run, through
+  # /debug/*. Both switches default to refusing; the API has no authentication.
+  debug:
+    allow_remote: false       # true = /debug/* also answers clients not on
+                              #        this machine (still unauthenticated)
+    allow_destructive: false  # true = allow probe halt/reset/script and console
+                              #        writes; read-only actions never need it
+
+# Optional machine-wide serial relay controllers. Entries are keyed by the ID
+# referenced by reset.switch, boot.switch and wake.switch on each testbed.
+# One controller may serve several boards. Commands sharing an ID are serialized,
+# including the whole boot-held flash operation. Assign channels to match wiring.
+# switches:
+#   switch_01:
+#     port: COM3
+#     baud: 9600
+#   switch_02:
+#     port: COM4
+#     baud: 9600
+
+testbed:
+  # ---------------------------------------------------------------- 52x board
+  - id: sf32lb52-lcd_n16r8_01
+    platform: sf32lb52-lcd_n16r8        # must match customer/boards/<name>
+    runner: local
+
+    # The console. Baud defaults to 1000000 (the SDK console's rate), so it can
+    # normally be omitted -- it is spelled out here to make the default visible.
+    # `dtr` and `rts` both default to false so opening single-USB CH343P ports
+    # does not pulse RESET/BOOT into ROM download mode.
+    console:
+      port: COM13          # Windows: COM13 | macOS: /dev/cu.usbmodem* | Linux: /dev/ttyACM0 | or USB serial number
+      baud: 1000000
+      # dtr: false
+      # rts: false
+
+    # The same board's additional UARTs, named by the role they serve (`lcpu`,
+    # `acpu`) and never by the UART instance. One physical port carries one
+    # stream (the main `console:` included): on 58X the LCPU and ACPU consoles
+    # share UART4, so that port can be named after only one of the two roles.
+    # A pytest case asks for one with `consoles: [lcpu]` and reads it through
+    # `dut.stream("lcpu")`; the name here is what that declaration is checked
+    # against before anything is built or flashed.
+    # consoles:
+    #   - {name: lcpu, port: COM7, baud: 1000000}
+
+    # Connections gate `harness_config.fixture:` in a testcase; what the board
+    # *can do* is the board's own declaration, in
+    # `customer/boards/<board>/<core>/features.yaml`. A test is only scheduled
+    # on a testbed that offers everything it asks for.
+
+    # Fixtures physically wired to this board. Two testbeds offering the same
+    # fixture are interchangeable by contract: whichever one a test lands on,
+    # the result must be identical.
+    connections:
+      - fixture: spi_nor_flash_py25q128:spi1
+        pinmap:
+          - {pin: PA00, signal: CS}
+          - {pin: PA01, signal: CLK}
+      - fixture: i2c_sensor_bmp280:i2c0
+        pinmap:
+          - {pin: PB03, signal: SCL}
+          - {pin: PB04, signal: SDA}
+
+      # The DUT's USB device port is plugged into this PC. Device-side cases
+      # declare `harness_config.fixture: usb_host` and get the host's view of
+      # that bus through the agent (no port number appears in a test case).
+      # The suffix `:...` is a capability, not an option -- usb_host has none,
+      # so write it bare. Options live under `usb:`.
+      # - fixture: usb_host
+      #   usb:
+      #     backend: auto
+      #     exclude_ports: []      # extra only; the reserved ones are automatic
+      #     allow_fixed_drives: false
+      #     max_file_bytes: 4194304
+      #     serial_baud: 115200
+
+    # -- Everything below is Lab-Agent-owned. The SDK side parses the file but
+    #    deliberately ignores these blocks; it has no business knowing which
+    #    probe is plugged in.
+
+    # `device` is optional: when omitted it is read from the board's own
+    # rtconfig.py (customer/boards/<platform>/hcpu/rtconfig.py -> JLINK_DEVICE),
+    # so a board that gains a new device name does not also need this file edited.
+    jlink:
+      # device: SF32LB52X_NOR
+      serial: "59605049"                 # -SelectEmuBySN, for multi-probe labs
+      speed: 4000
+      # wdt_script: tools/segger/halt_all_cpu_and_disable_all_wdt_56x.jlink
+      #   ^ Run before reset on boards whose watchdog would otherwise reboot the
+      #     DUT mid-test. See tools/segger/ for the per-family scripts.
+
+    flash:
+      method: jlink    # jlink  = program through the probe, replaying the
+                       #          build's own build_<board>/download.jlink
+                       # sftool = UART download; needs the board in download
+                       #          mode AND the console closed (same port)
+                       # uartburn = UART download through ImgDownUart.exe using
+                       #            downfile.ini and its images in the firmware
+                       #            directory. Requires download mode and all
+                       #            consoles on the download port to be closed.
+
+    reset:
+      method: jlink    # jlink  = reset through the probe, before the test runs.
+                       #          jlink.wdt_script, if set, runs first.
+                       #
+                       # switch = pulse a relay channel wired to RESET. Set
+                       #          switch, channel and duration as shown below.
+                       #          The channel is turned on, held for duration
+                       #          seconds, then turned off. Match relay contacts
+                       #          and signal polarity to the board's wiring.
+                       #
+                       # sftool = reset over UART via `sftool` (default_reset +
+                       #          soft_reset) for single-USB benches without a
+                       #          J-Link probe (pair with `flash.method: sftool`;
+                       #          uses `reset.port`, `flash.port`, or `console.port`
+                       #          in that order). If the reset port is also the
+                       #          open console port, Lab Agent temporarily
+                       #          releases and reopens the console while keeping
+                       #          its retained transcript and read cursors.
+                       #
+                       # auto   = nothing resets the board, and nothing needs to:
+                       #          the boot is the download's -- a UART download
+                       #          ends by running the new image, and opening the
+                       #          console can reset the board again. Say this
+                       #          when that boot really is guaranteed, because a
+                       #          harness that writes to the device is then
+                       #          trusted to speak without waiting for anything.
+                       #
+                       # manual = nothing resets the board, and nothing
+                       #          guarantees the boot either -- a person may have
+                       #          to press the button. Run from a terminal, the
+                       #          runner stops once the console is open and asks
+                       #          for that press. The gate is what makes a
+                       #          harness which *writes* to the device safe here:
+                       #          by the time it speaks, the boot is behind us.
+                       #          Answering "n" skips the test rather than
+                       #          failing it. `--no-confirm`, or no terminal at
+                       #          all (CI), skips the gate -- and then unity is
+                       #          refused before anything is flashed, because it
+                       #          sends its run command as its very first action
+                       #          and the boot that follows would wipe it.
+                       #          pytest needs no gate: the harness writes
+                       #          nothing itself, and a suite that reads before it
+                       #          writes is fine either way.
+                       #   - the press is a fallback, not a step: a run
+                       #     routinely passes without one, because the download
+                       #     already booted the board. When that holds for this
+                       #     bench, `auto` says the same thing without the asking.
+                       #   - so a pass does not prove anyone pressed anything.
+                       #   - jlink.wdt_script cannot run, so a watchdog is left
+                       #     armed.
+                       #   - a press that lands after this test releases the
+                       #     testbed emits its boot log into the next test's
+                       #     console.
+                       
+    # BOOT/download-mode control around flashing. Omitted means method auto,
+    # which leaves BOOT untouched. For method switch, the relay is turned on
+    # before an active reset (jlink, sftool or switch), held throughout flashing,
+    # and turned off afterwards, including on failure. With reset auto/manual,
+    # no active reset is issued here. Ensure the board enters download mode.
+    # This operation holds a level throughout flashing and has no duration field.
+    # Use a different channel from RESET when those signals are wired separately.
+    # boot:
+    #   method: switch     # auto | switch
+    #   switch: switch_01
+    #   channel: 1         # non-negative controller channel wired to BOOT
+
+    # Wake control for POST /testbed/{id}/wake. Omitted means method auto,
+    # which performs no hardware action. Method switch pulses the configured
+    # channel on, waits duration seconds, then turns it off, just like reset.
+    # The caller requests wake explicitly. This block does not schedule a wake
+    # automatically at boot or after flashing.
+    # wake:
+    #   method: switch     # auto | switch
+    #   switch: switch_01
+    #   channel: 2         # non-negative controller channel wired to WAKE
+    #   duration: 0.2      # non-negative pulse hold time, in seconds
+
+  # ---------------------------------------------------------------- 56x board
+  - id: eh-lb563_01
+    platform: eh-lb563
+    runner: local
+    console:
+      port: COM30
+    connections:
+      - fixture: spi_nand_flash
+    jlink:
+      serial: "63640316"
+    flash:
+      method: jlink

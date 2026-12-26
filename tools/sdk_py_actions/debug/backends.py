@@ -5,7 +5,7 @@
 ``--agent-url`` decides *who* touches the hardware, not what the command means.
 Each backend performs the same operations -- enumerate ports, open-check a
 board, capture a console, talk to a probe -- over its own channel: this machine
-through :mod:`lab_agent.transport`, or a Lab Agent through its ``/debug/*``
+through :mod:`lab.agent.transport`, or a Lab Agent through its ``/debug/*``
 routes and a debug lease.
 
 The capture loop and output formatting are not duplicated here; both backends

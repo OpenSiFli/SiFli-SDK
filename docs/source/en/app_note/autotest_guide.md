@@ -1,7 +1,7 @@
 # Automated Test Framework User Guide
 
 > For the design background, the layering model and the decision record, see
-> `tools/sdk_test/DESIGN.md` in the repository (not published with the documentation site).
+> `tools/lab/runner/DESIGN.md` in the repository (not published with the documentation site).
 > This document only covers **how to use** the framework.
 
 > **There are now examples you can actually run**: `example/test/unit_test/` (on-board Unity
@@ -12,14 +12,14 @@
 > the on-board unit tests run on it.
 > **Which projects are not in the tree yet, and which cases are red right now, is recorded only in
 > section 11** — not repeated here, so the two places cannot drift apart.
-> For the design boundary, see the table at the top of `tools/sdk_test/DESIGN.md`.
+> For the design boundary, see the table at the top of `tools/lab/runner/DESIGN.md`.
 
 ---
 
 ## 1. The Two Halves
 
 ```
-+-- SDK side (tools/sdk_test/, not bound to hardware) ---------------------+
++-- SDK side (tools/lab/runner/, not bound to hardware) -------------------+
 | testcase.yaml -> discovery -> matching -> build -> run -> logs + report  |
 | (instance, platform) pairs -> the Lab Agent                              |
 +--------------------------------------------------------------------------+
@@ -27,7 +27,7 @@
                                    v
                   +--------------------------------+
                   | Lab Agent (machine side)       |  holds the binding and the boards: serial / probe / relay
-                  | tools/lab_agent/               |  hands out one testbed at a time
+                  | tools/lab/agent/               |  hands out one testbed at a time
                   +--------------------------------+
                                    |
                               real board
@@ -61,10 +61,10 @@ sdk.py test plan -T example/get-started/hello_world \
 Run the framework's own tests (no hardware needed, and no Lab Agent either):
 
 ```bash
-python -m unittest discover -s tools/sdk_test/tests -p "test_*.py"
-python -m unittest discover -s tools/lab_agent/tests -p "test_*.py"
+python -m unittest discover -s tools/lab/runner/tests -p "test_*.py"
+python -m unittest discover -s tools/lab/agent/tests -p "test_*.py"
 # You can also collect them with pytest; the two are compatible
-python -m pytest tools/sdk_test/tests -v
+python -m pytest tools/lab/runner/tests -v
 ```
 
 ---
@@ -175,10 +175,10 @@ Two terminals.
 **Terminal A** — start the Lab Agent on the machine with the board plugged in:
 
 ```bash
-cp tools/lab_agent/examples/runner.local.yaml my-runner.yaml   # edit it following the comments
-python tools/lab_agent/runner.py -c my-runner.yaml --check     # validate the config first
-python tools/lab_agent/runner.py -c my-runner.yaml --list      # see which testbeds were recognised
-python tools/lab_agent/runner.py -c my-runner.yaml             # start the service
+cp tools/lab/agent/examples/runner.local.yaml my-runner.yaml   # edit it following the comments
+python tools/lab/agent/cli.py -c my-runner.yaml --check     # validate the config first
+python tools/lab/agent/cli.py -c my-runner.yaml --list      # see which testbeds were recognised
+python tools/lab/agent/cli.py -c my-runner.yaml             # start the service
 ```
 
 **Terminal B** — run the test cases. **The only two things you state are which platform to run on, and where
@@ -406,7 +406,7 @@ A `harness: pytest` suite has two layers of fixtures:
     it with `extra_configs: [CONFIG_LVGL_USING_AUTOTEST=y]`; a firmware that answers
     `command not found` produces a hint naming that symbol); `run_cmd`, `get_active_app` and
     `get_memory_info` only need the MSH console. `Widget`, `LvglCrashError` and `fnv1a_utf8`
-    are re-exported from `sdk_test.suite_helpers.ui`, so suites can import them from one place.
+    are re-exported from `lab.runner.suite_helpers.ui`, so suites can import them from one place.
 
   On a real board the fixture is backed by the firmware's `lv_autotest` agent (`ui_snap` /
   `ui_input`). On QEMU, frame capture uses the emulated panel (`screendump`) and touch uses the
@@ -428,7 +428,7 @@ A `harness: pytest` suite has two layers of fixtures:
   for fault/assertion banners: `.check_health()` raises `LvglCrashError` immediately, and
   `screenshot` / touch input / `wait_ready` check on entry (so `wait_for` and `wait_stable`
   fail fast when the firmware crashes instead of waiting out the timeout). Both return the same
-  image types, so comparison code (`sdk_test.suite_helpers.lvgl_image`, e.g. `region_diff`) is
+  image types, so comparison code (`lab.runner.suite_helpers.lvgl_image`, e.g. `region_diff`) is
   identical. `SIFLI_TEST_UI` selects the implementation: `firmware` (force the firmware
   `ui_snap` / `ui_input` path, e.g. to compare the same LVGL framebuffer data as a real board)
   or `qemu` (force the emulated panel / ft6146 path). When unset, a QEMU host session uses
@@ -479,7 +479,7 @@ tests:
       ...
 ```
 
-The full set of fields is defined by `tools/sdk_test/schema/testcase.schema.json`, which is **the single source of truth**:
+The full set of fields is defined by `tools/lab/runner/schema/testcase.schema.json`, which is **the single source of truth**:
 a wrong field name is rejected outright rather than silently ignored.
 
 **Both ways of writing it are supported.** `tests:` can be a list (each entry carrying its own `id`), or a
@@ -523,7 +523,7 @@ reads, see "A second console on the same DUT" in section 6).
 | `extra_configs` | Works. Temporarily turns Kconfig options on or off for this test build (`CONFIG_FOO=y` or `'# CONFIG_FOO is not set'`, quoted in YAML lists), overlaid after the example's own `proj.conf` so you do not have to edit the example just to test it. Can live in `common:` and works on paired cases too. |
 | `build_only` / `skip` | Work. `skip` is decided **before the build**, so it saves you a build. |
 | `dut` / `start_order` / `platform_sets` | Work for a paired test: several roles, each with its own project and platforms. Requires `harness: pytest`; see "Pairs: one test case, two wired boards" below. |
-| `min_flash` / `min_ram` / `slow` / `type` / `dut_client` | **Removed**: the schema no longer accepts them, so writing one is rejected outright. They used to be parsed and read by nothing. Why they went, and what they were for (resource limits, marking slow cases), is recorded in the TODO section of `tools/sdk_test/DESIGN.md`. |
+| `min_flash` / `min_ram` / `slow` / `type` / `dut_client` | **Removed**: the schema no longer accepts them, so writing one is rejected outright. They used to be parsed and read by nothing. Why they went, and what they were for (resource limits, marking slow cases), is recorded in the TODO section of `tools/lab/runner/DESIGN.md`. |
 | `harness: shell` | Legal in the schema but **not implemented**; selecting it raises an error rather than passing silently. |
 
 ### `project_dir`: the test case and the project are not at the same level
@@ -687,7 +687,7 @@ Two things to remember:
 > is printed once, and before the prompt; and the prompt's text in turn follows the build configuration.
 > Send the command too early and it is lost, and the symptom is `no Unity summary line found`, which looks
 > like broken firmware. Handing the decision to the firmware makes that timing problem go away. For the full
-> argument, see `tools/sdk_test/DESIGN.md`.
+> argument, see `tools/lab/runner/DESIGN.md`.
 
 #### `prompt` / `cmd` are needed only when the firmware waits for a command
 
@@ -901,8 +901,8 @@ and usage live in its own `README.md`.
 
 **The protocol.** Host and firmware speak a line protocol (`peer info`, `peer req <id> <op> ...`; the device answers
 `@info` / `@ok` / `@err` / `@evt`), so a response is matched by request id rather than by scraping ulog text. The host
-side lives in `tools/sdk_test/instruments/`; the command set, the rules and the host API are in
-[`tools/sdk_test/BT_PEER_DESIGN.md`](../../../../tools/sdk_test/BT_PEER_DESIGN.md).
+side lives in `tools/lab/runner/instruments/`; the command set, the rules and the host API are in
+[`tools/lab/runner/BT_PEER_DESIGN.md`](../../../../tools/lab/runner/BT_PEER_DESIGN.md).
 The Wi-Fi side shares that wire format; its ops are `ap.start` (`ssid=` / `key=` / `mac=` / `ch=`),
 `ap.stop`, `ap.status` and `state.reset`. What changes between instruments is the project, not the mechanism.
 
@@ -991,7 +991,7 @@ that is a missing declaration, not a failed test.
 > **Known trap, not yet fixed:** the harness records the pytest exit code as the verdict, and a skip exits 0, so the
 > run above is reported as **PASS**. A suite that never really ran its assertions can therefore look green. The
 > planned fix (strict mode: any skip becomes a failure when the framework drives the run; a manual `pytest` still
-> skips) is a TODO in [`tools/sdk_test/DESIGN.md`](../../../../tools/sdk_test/DESIGN.md), section "TODO：pytest 的 skip
+> skips) is a TODO in [`tools/lab/runner/DESIGN.md`](../../../../tools/lab/runner/DESIGN.md), section "TODO：pytest 的 skip
 > 不是 PASS". Until then, do not use `skip` to mean "not verified".
 
 **The instrument's log is kept too.** When the case ends, the runner reads back every instrument console the test
@@ -1082,7 +1082,7 @@ D+ never drops, so Windows keeps the old address and configuration: PnP still li
 succeeds, yet `SetCommState` fails with `WinError 31` on every attempt. Device-class cases therefore need one
 host-visible re-enumeration before they run. The verified sequence is: unplug the DUT's USB data cable, start
 `sdk.py test run`, and plug the cable back during the enumeration wait window. Automatic re-enumeration (an
-elevated device restart, a switchable hub/VBUS, a `--reuse` mode) is a TODO; see `tools/sdk_test/DESIGN.md`,
+elevated device restart, a switchable hub/VBUS, a `--reuse` mode) is a TODO; see `tools/lab/runner/DESIGN.md`,
 section "TODO：烧录/复位后的主机可见重枚举".
 
 **Full contract.** The HTTP endpoints, error codes, client API and the per-example check points are in
@@ -1114,7 +1114,7 @@ A name is unique within the testbed and may not be `dut` (the main console's res
 name). A named console on a port already used by the main console or another named console is
 refused when the binding loads: two readers on one serial port split or drop bytes, so that is
 an error rather than a race.
-`python tools/lab_agent/runner.py -c <file> --list` shows the result as
+`python tools/lab/agent/cli.py -c <file> --list` shows the result as
 `consoles   : lcpu=COM7@1000000`.
 
 **The test case.** Declare what the suite needs. This is a requirement, not wiring, so it names
@@ -1221,7 +1221,7 @@ raw float32 microamp series and `m.save_csv(path)` writes the 1 ms means.
 
 `m.save_ppk2(path)` writes the full-rate capture as a Nordic Power Profiler session file
 (the app's `.ppk2` format), so the waveform opens in the app directly. A capture already
-saved as CSV can be rewritten with `convert_csv_to_ppk2(src, dst)` from `sdk_test.ppk2_file`;
+saved as CSV can be rewritten with `convert_csv_to_ppk2(src, dst)` from `lab.runner.ppk2_file`;
 because `save_csv` stores 1 ms means, that session is a 1 kS/s capture, not the full-rate
 waveform. The CSV's period must map to a rate the app can replay (1/10/100/1k/10k/100k S/s);
 `save_csv`'s default 1 ms gives 1 kS/s.
@@ -1294,7 +1294,7 @@ The `lvgl` fixture is loaded automatically by the framework (no `conftest.py` ne
 
 ```python
 import os
-from sdk_test.suite_helpers.lvgl_image import is_blank_or_solid, region_diff
+from lab.runner.suite_helpers.lvgl_image import is_blank_or_solid, region_diff
 
 def test_button_switches_page(lvgl):
     lvgl.wait_ready(timeout=15)
@@ -1313,7 +1313,7 @@ def test_button_switches_page(lvgl):
     assert region_diff(before, after, roi=label) > 0.02
 ```
 
-Beyond tapping a button and taking a screenshot, the helper covers the other everyday UI checks as well (see `tools/sdk_test/suite_helpers/lvgl.py` and `lvgl_image.py` for parameter details):
+Beyond tapping a button and taking a screenshot, the helper covers the other everyday UI checks as well (see `tools/lab/runner/suite_helpers/lvgl.py` and `lvgl_image.py` for parameter details):
 
 - **More than single taps**: Double-taps, long-presses, swipes/drags with configurable duration and step count, simulated LVGL keypad events, and rotary-encoder steps are all supported. You can pass a queried widget directly to a tap call (it taps the widget's visible center automatically) instead of hard-coding pixel coordinates.
 - **Widget queries only return what is actually on screen**: Filter widgets by type, text, or checked/focused state; items scrolled off-screen in a list are excluded automatically, while popups and keyboards floating on the top layer are included.
@@ -1323,7 +1323,7 @@ Beyond tapping a button and taking a screenshot, the helper covers the other eve
 
 - **No manual rotation math**: Widget bounds and touch coordinates always use upright screen coordinates — the firmware handles display rotation internally. When widget text exceeds the 32-byte inline limit, exact `text="..."` lookup still matches the full string via length and hash, whereas substring or regex filters only see the inline prefix.
 - **Crashes fail on the spot**: As soon as an assertion failure, hardware fault, or watchdog reset appears on the console, the test fails immediately instead of waiting out the full timeout.
-- **Release the wake lock when testing sleep**: To prevent idle sleep from shutting down the UART and timing out subsequent test commands, turning on the test switch blocks deep sleep by default. If a test case specifically verifies sleep behaviour, run `lvgl.run_cmd("ui_input pm 0")` first to release it. (Paired two-board runs have no single `lvgl` fixture; import `LvglSession` from `sdk_test.suite_helpers.lvgl` and wrap the target role with `LvglSession(dut["<role>"])` instead.)
+- **Release the wake lock when testing sleep**: To prevent idle sleep from shutting down the UART and timing out subsequent test commands, turning on the test switch blocks deep sleep by default. If a test case specifically verifies sleep behaviour, run `lvgl.run_cmd("ui_input pm 0")` first to release it. (Paired two-board runs have no single `lvgl` fixture; import `LvglSession` from `lab.runner.suite_helpers.lvgl` and wrap the target role with `LvglSession(dut["<role>"])` instead.)
 
 ### Logic analyzer (`logic_analyzer`) {#logic-analyzer}
 
@@ -1685,7 +1685,7 @@ values written are readable afterwards, so a case asserts the **exact word** ins
    gets printed is `msh >` while the default was pinned to the cwd spelling and could never match. The symptom
    reads as "a slow device": the command does not go out until the timeout expires, which does not look like a
    pattern that never matched. Measured on this project: 132.5 s per instance → 13.8 s, run total 265 s → 27 s.
-   The fix went into the framework, not the test case: `DEFAULT_PROMPT` in `tools/sdk_test/harness/unity.py`
+   The fix went into the framework, not the test case: `DEFAULT_PROMPT` in `tools/lab/runner/harness/unity.py`
    now accepts `msh [^>\n]*>`, which takes both spellings (`msh ` alone, or a `>` further down the log, does
    not), so this project needs no `harness_config.prompt` at all — that is a property of one carrier and does
    not belong in a test case file.
@@ -1915,12 +1915,12 @@ table marks which, so copying it will not go wrong.
 | `pairs[]` | **agent** | `{id, members, link}`. Exactly two members, both declared in `testbed:`, both on the same runner; a board may be in one pair. `link` is recorded only. Allocation matches the members to a paired case's roles |
 | `runner:` (top level) | **agent only** | Machine-level settings (listen address, poll interval, buffer cap, probe path; when `jlink_exe` is omitted, standard SEGGER install locations on Windows, macOS, and Linux are searched alongside `PATH`). **The SDK side never reads them** |
 
-> **One file, one reader**: `python tools/lab_agent/runner.py -c <f>` reads all of it — both the `testbed:`
+> **One file, one reader**: `python tools/lab/agent/cli.py -c <f>` reads all of it — both the `testbed:`
 > part and the machine-level `runner:` block. So one file serves as both the lab's hardware map and that
 > machine's runner config. **Do not commit real COM ports.**
 
 The sub-keys of `jlink:` / `flash:` / `reset:` are in the annotated template
-`tools/lab_agent/examples/runner.local.yaml` — that one is written for people to copy from.
+`tools/lab/agent/examples/runner.local.yaml` — that one is written for people to copy from.
 
 ### Four reset modes: `jlink` / `sftool` / `auto` / `manual`
 
@@ -2017,8 +2017,8 @@ the same. Not finding the prompt is not a failure: the command is sent anyway an
 - **Pressing late pollutes the next test case**: press after the previous case has `release`d and the boot log lands in the buffer
   the next case has just opened — a probe reset does not have this problem.
 
-Templates: `tools/sdk_test/examples/binding.local.yaml` (the hardware map)
-and `tools/lab_agent/examples/runner.local.yaml` (the machine side, with an extra global `runner:` block).
+Templates: `tools/lab/runner/examples/binding.local.yaml` (the hardware map)
+and `tools/lab/agent/examples/runner.local.yaml` (the machine side, with an extra global `runner:` block).
 **Do not commit real COM ports.**
 
 ---
@@ -2072,7 +2072,7 @@ Three pieces of data, three responsibilities:
 | Data | Written in | Written by | Secret |
 |---|---|---|---|
 | What this lab can offer | binding (outside the repo) | the lab | no |
-| Which options a fixture type has, and where each comes from | `tools/sdk_test/fixture_types.yaml` | framework maintainers (reviewed with the code) | no |
+| Which options a fixture type has, and where each comes from | `tools/lab/runner/fixture_types.yaml` | framework maintainers (reviewed with the code) | no |
 | The actual AP parameters and secret values | `params.yaml` (outside the repo) | the lab / the user | `psk` and anything marked `secret` |
 
 Only one type is parameterized today: `wifi_ap` (`ssid` is required; `security` is one of
@@ -2218,7 +2218,7 @@ or the agent to redact at the source.
 
 **Discovering fixture vocabulary and pre-checking a lab**:
 
-- **The type catalogue** lives in the repository (`tools/sdk_test/fixture_types.yaml`) and answers
+- **The type catalogue** lives in the repository (`tools/lab/runner/fixture_types.yaml`) and answers
   "which names and capability tokens may I write":
 
   ```bash
@@ -2254,7 +2254,7 @@ or the agent to redact at the source.
 > and verification basis. A fixture expresses capability only (what is wired on this board); it does not
 > carry data.
 >
-> **P2 is not implemented**: `assets:` in `testcase.yaml`, `tools/sdk_test/assets.yaml`, the pytest
+> **P2 is not implemented**: `assets:` in `testcase.yaml`, `tools/lab/runner/assets.yaml`, the pytest
 > `asset("name")` fixture and `sdk.py test assets list|fetch|verify|add` are all unavailable today
 > (`assets:` is rejected by the schema). Storage layout, sensitive vectors and verification rules are in
 > [`docs/design/test_data_and_secrets.md`](../../../../docs/design/test_data_and_secrets.md) section 8.
@@ -2287,7 +2287,7 @@ stays in **every** clone forever, and deleting it afterwards does not help.
 
 - `Cannot reach the Lab Agent` → terminal A was not started, or `--agent-url` is wrong.
 - `every testbed matching the request is busy` → somebody is holding it; the Lab Agent's own
-  `python tools/lab_agent/runner.py -c <cfg> --list` marks which testbeds are busy.
+  `python tools/lab/agent/cli.py -c <cfg> --list` marks which testbeds are busy.
 - `missing fixture(s) [...] (testbed offers: ...)` → this lab does not have what the test case needs;
   both sides are listed in the message, so compare them directly.
 - A build failure is recorded as an ERROR for that test case and does **not** abort the whole round — so one round shows you every problem at once.

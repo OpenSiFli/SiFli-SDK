@@ -1,6 +1,6 @@
 # 自动化测试框架使用指南
 
-> 设计背景、分层模型与决策记录见仓库内 `tools/sdk_test/DESIGN.md`（不随文档站发布）。
+> 设计背景、分层模型与决策记录见仓库内 `tools/lab/runner/DESIGN.md`（不随文档站发布）。
 > 本文只讲**怎么用**。
 
 > **可以照着跑的示例现在有了**：`example/test/unit_test/`（板上 Unity 单测）与
@@ -9,14 +9,14 @@
 > 第 4 节的 QEMU 载体（`customer/boards/qemu_*`、`rtos/rtthread/bsp/sifli/drivers_qemu/`、
 > `tools/qemu/`、`example/qemu/`）已在树里，板上单测可以在上面跑。
 > **哪些工程还没进树、哪些用例现在还红着，只记在第 11 节**——这里不复述，免得两处各自过时。
-> 设计边界见 `tools/sdk_test/DESIGN.md` 开头那张表。
+> 设计边界见 `tools/lab/runner/DESIGN.md` 开头那张表。
 
 ---
 
 ## 1. 它由哪两半组成
 
 ```
-+-- SDK 侧（tools/sdk_test/，不绑定硬件） ---------------------------+
++-- SDK 侧（tools/lab/runner/，不绑定硬件） -------------------------+
 | testcase.yaml -> 发现 -> 匹配 -> 构建 -> 执行 -> 日志 + 报告       |
 | （用例，平台）-> 交给 Lab Agent                                    |
 +--------------------------------------------------------------------+
@@ -24,7 +24,7 @@
                                    v
                   +--------------------------------+
                   | Lab Agent（机器侧）            |  持有 binding 与板子：串口 / 探针 / 继电器
-                  | tools/lab_agent/               |  一次只发放一个 testbed
+                  | tools/lab/agent/               |  一次只发放一个 testbed
                   +--------------------------------+
                                    |
                              真实板卡
@@ -58,10 +58,10 @@ sdk.py test plan -T example/get-started/hello_world \
 跑框架自己的测试（不需要硬件，也不需要 Lab Agent）：
 
 ```bash
-python -m unittest discover -s tools/sdk_test/tests -p "test_*.py"
-python -m unittest discover -s tools/lab_agent/tests -p "test_*.py"
+python -m unittest discover -s tools/lab/runner/tests -p "test_*.py"
+python -m unittest discover -s tools/lab/agent/tests -p "test_*.py"
 # 也可以用 pytest 收集，两者兼容
-python -m pytest tools/sdk_test/tests -v
+python -m pytest tools/lab/runner/tests -v
 ```
 
 ---
@@ -172,10 +172,10 @@ test-out/                        ← --outdir，默认落在你执行 sdk.py 的
 **终端 A** —— 在插着板子的机器上起 Lab Agent：
 
 ```bash
-cp tools/lab_agent/examples/runner.local.yaml my-runner.yaml   # 照着注释改
-python tools/lab_agent/runner.py -c my-runner.yaml --check     # 先校验配置
-python tools/lab_agent/runner.py -c my-runner.yaml --list      # 看识别到哪些 testbed
-python tools/lab_agent/runner.py -c my-runner.yaml             # 起服务
+cp tools/lab/agent/examples/runner.local.yaml my-runner.yaml   # 照着注释改
+python tools/lab/agent/cli.py -c my-runner.yaml --check     # 先校验配置
+python tools/lab/agent/cli.py -c my-runner.yaml --list      # 看识别到哪些 testbed
+python tools/lab/agent/cli.py -c my-runner.yaml             # 起服务
 ```
 
 **终端 B** —— 跑用例。**你只要说清"跑在哪个平台上"，以及 agent 在哪**：
@@ -387,7 +387,7 @@ sdk.py test run -T example/multimedia/lvgl/lvgl_v8_examples --backend qemu_syste
     固件开启 `CONFIG_LVGL_USING_AUTOTEST=y`（用例用 `extra_configs: [CONFIG_LVGL_USING_AUTOTEST=y]`
     打开；固件回 `command not found` 时错误信息会提示该配置项）；`run_cmd`、`get_active_app`、
     `get_memory_info` 只需要 MSH 串口控制台。`Widget`、`LvglCrashError`、`fnv1a_utf8` 也从
-    `sdk_test.suite_helpers.ui` 重导出，脚本可以只从一个模块导入。
+    `lab.runner.suite_helpers.ui` 重导出，脚本可以只从一个模块导入。
 
   真板侧走后端固件里的 `lv_autotest` agent（`ui_snap` / `ui_input`）。QEMU 侧截图走仿真面板
   （`screendump`）、触摸走 ft6146 触摸模型，上述固件控制台能力经 DUT 串口会话；板级物理键
@@ -445,7 +445,7 @@ tests:
       ...
 ```
 
-字段全集以 `tools/sdk_test/schema/testcase.schema.json` 为准，**它是唯一真源**：
+字段全集以 `tools/lab/runner/schema/testcase.schema.json` 为准，**它是唯一真源**：
 写错字段名会被直接拒绝，不会静默忽略。
 
 **两种写法都支持。** `tests:` 可以是列表（每条自带 `id`），也可以是映射（**键就是 id**）：
@@ -488,7 +488,7 @@ tests:
 | `extra_configs` | 生效。给这次测试构建临时打开或关掉几个 Kconfig 开关（如 `CONFIG_FOO=y` 或 `'# CONFIG_FOO is not set'`，YAML 列表里带 `#` 需加引号），叠加在例程自己的 `proj.conf` 之后，不用为了跑测试去改例程配置。可写在 `common:` 里，成对用例也支持。 |
 | `build_only` / `skip` | 生效。`skip` 在**构建之前**判断，所以能省掉一次构建。 |
 | `dut` / `start_order` / `platform_sets` | 对测用例生效：一条用例声明多个 role，各自有自己的工程与平台。只允许 `harness: pytest`，见下文「成对用例」。 |
-| `min_flash` / `min_ram` / `slow` / `type` / `dut_client` | **已移除**：schema 不再接受，写了会被直接拒绝。它们曾经是"被解析、但没有代码读"的字段。删掉的理由、以及它们原本要做什么（资源上限、慢用例标记），记在 `tools/sdk_test/DESIGN.md` 的 TODO 一节 |
+| `min_flash` / `min_ram` / `slow` / `type` / `dut_client` | **已移除**：schema 不再接受，写了会被直接拒绝。它们曾经是"被解析、但没有代码读"的字段。删掉的理由、以及它们原本要做什么（资源上限、慢用例标记），记在 `tools/lab/runner/DESIGN.md` 的 TODO 一节 |
 | `harness: shell` | schema 合法但**未实现**，选中会报错，不会静默通过。 |
 
 ### `project_dir`：testcase 与工程不在同一层
@@ -643,7 +643,7 @@ tests:
 > **为什么不让宿主发 `unity_run`**：没有可靠的时刻可发——启动 banner 只打印一次、
 > 且在提示符之前；提示符的文本又跟着构建设置走。命令发早了就丢，症状是报
 > `no Unity summary line found`，看起来像固件坏了。把决定交给固件，这个时机问题就
-> 不存在了。完整论证见 `tools/sdk_test/DESIGN.md`。
+> 不存在了。完整论证见 `tools/lab/runner/DESIGN.md`。
 
 #### 固件等命令时才需要 `prompt` / `cmd`
 
@@ -845,8 +845,8 @@ python tools/sdk.py test run -T tests/drivers/camera/camera_framework -t camera_
 
 **协议。** 宿主与固件之间是一套行协议（`peer info`、`peer req <id> <op> ...`；设备回
 `@info` / `@ok` / `@err` / `@evt`），响应按请求 id 配对，不再靠抓 ulog 文本。宿主实现位于
-`tools/sdk_test/instruments/`；命令集、规则与宿主 API 见
-[`tools/sdk_test/BT_PEER_DESIGN.md`](../../../../tools/sdk_test/BT_PEER_DESIGN.md)。
+`tools/lab/runner/instruments/`；命令集、规则与宿主 API 见
+[`tools/lab/runner/BT_PEER_DESIGN.md`](../../../../tools/lab/runner/BT_PEER_DESIGN.md)。
 Wi-Fi 一侧共用同一套线上格式，操作是 `ap.start`（`ssid=` / `key=` / `mac=` / `ch=`）、
 `ap.stop`、`ap.status`、`state.reset`。两套命令都靠同一份宿主层解析，所以换的是一个工程，
 不是一套新机制。
@@ -928,7 +928,7 @@ SPP 连接前必须先配对）在 `example/test/bt_peer/README.md`。
 > **已知陷阱，尚未修复：** harness 以 pytest 子进程的退出码作为判据，而 skip 的退出码是 0，
 > 所以上面的运行会被记为 **PASS**。一条从未真正执行断言的用例也可能显示为绿。计划中的修复
 > （严格模式：框架驱动的运行中任何 skip 都转成失败；手工跑 pytest 仍可 skip）是
-> [`tools/sdk_test/DESIGN.md`](../../../../tools/sdk_test/DESIGN.md) 里“TODO：pytest 的 skip 不是 PASS”
+> [`tools/lab/runner/DESIGN.md`](../../../../tools/lab/runner/DESIGN.md) 里“TODO：pytest 的 skip 不是 PASS”
 > 一节。在修复前，不要用 `skip` 表示“未验证”。
 
 **仪表的日志也会留下。** 用例结束时，runner 会在释放 testbed 之前把测试打开过的每个仪表控制台读回来，
@@ -1012,7 +1012,7 @@ def test_msc_readme(usb_host):
 **实验台约束：烧录或复位不是主机可见的断开。** SoC 重新初始化了 USB 栈，但 D+ 不掉电，Windows 仍用旧地址和
 旧配置：PnP 里设备还在、`CreateFile` 也成功，可 `SetCommState` 每次都报 `WinError 31`。所以设备类用例运行前
 需要一次主机可见的重枚举。已验证的流程是：先拔掉 DUT 的 USB 数据线，启动 `sdk.py test run`，在枚举等待窗口内
-把线插回。自动重枚举（提权重启设备、可控 hub/VBUS、`--reuse` 模式）仍是 TODO，见 `tools/sdk_test/DESIGN.md`
+把线插回。自动重枚举（提权重启设备、可控 hub/VBUS、`--reuse` 模式）仍是 TODO，见 `tools/lab/runner/DESIGN.md`
 的“TODO：烧录/复位后的主机可见重枚举”一节。
 
 **完整契约。** HTTP 端点、错误码、客户端 API 与每个例程的检查点见
@@ -1041,7 +1041,7 @@ testbed:
 名字在 testbed 内唯一，且不能叫 `dut`（主 console 保留的 stream 名）。命名 console 用了主
 console 或另一路命名 console 已占的端口时，binding 加载就会拒绝：两个读者抢一个串口会拆包
 或丢字节，所以这是错误，不是竞态。
-`python tools/lab_agent/runner.py -c <文件> --list` 会把它显示为
+`python tools/lab/agent/cli.py -c <文件> --list` 会把它显示为
 `consoles   : lcpu=COM7@1000000`。
 
 **testcase。** 声明用例需要什么。它是**需求**，不是接线，所以只写角色、永远不写端口：
@@ -1135,7 +1135,7 @@ def test_advertising_current(dut, ppk2):
 `m.save_csv(path)` 写出 1 ms 均值。
 
 `m.save_ppk2(path)` 把全速采样写成 Nordic Power Profiler 的 `.ppk2` 会话文件，可直接在
-App 里打开波形。已经存成 CSV 的采集可以用 `sdk_test.ppk2_file` 里的
+App 里打开波形。已经存成 CSV 的采集可以用 `lab.runner.ppk2_file` 里的
 `convert_csv_to_ppk2(src, dst)` 转成会话文件；由于 `save_csv` 写的是 1 ms 均值，转出的
 会话是 1 kS/s，而不是全速波形。CSV 的采样周期必须对应 App 支持的采样率
 （1/10/100/1k/10k/100k S/s）；`save_csv` 默认的 1 ms 得到 1 kS/s。
@@ -1199,7 +1199,7 @@ tests:
 
 ```python
 import os
-from sdk_test.suite_helpers.lvgl_image import is_blank_or_solid, region_diff
+from lab.runner.suite_helpers.lvgl_image import is_blank_or_solid, region_diff
 
 def test_button_switches_page(lvgl):
     lvgl.wait_ready(timeout=15)
@@ -1218,7 +1218,7 @@ def test_button_switches_page(lvgl):
     assert region_diff(before, after, roi=label) > 0.02
 ```
 
-除了上面的单击和截图，它还能覆盖界面测试里常见的几类操作（具体参数直接看 `tools/sdk_test/suite_helpers/lvgl.py` 与 `lvgl_image.py`）：
+除了上面的单击和截图，它还能覆盖界面测试里常见的几类操作（具体参数直接看 `tools/lab/runner/suite_helpers/lvgl.py` 与 `lvgl_image.py`）：
 
 - **输入不止能点按钮**：除了单击，还支持双击、长按、按设定时长和步数滑屏拖拽，以及模拟实体按键和旋钮正反转。点按时可以直接把刚查出来的控件传进去（自动点它的可见中心），不必手写死坐标。
 - **查控件只看真正露在屏幕上的部分**：可以按控件类型、文字、选中或焦点状态来找；列表里滚出屏幕外的项会自动剔除，浮在顶层的弹窗和键盘也能一起查到。
@@ -1228,7 +1228,7 @@ def test_button_switches_page(lvgl):
 
 - **不用自己算屏幕旋转**：查出来的控件位置和点按坐标一律按正方向屏幕看，横竖屏转换由固件内部处理；当控件文本超过 32 字节行内回传上限时，`text="..."` 精确匹配仍能通过长度与哈希核对完整全文，子串或正则筛选则只看行内前缀。
 - **固件一崩当场停**：运行中串口只要打出断言失败、硬件异常或看门狗复位，用例立刻判败退出，不用等满超时再去翻日志。
-- **专测休眠的用例要先松开唤醒锁**：为了防止板子空闲睡着后关掉串口、导致后续测试命令发不进去，开启测试开关后默认会挡住深睡；如果用例本身就是要测休眠，先发一句 `lvgl.run_cmd("ui_input pm 0")` 放开即可。（两块板成对测试时没有单一的 `lvgl` fixture，从 `sdk_test.suite_helpers.lvgl` 导入 `LvglSession`，对目标角色单独构造 `LvglSession(dut["<role>"])` 即可。）
+- **专测休眠的用例要先松开唤醒锁**：为了防止板子空闲睡着后关掉串口、导致后续测试命令发不进去，开启测试开关后默认会挡住深睡；如果用例本身就是要测休眠，先发一句 `lvgl.run_cmd("ui_input pm 0")` 放开即可。（两块板成对测试时没有单一的 `lvgl` fixture，从 `lab.runner.suite_helpers.lvgl` 导入 `LvglSession`，对目标角色单独构造 `LvglSession(dut["<role>"])` 即可。）
 
 ### 逻辑分析仪（`logic_analyzer`） {#logic-analyzer}
 
@@ -1551,7 +1551,7 @@ sdk.py test run -T example/test/hal_real     # 不要硬件、不要 Lab Agent�
    打开时才出现——QEMU 板的 `board.conf` 把它关了，所以打印出来的是 `msh >`，而默认写死的
    是带 cwd 的那种拼法，永远匹配不上。症状读起来像"设备慢"：命令直到超时才发出去，不像模式
    没匹配上。本工程实测 132.5 s/实例 → 13.8 s/实例，整轮 265 s → 27 s。修在框架里、不在用例里：
-   `tools/sdk_test/harness/unity.py` 的 `DEFAULT_PROMPT` 现在认 `msh [^>\n]*>`，两种拼法都对
+   `tools/lab/runner/harness/unity.py` 的 `DEFAULT_PROMPT` 现在认 `msh [^>\n]*>`，两种拼法都对
    （光有 `msh `、或日志里更远处的 `>` 不算），因此这个工程不需要写 `harness_config.prompt`
    ——那是某个载体的特征，不该落到用例文件里。
 
@@ -1774,12 +1774,12 @@ Lab Agent 自己的设置（探针序列号、烧录方式）也写在这个文�
 | `pairs[]` | **agent** | `{id, members, link}`。恰好两个成员，都必须在 `testbed:` 里声明、在同一台 runner 上；一块板只能属于一个组。`link` 只记录；分配时把成员匹配到成对用例的 role |
 | `runner:`（顶层） | **只有 agent** | 机器级设置（监听地址、轮询间隔、缓冲上限、探针路径；不填 `jlink_exe` 时会按 Windows / macOS / Linux 默认安装目录与 `PATH` 自动查找）。**SDK 侧从不读它们** |
 
-> **一份文件一个读者**：`python tools/lab_agent/runner.py -c <f>` 读它的全部——
+> **一份文件一个读者**：`python tools/lab/agent/cli.py -c <f>` 读它的全部——
 > `testbed:` 那部分和机器级的 `runner:` 块都读。所以同一份文件既是这个 lab 的硬件
 > 映射、也是那台机器的 runner 配置。**真实的 COM 口不要提交进仓库。**
 
 `jlink:` / `flash:` / `reset:` 各有哪些子键，见带注释的模板
-`tools/lab_agent/examples/runner.local.yaml`——那份就是给人照着抄的。
+`tools/lab/agent/examples/runner.local.yaml`——那份就是给人照着抄的。
 
 ### 四种复位模式：`jlink` / `sftool` / `auto` / `manual`
 
@@ -1871,8 +1871,8 @@ waiting for the board to boot; press its RESET button if nothing appears (60s)
 - **按晚了会污染下一个用例**：在上一个用例 `release` 之后才按，启动日志会落在
   下一个用例刚打开的缓冲里——探针复位不会有这个问题。
 
-模板：`tools/sdk_test/examples/binding.local.yaml`（硬件映射）
-和 `tools/lab_agent/examples/runner.local.yaml`（机器侧，多了 `runner:` 全局块）。
+模板：`tools/lab/runner/examples/binding.local.yaml`（硬件映射）
+和 `tools/lab/agent/examples/runner.local.yaml`（机器侧，多了 `runner:` 全局块）。
 **真实的 COM 口不要提交。**
 
 ---
@@ -1926,7 +1926,7 @@ test:
 | 数据 | 写在哪 | 谁写 | 是否秘密 |
 |---|---|---|---|
 | 这个 lab 有什么能力 | binding（仓库外） | 实验室 | 否 |
-| fixture 类型有哪些选项、从哪取 | `tools/sdk_test/fixture_types.yaml` | 框架维护者（随代码评审） | 否 |
+| fixture 类型有哪些选项、从哪取 | `tools/lab/runner/fixture_types.yaml` | 框架维护者（随代码评审） | 否 |
 | 实际的 AP 参数与秘密值 | `params.yaml`（仓库外） | 实验室 / 使用者 | `psk` 等标了 `secret` 的值 |
 
 目前只有 `wifi_ap` 是参数化的类型（`ssid` 必填；`security` 取 `open`/`wpa2`/`wpa3`，默认 `wpa2`；
@@ -2063,7 +2063,7 @@ host 侧产物（`device.log`、`runner.log`、`<fixture>.log`、`sifli.json`、
 
 **fixture 词汇怎么查、怎么预检**：
 
-- **类型目录**在仓库里（`tools/sdk_test/fixture_types.yaml`），回答"能写哪些名字、能力 token 有哪些"：
+- **类型目录**在仓库里（`tools/lab/runner/fixture_types.yaml`），回答"能写哪些名字、能力 token 有哪些"：
 
   ```bash
   sdk.py test fixtures types
@@ -2093,7 +2093,7 @@ host 侧产物（`device.log`、`runner.log`、`<fixture>.log`、`sifli.json`、
 > 本地按 `sha256` 内容寻址的目录既是缓存也是校验基准。fixture 只表达能力（这块板接了什么），
 > 不承载数据。
 >
-> **P2 尚未实现**：`testcase.yaml` 的 `assets:`、`tools/sdk_test/assets.yaml`、pytest 的
+> **P2 尚未实现**：`testcase.yaml` 的 `assets:`、`tools/lab/runner/assets.yaml`、pytest 的
 > `asset("name")`、`sdk.py test assets list|fetch|verify|add` 目前都不可用（`assets:` 会被 schema 拒绝）。
 > 存储布局、敏感向量与校验规则见
 > [`docs/design/test_data_and_secrets.md`](../../../../docs/design/test_data_and_secrets.md) §8。
@@ -2126,7 +2126,7 @@ host 侧产物（`device.log`、`runner.log`、`<fixture>.log`、`sifli.json`、
 
 - `Cannot reach the Lab Agent` → 终端 A 没起，或 `--agent-url` 不对。
 - `every testbed matching the request is busy` → 有人占着；Lab Agent 自己的
-  `python tools/lab_agent/runner.py -c <cfg> --list` 会标出哪些 testbed 正忙。
+  `python tools/lab/agent/cli.py -c <cfg> --list` 会标出哪些 testbed 正忙。
 - `missing fixture(s) [...] (testbed offers: ...)` → 用例要的能力这个 lab 没有，
   信息里两侧都列了，直接对。
 - 构建失败被记为该用例的 ERROR，**不会**中断整轮——所以一轮跑完能一次看到所有问题。

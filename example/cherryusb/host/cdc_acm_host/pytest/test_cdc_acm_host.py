@@ -20,7 +20,7 @@ its ``expect`` cursor only moves forward.
 
 from __future__ import annotations
 
-from sdk_test.suite_helpers import cherryusb
+from lab.runner.suite_helpers import cherryusb
 
 #: ``src/main.c:81``; printed once, about 2 s after boot, with no retry.
 NO_DEVICE = r"ttyACM0 not found!"

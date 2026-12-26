@@ -56,7 +56,7 @@
 #     observed; only the boot test's print order is assumed (it is a single
 #     non-blocking block in `main`).
 #   * the HID `protocol` the host reports is the boot protocol *inferred* from
-#     the top-level collection usage (`tools/lab_agent/usb_host/windows.py`,
+#     the top-level collection usage (`tools/lab/agent/usb_host/windows.py`,
 #     `infer_hid_protocol`), not the descriptor's bInterfaceProtocol. The
 #     firmware descriptor carries 1 (`src/main.c`), while a usage 1/2 mouse
 #     collection is reported as 2. The assertion follows the reported value;

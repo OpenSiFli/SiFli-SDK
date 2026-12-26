@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Lazy access to the shared hardware transports.
 
-Every import of :mod:`lab_agent` happens inside a function. ``sdk.py`` treats a
+Every import of :mod:`lab.agent` happens inside a function. ``sdk.py`` treats a
 builtin extension that fails to import as fatal for the whole CLI, and this
 package is loaded on every ``sdk.py`` invocation whether or not the user asked
 for ``debug``. Keeping the hardware layer out of import time means a broken
@@ -23,14 +23,14 @@ def open_serial(
     rts: Optional[bool] = None,
 ) -> Any:
     """Open ``port`` through the shared serial transport."""
-    from lab_agent.transport.serial import SerialTransport
+    from lab.agent.transport.serial import SerialTransport
 
     return SerialTransport(port, baud=baud, dtr=dtr, rts=rts)
 
 
 def serial_port_list() -> List[Any]:
     """Enumerate serial ports through the shared transport module."""
-    from lab_agent.transport.serial import list_ports
+    from lab.agent.transport.serial import list_ports
 
     return list_ports()
 
@@ -43,7 +43,7 @@ def jlink_transport(
     serial: Optional[str] = None,
 ) -> Any:
     """Build a J-Link transport against one probe."""
-    from lab_agent.transport.jlink import JLinkTransport
+    from lab.agent.transport.jlink import JLinkTransport
 
     return JLinkTransport(
         device=device,
@@ -56,7 +56,7 @@ def jlink_transport(
 
 def resolve_jlink(explicit: Optional[str] = None) -> str:
     """Find the J-Link commander, or raise a CLI-facing error."""
-    from lab_agent.transport.jlink import find_jlink
+    from lab.agent.transport.jlink import find_jlink
 
     from .errors import DebugError
 
@@ -68,7 +68,7 @@ def resolve_jlink(explicit: Optional[str] = None) -> str:
 
 def list_emulators(jlink_exe: str) -> str:
     """Return the J-Link commander's attached-probe listing."""
-    from lab_agent.transport.jlink import list_emulators as _list_emulators
+    from lab.agent.transport.jlink import list_emulators as _list_emulators
 
     from .errors import DebugError
 

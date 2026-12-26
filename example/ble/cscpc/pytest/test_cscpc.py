@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import pytest
 
-from sdk_test.suite_helpers import sifli_app
+from lab.runner.suite_helpers import sifli_app
 
 STATE: dict = {}
 

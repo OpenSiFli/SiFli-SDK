@@ -10,7 +10,7 @@ board under test keeps `dut`.
 
 The instrument is not built or flashed by this framework. The lab flashes it
 once with the fixed image from `example/test/bt_peer` and leaves it running.
-That firmware speaks the line protocol in `tools/sdk_test/BT_PEER_DESIGN.md`;
+That firmware speaks the line protocol in `tools/lab/runner/BT_PEER_DESIGN.md`;
 this suite never parses its log.
 
 Which advertisement the peer connects to is deliberately not hard-coded: it
@@ -29,8 +29,8 @@ import re
 
 import pytest
 
-from sdk_test.suite_helpers import sifli_app
-from sdk_test.instruments.errors import InstrumentCommandError
+from lab.runner.suite_helpers import sifli_app
+from lab.runner.instruments.errors import InstrumentCommandError
 
 #: The prompt is ``msh />`` when DFS keeps a working directory and ``msh >``
 #: when it does not. Accept both rather than pinning one carrier's spelling.

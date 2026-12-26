@@ -5,8 +5,8 @@
 The CLI entry point (:mod:`sdk_py_actions.debug_ext`) only parses options and
 prints; everything that decides what happens to hardware lives here. This
 package owns no I/O of its own: serial ports and the J-Link probe come from
-:mod:`lab_agent.transport`, and binding parsing from
-:mod:`sdk_test.binding`, so ``debug`` and the automated-test framework cannot
+:mod:`lab.agent.transport`, and binding parsing from
+:mod:`lab.runner.binding`, so ``debug`` and the automated-test framework cannot
 drift into two behaviours.
 
 Two execution modes share that layer:

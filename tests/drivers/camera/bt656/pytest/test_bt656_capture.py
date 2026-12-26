@@ -641,7 +641,7 @@ def test_capture_writes_a_png(dut):
     chance: a decoder that produced no picture would otherwise pass every check
     above while showing nobody anything.
     """
-    from sdk_test.image_check import prepare_image_check, run_image_check
+    from lab.runner.image_check import prepare_image_check, run_image_check
 
     frame = capture(dut)
     capture_dir = output_dir()
@@ -669,7 +669,7 @@ def test_capture_writes_a_png(dut):
 
 
 def test_capture_runs_image_check(monkeypatch, tmp_path):
-    from sdk_test import image_check
+    from lab.runner import image_check
 
     width, height = EXPECTED_GEOMETRY
     frame = Frame(data=bytes((128, 80, 128, 160)) * (width * height // 2),
@@ -721,7 +721,7 @@ def test_capture_rejects_image_check_output_conflict(monkeypatch, tmp_path):
 
 
 def test_capture_accepts_skipped_image_check(monkeypatch, tmp_path):
-    from sdk_test import image_check
+    from lab.runner import image_check
 
     width, height = EXPECTED_GEOMETRY
     frame = Frame(data=bytes((128, 80, 128, 160)) * (width * height // 2),

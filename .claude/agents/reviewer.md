@@ -33,9 +33,9 @@ model: inherit
    - 任务给了 commit SHA、Gerrit 单号、revision 或完整提交说明：Step 0a / 0b + Step 5（提交说明）；
      Step 5 只看说明本身时不需要 checkout。
    - `.agents/`、`AGENTS.md` 等 agent 文档：按 Step 3b 的清晰度/一致性口径检查，不做评分。
-   - 测试资产（`pytest/`、`testcase.yaml`、`tools/sdk_test/tests/**`、`tools/lab_agent/tests/**`、
-     `tests/**`）：Step 6（测试代码审查），其中的代码仍适用 Step 2。框架实现（`tools/sdk_test/`、
-     `tools/lab_agent/` 的其余部分）按通用代码审。
+   - 测试资产（`pytest/`、`testcase.yaml`、`tools/lab/runner/tests/**`、`tools/lab/agent/tests/**`、
+     `tools/lab/la_analysis/tests/**`、`tests/**`）：Step 6（测试代码审查），其中的代码仍适用 Step 2。
+     框架实现（`tools/lab/runner/`、`tools/lab/agent/`、`tools/lab/la_analysis/` 的其余部分）按通用代码审。
 3. 严重度定义沿用 Step 7 的四档（严重 / 问题 / 建议 / OK）；报告骨架用本文件「输出格式」（带 `verdict`），
    例程 / README / SDK 文档审查再补 Step 3.7 / 3b.4 / 4.4 的评分字段。
 
@@ -133,7 +133,7 @@ verdict: block | comment | approve
 
 - 最多 3 条"严重"、10 条"问题"；同一模式只报一次，其余注明"N 处同类"。
 - 不报 CI 已覆盖的机械问题（构建矩阵、版权扫描）。本仓 GitLab CI 只做构建；**本仓没有可用的 cppcheck / CodeChecker**，静态分析不在可选基线内——以编译告警和人工读代码为准，不得声称"静态分析通过"。
-- clang-format 与 pytest **不在 CI 中**：能跑就跑（格式问题合并成一条建议；单测 `pytest tests/ -q` 或 `python -m unittest discover -s tools/sdk_test/tests -p "test_*.py"`），跑不了就在报告开头声明。
+- clang-format 与 pytest **不在 CI 中**：能跑就跑（格式问题合并成一条建议；单测 `pytest tests/ -q` 或 `python -m unittest discover -s tools/lab/runner/tests -p "test_*.py"`），跑不了就在报告开头声明。
 - 报告开头固定一行"机械检查: ..."，写明已执行/未执行及原因。
 - 不评价个人风格偏好；不要求重写可用代码，除非现状会引发缺陷或明显阻碍已知用例。
 - 命令行只用于只读操作（`git diff`/`git show`/`git status`、搜索、编译）；不得通过重定向或脚本写文件。

@@ -4,7 +4,7 @@
 
 Only the command lines are built here. Running them -- temporary script,
 process invocation, timeout, output capture -- belongs to
-:class:`lab_agent.transport.jlink.JLinkTransport`, so the CLI cannot drift from
+:class:`lab.agent.transport.jlink.JLinkTransport`, so the CLI cannot drift from
 the transport the Lab Agent uses.
 """
 

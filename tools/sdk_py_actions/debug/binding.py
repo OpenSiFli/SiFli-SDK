@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """``sdk.py debug binding``: read a binding file and check its consoles.
 
-Parsing is :func:`sdk_test.binding.parse_binding` -- the same function the Lab
+Parsing is :func:`lab.runner.binding.parse_binding` -- the same function the Lab
 Agent uses -- so the CLI cannot grow a second opinion about what the file says.
 """
 
@@ -17,9 +17,9 @@ from typing import List
 from typing import Optional
 from typing import Tuple
 
-from sdk_test.binding import parse_binding
-from sdk_test.errors import BindingError
-from sdk_test.model import TestBed
+from lab.runner.binding import parse_binding
+from lab.runner.errors import BindingError
+from lab.runner.model import TestBed
 
 from .ports import check_ports_open
 

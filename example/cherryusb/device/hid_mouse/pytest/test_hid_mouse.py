@@ -23,7 +23,7 @@ from __future__ import annotations
 import re
 import time
 
-from sdk_test.suite_helpers import cherryusb
+from lab.runner.suite_helpers import cherryusb
 
 #: Identity ``src/main.c`` puts in the device and string descriptors.
 VID = 0x38F4

@@ -262,7 +262,7 @@ def _smooth_frame(width, height, little_endian):
 
 
 def test_camera_frame_over_uart(dut):
-    from sdk_test.image_check import prepare_image_check, run_image_check
+    from lab.runner.image_check import prepare_image_check, run_image_check
 
     output_dir = Path(os.environ.get("SIFLI_TEST_OUT_DIR", "test-out"))
     raw_path = output_dir / "camera_frame.rgb565"
@@ -287,7 +287,7 @@ def test_camera_frame_over_uart(dut):
 
 
 def test_script_references_override_runner(monkeypatch, tmp_path):
-    from sdk_test.image_check import prepare_image_check
+    from lab.runner.image_check import prepare_image_check
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("SIFLI_TEST_IMAGE_CHECK", raising=False)
@@ -307,7 +307,7 @@ def test_script_references_override_runner(monkeypatch, tmp_path):
 
 
 def test_invalid_references_do_not_disable_checks(monkeypatch, tmp_path):
-    from sdk_test.image_check import prepare_image_check
+    from lab.runner.image_check import prepare_image_check
 
     outputs = (tmp_path / "camera_frame.png",)
     monkeypatch.setenv("SIFLI_TEST_IMAGE_CHECK", "invalid JSON")
@@ -319,7 +319,7 @@ def test_invalid_references_do_not_disable_checks(monkeypatch, tmp_path):
 
 
 def test_camera_accepts_skipped_image_check(monkeypatch, tmp_path):
-    from sdk_test import image_check
+    from lab.runner import image_check
 
     module = __import__(__name__)
     width, height = 640, 480

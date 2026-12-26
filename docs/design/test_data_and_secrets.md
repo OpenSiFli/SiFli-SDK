@@ -2,9 +2,9 @@
 
 | 项目 | 内容 |
 |------|------|
-| 范围 | `tools/sdk_test`（发现 / 编排 / pytest 插件）、`tools/lab_agent`（binding 与分配）、`testcase.yaml`、pytest 用例 |
+| 范围 | `tools/lab/runner`（发现 / 编排 / pytest 插件）、`tools/lab/agent`（binding 与分配）、`testcase.yaml`、pytest 用例 |
 | 状态 | P1 已实现并评审通过（P2/P3 未做）；真板链路未验证 |
-| 相关工作 | `tools/sdk_test/DESIGN.md`（框架总设计）、`AGENTS.md`（自动化测试一节）、`docs/source/zh_CN/app_note/autotest_guide.md` §10 |
+| 相关工作 | `tools/lab/runner/DESIGN.md`（框架总设计）、`AGENTS.md`（自动化测试一节）、`docs/source/zh_CN/app_note/autotest_guide.md` §10 |
 | 关键约束 | 凭据不进仓库、不进报告；向量不进 git 历史；用例只写逻辑名 |
 
 ## 0. 先看这里
@@ -73,16 +73,16 @@
 
 | 现状 | 位置 | 对本设计的影响 |
 |---|---|---|
-| `harness_config` 是 `additionalProperties: false` | `tools/sdk_test/schema/testcase.schema.json:77-107` | 新声明必须进 schema，不能靠额外键 |
-| pytest 子进程完整继承宿主环境 | `tools/sdk_test/harness/pytest.py:224` | 今天唯一可用通道；本设计不再依赖它传值 |
-| 框架只注入 7 个 `SIFLI_TEST_*` | `tools/sdk_test/harness/pytest.py:42-62` | 新增一个数据文件路径变量 |
-| connection 的未知键原样保留 | `tools/sdk_test/binding.py:86-106`、`model.py:83-96` | 只拒绝契约声明为 `source: params` 的键；其余键（如仪表的 `console`）是 driver 私有的 |
-| agent 只暴露 testbed 的固定字段 | `tools/lab_agent/testbed.py:804-839` | 本设计不需要新增字段：runner 只需知道 testbed 提供了该 fixture |
-| fixture 能力匹配已实现 | `tools/sdk_test/fixtures.py:106-127`、`model.py:140`、`testbed.py:783-800` | 直接复用；参数化类型要求 spec 精确相等（§7.2），其余仍按能力子集匹配 |
-| `fixture:` 目前只表达能力，不承载数据 | `tools/lab_agent/fixture_drivers/__init__.py:29-71` | 资产不走 fixture |
-| agent HTTP 无认证 | `tools/lab_agent/examples/sifli-lab.yaml:17`（代码中无认证） | P1 的 psk 作为 console 负载经这条通道明文传输，只适用于本机/可信实验室网络 |
-| 控制台缓冲是内存 4 MB、不落盘 | `tools/lab_agent/testbed.py:130-191` | 密码留在缓冲里，直到被 4 MB 新输出顶掉或 agent 重启 |
-| 日志在实例跑完后一次性写入 | `tools/sdk_test/runner.py:664,725-746`、`report.py:413-465` | 脱敏在内存结构上做，所有序列化继承 |
+| `harness_config` 是 `additionalProperties: false` | `tools/lab/runner/schema/testcase.schema.json:77-107` | 新声明必须进 schema，不能靠额外键 |
+| pytest 子进程完整继承宿主环境 | `tools/lab/runner/harness/pytest.py:224` | 今天唯一可用通道；本设计不再依赖它传值 |
+| 框架只注入 7 个 `SIFLI_TEST_*` | `tools/lab/runner/harness/pytest.py:42-62` | 新增一个数据文件路径变量 |
+| connection 的未知键原样保留 | `tools/lab/runner/binding.py:86-106`、`model.py:83-96` | 只拒绝契约声明为 `source: params` 的键；其余键（如仪表的 `console`）是 driver 私有的 |
+| agent 只暴露 testbed 的固定字段 | `tools/lab/agent/testbed.py:804-839` | 本设计不需要新增字段：runner 只需知道 testbed 提供了该 fixture |
+| fixture 能力匹配已实现 | `tools/lab/runner/fixtures.py:106-127`、`model.py:140`、`testbed.py:783-800` | 直接复用；参数化类型要求 spec 精确相等（§7.2），其余仍按能力子集匹配 |
+| `fixture:` 目前只表达能力，不承载数据 | `tools/lab/agent/fixture_drivers/__init__.py:29-71` | 资产不走 fixture |
+| agent HTTP 无认证 | `tools/lab/agent/examples/sifli-lab.yaml:17`（代码中无认证） | P1 的 psk 作为 console 负载经这条通道明文传输，只适用于本机/可信实验室网络 |
+| 控制台缓冲是内存 4 MB、不落盘 | `tools/lab/agent/testbed.py:130-191` | 密码留在缓冲里，直到被 4 MB 新输出顶掉或 agent 重启 |
+| 日志在实例跑完后一次性写入 | `tools/lab/runner/engine.py:664,725-746`、`report.py:413-465` | 脱敏在内存结构上做，所有序列化继承 |
 | 指南 §10 写"向量就是一个 fixture"，resolver 未实现 | `docs/source/zh_CN/app_note/autotest_guide.md:1303-1321` | 本文修正该表述，见 §15 |
 
 ## 6. 总体设计
@@ -115,7 +115,7 @@
 2. **解析在 runner**：pytest 跑在 host，它需要的值由 runner 解析后交过去；agent 不参与参数解析。
 3. **秘密与向量生命周期相反**：秘密不缓存、用完即删；向量必须缓存、每次校验。
 
-**P1 的传输边界（必须如实理解）**：`psk` 最终要写进 DUT 控制台，而控制台由 agent 转发——测试调用 `dut.send_line()` 时走 `POST /testbed/{id}/console/write`（`tools/lab_agent/server.py:400-413`）。因此 psk **每次运行都以明文经过无认证的 agent HTTP**，并留在 agent 的内存缓冲与 DUT 侧日志里（`wlan_mgnt.c:945,1032,1322` 以 debug 级别打印密码）。本设计不宣称"秘密不出 host"；消除这条路径需要 §12 的 P3。
+**P1 的传输边界（必须如实理解）**：`psk` 最终要写进 DUT 控制台，而控制台由 agent 转发——测试调用 `dut.send_line()` 时走 `POST /testbed/{id}/console/write`（`tools/lab/agent/server.py:400-413`）。因此 psk **每次运行都以明文经过无认证的 agent HTTP**，并留在 agent 的内存缓冲与 DUT 侧日志里（`wlan_mgnt.c:945,1032,1322` 以 debug 级别打印密码）。本设计不宣称"秘密不出 host"；消除这条路径需要 §12 的 P3。
 
 ## 7. 凭据与参数链
 
@@ -124,7 +124,7 @@
 | 数据 | 存放 | 谁写 | 是否秘密 | 例子 |
 |---|---|---|---|---|
 | 能力声明 | binding（仓库外） | 实验室 | 否 | `fixture: wifi_ap:5g` |
-| 类型目录与选项契约 | `tools/sdk_test/fixture_types.yaml` | 框架维护者（随代码评审） | 否 | `bt_peer` 的能力有 `ble`/`classic`；`wifi_ap.ssid` 来自 params |
+| 类型目录与选项契约 | `tools/lab/runner/fixture_types.yaml` | 框架维护者（随代码评审） | 否 | `bt_peer` 的能力有 `ble`/`classic`；`wifi_ap.ssid` 来自 params |
 | AP 参数与秘密值 | `params.yaml`（仓库外） | 实验室 / 使用者 | `psk` 是 | `fixtures["wifi_ap:5g"]` 的 `ssid`/`security`/`psk` |
 
 **同一个键只允许有一个来源**。`wifi_ap` 的所有选项都声明为 `source: params`，所以 binding 的 connection 只需要 `fixture` 一个键；出现 `ssid`/`psk` 这类未声明的键必须报错——防止有人顺手把密码写进 binding 再提交。
@@ -139,7 +139,7 @@
 两层要分清：**类型目录在仓库**（框架知识，随代码评审），**实例库存在 binding**（这个 lab 实际有几台、接哪个口）。没有条目的类型保持现状（options 自由，不校验），这是对 `binding.py:97-100` 那条"不要第二套 schema"的保留。
 
 ```yaml
-# tools/sdk_test/fixture_types.yaml
+# tools/lab/runner/fixture_types.yaml
 bt_peer:
   description: A second board running the peer firmware.
   capabilities: [ble, classic]      # closed vocabulary for this type
@@ -180,9 +180,9 @@ wifi_ap:
 - **`default` 由 runner 填充**（agent 不参与参数解析），因此默认值也必须是非秘密的。
 - `enum` 同时校验 `default` 与解析出的值；运行值不在枚举内 → plan 阶段 `ParamsError`。
 - 严格校验的落点是 `binding check`；运行期只让出错的 testbed 不可用，不影响其它 testbed（与 `testbed.py:806-810` 刻意宽松的 describe 一致）。
-- **可互换性**：框架把提供同一 fixture spec 的 testbed 视为等价（`tools/sdk_test/fixtures.py:1-14`）。如果两个实验室的 AP 参数不同，它们必须声明**不同的 spec**（如 `wifi_ap:5g,lab_a`），而不是引入第二个配置来源。
+- **可互换性**：框架把提供同一 fixture spec 的 testbed 视为等价（`tools/lab/runner/fixtures.py:1-14`）。如果两个实验室的 AP 参数不同，它们必须声明**不同的 spec**（如 `wifi_ap:5g,lab_a`），而不是引入第二个配置来源。
 - **参数化 fixture 的 spec 是身份，不只是能力**：契约里含 `source: params` 选项的类型，binding 的 connection spec 必须与用例请求的 spec **精确相等**，不做能力子集匹配。否则"请求 `wifi_ap:5g`、落到 `wifi_ap:5g,lab_a`"时参数会按错误的键查表。非参数化类型不受影响，仍按能力子集匹配。
-- 这条语义变更需要 bump `PROTOCOL`（`tools/sdk_test/version.py`，本次实现为 3）：新旧 SDK/agent 混跑会退回子集匹配，得到"错结果而不是报错"，正是该常量要防的情况。同理，把某个**已有类型**从目录条目改成参数化（新增 `source: params` 选项）也改变匹配语义，必须 bump。
+- 这条语义变更需要 bump `PROTOCOL`（`tools/lab/runner/version.py`，本次实现为 3）：新旧 SDK/agent 混跑会退回子集匹配，得到"错结果而不是报错"，正是该常量要防的情况。同理，把某个**已有类型**从目录条目改成参数化（新增 `source: params` 选项）也改变匹配语义，必须 bump。
 - `required_if` 只支持 `<选项> ==|!= <不加引号的字符串字面量>` 一种形式（如 `security != open`）；左侧必须是同一 fixture 的已解析选项，其它语法或未知选项在契约加载时报错。不引入表达式求值器。
 - `required_if` 引用的选项必须自身 `required: true` 或有 `default`，否则条件在它缺失时无法求值——契约加载直接拒绝。运行期若依赖仍未解析，报"依赖缺失"，而不是把依赖它的选项判为必填。
 - key 模板只允许 `{spec}`；去掉合法占位符后仍含 `{` 或 `}` → 契约加载错误。
@@ -211,9 +211,9 @@ testbed:
 ```
 
 - binding 只声明**能力**：这个台架有一个可用于 5G 的 AP。具体是哪个 AP、密码是什么，不在实验室配置里。
-- `platform` 字符串必须与 `sdk.py test run -p` **逐字一致**：`select_testbeds` 做精确比较（`tools/sdk_test/fixtures.py:118-127`），`canonical_board_name` 只用于推导构建目录，不参与匹配。模板统一用不带核后缀的板名。
-- agent 不需要新增任何接口：现有 `GET /testbeds` 已暴露 fixture spec（`tools/lab_agent/testbed.py:816-826`），足以让 runner 做分配。
-- 真实 binding 必须留在仓库外（`E:\code2\lab`）。仓库内只放模板；`tools/lab_agent/examples/sifli-lab.yaml` 当前被跟踪且含真实 COM 口，需要先修（§14）。
+- `platform` 字符串必须与 `sdk.py test run -p` **逐字一致**：`select_testbeds` 做精确比较（`tools/lab/runner/fixtures.py:118-127`），`canonical_board_name` 只用于推导构建目录，不参与匹配。模板统一用不带核后缀的板名。
+- agent 不需要新增任何接口：现有 `GET /testbeds` 已暴露 fixture spec（`tools/lab/agent/testbed.py:816-826`），足以让 runner 做分配。
+- 真实 binding 必须留在仓库外（`E:\code2\lab`）。仓库内只放模板；`tools/lab/agent/examples/sifli-lab.yaml` 当前被跟踪且含真实 COM 口，需要先修（§14）。
 - **不匹配时的表现**：params 里的 SSID 与实验室实际 AP 不同，结果是连接失败。按本设计这是实验台声明错误，框架不做交叉校验；用例应先扫描并断言目标 SSID 可见，把诊断收敛到"哪个 SSID 不在扫描结果里"（§10.4）。
 
 ### 7.4 params.yaml
@@ -311,13 +311,13 @@ def test_connect(dut):
 
 ### 7.7 脱敏
 
-- 日志与报告是**实例跑完后一次性写**的（`runner.py:664,725-746`、`report.py:413-465`），所以脱敏做在内存结构上：`result.transcript`、`result.log`、`result.cases`，以及 `summary_to_dict()` 的输出。`device.log`、`runner.log`、`<fixture>.log`、`sifli.json`、`sifli.xml` 都是这些结构的投影，改内存即可全覆盖。
+- 日志与报告是**实例跑完后一次性写**的（`engine.py:664,725-746`、`report.py:413-465`），所以脱敏做在内存结构上：`result.transcript`、`result.log`、`result.cases`，以及 `summary_to_dict()` 的输出。`device.log`、`runner.log`、`<fixture>.log`、`sifli.json`、`sifli.xml` 都是这些结构的投影，改内存即可全覆盖。
 - 失败路径同样覆盖：`dut.expect()` 超时会把 `--- device said ---` 的原始 transcript 拼进异常消息（`pytest_plugin.py:157-164`），再进入 `result.log`；"故意给错 psk 必须失败"正好触发这条路径。
 - 值长度 < 6 时仍替换；`params check` 与 `test run` 都会告警（只输出键名，过短会误伤日志）。
 - 报告与 `test list --json` 只出现键名与来源，不出现值。
 - **已知泄露面（必须如实写，不得宣称"密码不会出现在任何地方"）**：
-  1. `wifi join` 由测试经 `POST /testbed/{id}/console/write` 写入（`tools/lab_agent/server.py:400-413`），psk 以明文经过**无认证**的 agent HTTP；
-  2. psk 留在 agent 的 4 MB 内存缓冲里，直到被新输出顶掉或 agent 重启（`tools/lab_agent/testbed.py:130-191`）；
+  1. `wifi join` 由测试经 `POST /testbed/{id}/console/write` 写入（`tools/lab/agent/server.py:400-413`），psk 以明文经过**无认证**的 agent HTTP；
+  2. psk 留在 agent 的 4 MB 内存缓冲里，直到被新输出顶掉或 agent 重启（`tools/lab/agent/testbed.py:130-191`）；
   3. DUT 的 wlan 驱动在 debug 级别打印密码（`wlan_mgnt.c:945,1032,1322`），密码因此进入 DUT 侧日志和 agent 转发的 transcript。
 - DUT 打印的密码会随 transcript 转发到 host，**转发副本会被脱敏**；host 清不到的是 DUT 自己的其它日志后端（若 ulog 配了非 console 后端）与 agent 的内存缓冲（第 2 条）。消除 1/2 需要 P3（agent 侧组装命令）；消除第 3 条中 DUT 自身的日志需要固件侧关闭该日志，或由 agent 在源头脱敏。**P1 因此只适用于本机或可信实验室网络。**
 - **强制边界**：解析到任何 `secret` 值时，若 agent URL 的主机不是回环地址（127.0.0.1 / ::1 / localhost），plan 阶段直接失败；只有显式设置 `SIFLI_TEST_ALLOW_REMOTE_SECRETS=1` 才放行。带秘密的用例默认不可能跨到远端 agent。
@@ -379,7 +379,7 @@ sdk.py test plan ... --check-fixtures                   # compares before buildi
 ### 8.2 清单
 
 ```yaml
-# tools/sdk_test/assets.yaml
+# tools/lab/runner/assets.yaml
 assets:
   wifi_scan_golden:
     source: store
@@ -441,7 +441,7 @@ sdk.py test assets add <path> --name NAME [--owner ...] [--class ...] [--generat
 
 - fixture 由 agent 在 binding 上匹配，属于实验室接线；资产属于测试进程与内容存储。
 - 若把资产塞进 fixture，agent 需要知道存储地址与外网，远端 agent 还要传输大文件。
-- 消费者在实验室时（DUT 或仪表需要这份字节），由 runner 解析后**上传**，agent 可按 digest 缓存（复用 `tools/lab_agent/firmware.py:75-88` 的暂存思路）。这是传输，不是归属。
+- 消费者在实验室时（DUT 或仪表需要这份字节），由 runner 解析后**上传**，agent 可按 digest 缓存（复用 `tools/lab/agent/firmware.py:75-88` 的暂存思路）。这是传输，不是归属。
 
 ### 8.7 敏感向量
 
@@ -477,14 +477,14 @@ tests:
       - upload_payload_1k
 ```
 
-schema 新增（`tools/sdk_test/schema/testcase.schema.json`，`tests` 条目）：
+schema 新增（`tools/lab/runner/schema/testcase.schema.json`，`tests` 条目）：
 
 - `params`: object，值为标量（默认值）或 `{required: true, secret: true}`（至少一个为真；`{}` 与全为 false 都被拒绝）—— P1 加入；
 - `assets`: string 列表 —— P2 加入（与资产解析一起落地，避免出现能解析但不生效的字段）。
 
 ### 9.2 `fixture_types.yaml`
 
-见 §7.2；加载器同时被 `tools/sdk_test` 与 `tools/lab_agent` 使用。
+见 §7.2；加载器同时被 `tools/lab/runner` 与 `tools/lab/agent` 使用。
 
 ### 9.3 binding
 
@@ -628,7 +628,7 @@ variables:
   SIFLI_TEST_ASSET_STORE: "$CI_PROJECT_DIR/.cache/sifli-assets"
 cache:
   key:
-    files: [tools/sdk_test/assets.yaml]
+    files: [tools/lab/runner/assets.yaml]
   paths: [.cache/sifli-assets/]
 script:
   - sdk.py test assets fetch
@@ -647,8 +647,8 @@ script:
 
 | 阶段 | 内容 | 主要落点 |
 |---|---|---|
-| P1 | schema、fixture 目录与契约、params 解析、下发、脱敏、`fixture_options`/`params` 接口、`params check`、`binding check`、报告 provenance、agent 侧 binding 校验、`fixtures types/list`、`plan --check-fixtures` | `schema/testcase.schema.json`、`fixture_types.yaml`（新）、`params.py`（新）、`discovery.py`、`model.py`、`runner.py`、`report.py`、`binding.py`（校验）、`lab_agent/config.py`、`cli.py`、`harness/pytest.py`、`pytest_plugin.py`、`test_ext.py`、`version.py`（PROTOCOL，若 bump） |
-| P2 | 资产清单、store、取用/校验、`asset` fixture、`assets` CLI、报告字段 | `assets_store.py`（新）、`assets.yaml`（新）、`pytest_plugin.py`、`runner.py`、`report.py` |
+| P1 | schema、fixture 目录与契约、params 解析、下发、脱敏、`fixture_options`/`params` 接口、`params check`、`binding check`、报告 provenance、agent 侧 binding 校验、`fixtures types/list`、`plan --check-fixtures` | `schema/testcase.schema.json`、`fixture_types.yaml`（新）、`params.py`（新）、`discovery.py`、`model.py`、`engine.py`、`report.py`、`binding.py`（校验）、`tools/lab/agent/config.py`、`cli.py`、`harness/pytest.py`、`pytest_plugin.py`、`test_ext.py`、`version.py`（PROTOCOL，若 bump） |
+| P2 | 资产清单、store、取用/校验、`asset` fixture、`assets` CLI、报告字段 | `assets_store.py`（新）、`assets.yaml`（新）、`pytest_plugin.py`、`engine.py`、`report.py` |
 | P3（按需） | agent 侧执行模板命令（秘密不出实验室）、agent 认证 | `fixture_drivers/`、`testbed.py`、`server.py` |
 
 P1 完成后框架路径可用；真正跑 wifi 还需要 §10.5 的前置条件（wlan-core testbed 与日志标记确认）。P2 与 wifi 解耦，可在有真实向量需求时再做。
@@ -703,7 +703,7 @@ P1 完成后框架路径可用；真正跑 wifi 还需要 §10.5 的前置条件
 
 1. **psk 经无认证的 agent HTTP 明文传输**（严重）：测试用 `dut.send_line()` 发 `wifi join`，走 `POST /testbed/{id}/console/write`。同时 psk 留在 agent 的内存缓冲直到被 4 MB 新输出顶掉或重启，且 DUT 的 wlan 驱动在 debug 级别打印密码。P1 用回环地址强制（§7.7）把默认暴露面收在本机；跨远端 agent 需显式放行。要彻底移除传输与缓冲路径需要 P3。
 2. **流式脱敏**：若未来在 agent 侧做脱敏，秘密可能跨读取块边界；成行替换 + 最大行长 holdback 是备选。本期不做。
-3. **两个被跟踪的示例配置都含真实端口**：`tools/lab_agent/examples/sifli-lab.yaml`（COM8/COM6）与 `tools/sdk_test/examples/binding.local.yaml`（COM13/COM30），与"请勿提交真实端口"的约定矛盾。在引入 params 之前必须一起修，否则新机制第一天就被绕过。
+3. **两个被跟踪的示例配置都含真实端口**：`tools/lab/agent/examples/sifli-lab.yaml`（COM8/COM6）与 `tools/lab/runner/examples/binding.local.yaml`（COM13/COM30），与"请勿提交真实端口"的约定矛盾。在引入 params 之前必须一起修，否则新机制第一天就被绕过。
 4. **`example/rt_device/wifi/sta/src/wheather.c:17` 含有真实 API key**，属既有问题，建议单独处理。
 5. **真实板没有 `features.yaml`**：能力声明与矛盾检查目前只对 QEMU 板生效；wifi 能力无法用 `depends_on` 表达。
 6. **Windows 上的临时文件保护**：`0600` 在 Windows 无效，实际保护来自临时目录的用户 ACL；强杀会留下残留，需要启动清理（§7.5）。服务方式运行的 CI runner 也不一定能读用户 ACL 收紧后的文件。
@@ -713,6 +713,6 @@ P1 完成后框架路径可用；真正跑 wifi 还需要 §10.5 的前置条件
 ## 15. 对现有文档的修改
 
 - `docs/source/zh_CN/app_note/autotest_guide.md` §10 与英文版：删除"向量就是一个 fixture"的表述，改为本文 §8 的清单 + 存储模型，并说明 fixture 只表达能力。
-- `tools/sdk_test/DESIGN.md`：在测试数据相关段落链接本文。
-- `tools/lab_agent/examples/sifli-lab.yaml` 与 `tools/sdk_test/examples/binding.local.yaml`：去除真实端口，改成模板或移出仓库（§14.3）。
+- `tools/lab/runner/DESIGN.md`：在测试数据相关段落链接本文。
+- `tools/lab/agent/examples/sifli-lab.yaml` 与 `tools/lab/runner/examples/binding.local.yaml`：去除真实端口，改成模板或移出仓库（§14.3）。
 - `example/rt_device/wifi/sta/README.md` / `README_EN.md`：**不改**。示例文档面向使用者，测试用法写在指南 §10。

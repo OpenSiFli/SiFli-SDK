@@ -15,8 +15,8 @@ depend on the panel size.
 
 from __future__ import annotations
 
-from sdk_test.suite_helpers.lvgl_image import is_blank_or_solid
-from sdk_test.suite_helpers.lvgl_image import region_diff
+from lab.runner.suite_helpers.lvgl_image import is_blank_or_solid
+from lab.runner.suite_helpers.lvgl_image import region_diff
 
 #: Minimum number of pixels that must differ between the two frames.  The
 #: uptime text changes ~260-330 px on the 390x450 panel; leave margin for

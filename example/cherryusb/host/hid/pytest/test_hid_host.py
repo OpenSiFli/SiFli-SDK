@@ -26,7 +26,7 @@ from __future__ import annotations
 import re
 import time
 
-from sdk_test.suite_helpers import cherryusb
+from lab.runner.suite_helpers import cherryusb
 
 #: ``CHERRYUSB_VERSION_STR`` in ``external/cherryusb/common/usb_version.h``,
 #: printed verbatim by ``lsusb -V``.

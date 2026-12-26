@@ -23,7 +23,7 @@ Use PowerShell on Windows even when your shell is Git Bash / MSYS: the generated
 When the shell is Git Bash on Windows, start PowerShell from Bash and dot-source `export.ps1` in the same invocation. Do **not** `source ./export.sh` in Git Bash (Windows-form `PATH` breaks `python` and `tail`), and do **not** call `tools/locks/default/.venv/Scripts/python.exe` (it bypasses the profile lock `~/.sifli/envs/<profile>/<hash>`, `SIFLI_SDK`, and toolchain `PATH`).
 
 ```bash
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "cd 'E:\path\to\SiFli-SDK'; . .\export.ps1 > \$null; python -m unittest discover -s tools/lab_agent/tests -p 'test_*.py'"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "cd 'E:\path\to\SiFli-SDK'; . .\export.ps1 > \$null; python -m unittest discover -s tools/lab/agent/tests -p 'test_*.py'"
 ```
 
 Keep the SDK path in single quotes and escape `\$` for the outer Bash double quotes. When running `sdk.py`, clear `MSYSTEM` first (`Remove-Item Env:MSYSTEM -ErrorAction SilentlyContinue`).
@@ -67,18 +67,19 @@ Kconfig priority: `proj.conf` > `board.conf` > Kconfig defaults. The final `.con
 
 ## Automated Tests
 
-The automated test framework lives in `tools/sdk_test/` (discovery, build, run, reporting) and `tools/lab_agent/` (machine side, holds real boards), driven by `sdk.py test` (`list` / `plan` / `run` / `info`) rather than bare `scons`.
+The automated test framework lives in `tools/lab/runner/` (discovery, build, run, reporting), `tools/lab/agent/` (machine side, holds real boards), and `tools/lab/la_analysis/` (logic-analyzer capture analysis), driven by `sdk.py test` (`list` / `plan` / `run` / `info`) rather than bare `scons`.
 
 Host self-tests need no hardware, but must run in the SDK Python environment from **Environment Setup**:
 
 ```bash
-python -m unittest discover -s tools/sdk_test/tests -p "test_*.py"
-python -m unittest discover -s tools/lab_agent/tests -p "test_*.py"
+python -m unittest discover -s tools/lab/runner/tests -p "test_*.py"
+python -m unittest discover -s tools/lab/agent/tests -p "test_*.py"
+python -m unittest discover -s tools/lab/la_analysis/tests -p "test_*.py"
 ```
 
 On hardware, run `sdk.py test run -T <example dir> -p <board>` inside the initialized environment.
 
-A testcase is declared by `<example dir>/testcase.yaml` with `harness: pytest|console|unity` (plus `project_dir` when `SConstruct` is not at `<example dir>` or `project/`); a pytest suite lives in `harness_config.pytest_root` (conventionally `pytest/`, or a sibling such as `pytest_peer/`). Usage: `docs/source/en/app_note/autotest_guide.md`; design: `tools/sdk_test/DESIGN.md`.
+A testcase is declared by `<example dir>/testcase.yaml` with `harness: pytest|console|unity` (plus `project_dir` when `SConstruct` is not at `<example dir>` or `project/`); a pytest suite lives in `harness_config.pytest_root` (conventionally `pytest/`, or a sibling such as `pytest_peer/`). Usage: `docs/source/en/app_note/autotest_guide.md`; design: `tools/lab/runner/DESIGN.md`.
 
 **Negative verification is mandatory** before submitting a new testcase: deliberately break the feature and confirm the case goes red.
 
@@ -211,8 +212,8 @@ For any unlisted harness: use the Claude Code style if the role is auto-register
    is unclear; Architect when spanning >= 3 modules, crossing layers, or changing a public contract;
    Tester whenever tests can run or test design is needed (failure modes, seams, unverified list);
    Security Reviewer on security triggers; Documentation Engineer on user-visible contract changes.
-2. **Test before the first review.** Run what the change admits (`tests/`, `tools/sdk_test/tests`,
-   `tools/lab_agent/tests`, cross-build, QEMU, or board); docs-only changes record "no test"
+2. **Test before the first review.** Run what the change admits (`tests/`, `tools/lab/runner/tests`,
+   `tools/lab/agent/tests`, `tools/lab/la_analysis/tests`, cross-build, QEMU, or board); docs-only changes record "no test"
    instead of skipping silently. Establish "no runnable environment" by checking
    `export.ps1`/`export.sh`, probes/lab config, and existing suites; list missing resources in
    `待确认` and the unverified list, and ask the user.

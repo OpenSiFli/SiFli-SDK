@@ -51,7 +51,7 @@ from sdk_py_actions.debug.errors import DebugError  # noqa: E402
 from sdk_py_actions.debug.ports import OpenCheck  # noqa: E402
 from sdk_py_actions.debug.ports import PortInfo  # noqa: E402
 from sdk_py_actions.errors import UsageError  # noqa: E402
-from sdk_test.errors import BindingError  # noqa: E402
+from lab.runner.errors import BindingError  # noqa: E402
 
 
 def make_sdk_ctx() -> mock.Mock:

@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import time
 
-from sdk_test.suite_helpers import cherryusb
+from lab.runner.suite_helpers import cherryusb
 
 #: ``src/main.c`` prints this once per second while no ``/dev/sd?`` exists.
 SCANNING = "Scanning for USB mass storage devices..."

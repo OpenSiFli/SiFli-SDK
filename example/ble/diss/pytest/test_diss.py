@@ -12,7 +12,7 @@ import time
 
 import pytest
 
-from sdk_test.suite_helpers import sifli_app
+from lab.runner.suite_helpers import sifli_app
 
 #: Device Information Service and its Manufacturer Name String, little-endian.
 DIS_SERVICE_UUID = bytes([0x0A, 0x18])

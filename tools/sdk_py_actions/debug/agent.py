@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """HTTP client for a Lab Agent's debug routes.
 
-Deliberately small and self-contained: :mod:`sdk_test.agent_client` is the
+Deliberately small and self-contained: :mod:`lab.runner.agent_client` is the
 test-framework client and has no methods for ``/debug/*`` (the routes were added
 after it, and it must not grow a second, half-supported surface). This client
 speaks only the debug protocol, so the CLI's remote backend has one place to
@@ -122,7 +122,7 @@ class AgentDebugClient:
         except urllib.error.URLError as error:
             raise AgentError(
                 f"Cannot reach the Lab Agent at {self.base_url}: {error.reason}. "
-                "Start it with `python tools/lab_agent/runner.py --config <file>`."
+                "Start it with `python tools/lab/agent/cli.py --config <file>`."
             ) from error
         except OSError as error:
             raise AgentError(f"{method} {path} failed: {error}") from error

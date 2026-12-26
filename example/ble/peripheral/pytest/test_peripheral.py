@@ -15,8 +15,8 @@ import time
 
 import pytest
 
-from sdk_test.suite_helpers import sifli_app
-from sdk_test.instruments.errors import InstrumentTimeout
+from lab.runner.suite_helpers import sifli_app
+from lab.runner.instruments.errors import InstrumentTimeout
 
 STATE: dict = {}
 

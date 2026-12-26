@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import pytest
 
-from sdk_test.suite_helpers import sifli_app
+from lab.runner.suite_helpers import sifli_app
 
 #: Current Time Service and its Current Time characteristic, little-endian.
 CTS_SERVICE_UUID = bytes([0x05, 0x18])

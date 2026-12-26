@@ -4,9 +4,9 @@
 """``sdk.py test`` -- the automated-test framework's CLI entry point.
 
 This file is deliberately thin. All the behaviour lives in
-:mod:`sdk_test.cli`, which knows nothing about click or the SDK context; this
+:mod:`lab.runner.cli`, which knows nothing about click or the SDK context; this
 module parses options, supplies the one thing the library cannot have (a way to
-run ``scons``), and maps :class:`~sdk_test.errors.SdkTestError` onto the CLI's
+run ``scons``), and maps :class:`~lab.runner.errors.SdkTestError` onto the CLI's
 error types so the exit codes documented in ``sdk.py`` still hold.
 
 Exit codes: ``0`` everything passed, ``1`` at least one test failed, ``2`` the
@@ -26,7 +26,7 @@ from typing import Optional
 
 import click
 
-# `sdk.py` puts tools/sdk_py_actions on sys.path, not tools/, so the sdk_test
+# `sdk.py` puts tools/sdk_py_actions on sys.path, not tools/, so the lab.runner
 # package (its sibling) has to be made importable explicitly.
 _TOOLS_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _TOOLS_DIR not in sys.path:
@@ -36,11 +36,11 @@ from sdk_py_actions.cli.context import SdkContext  # noqa: E402
 from sdk_py_actions.cli.registry import CommandRegistry  # noqa: E402
 from sdk_py_actions.errors import FatalError  # noqa: E402
 
-from sdk_test import cli as sdk_test_cli  # noqa: E402
-from sdk_test.backends import backend_names  # noqa: E402
-from sdk_test.errors import BuildError  # noqa: E402
-from sdk_test.errors import SdkTestError  # noqa: E402
-from sdk_test.runner import RunOptions  # noqa: E402
+from lab.runner import cli as sdk_test_cli  # noqa: E402
+from lab.runner.backends import backend_names  # noqa: E402
+from lab.runner.errors import BuildError  # noqa: E402
+from lab.runner.errors import SdkTestError  # noqa: E402
+from lab.runner.engine import RunOptions  # noqa: E402
 
 EXTENSION_ID = "test"
 EXTENSION_VERSION = "0.1.0"

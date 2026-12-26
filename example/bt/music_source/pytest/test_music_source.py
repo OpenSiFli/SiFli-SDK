@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import pytest
 
-from sdk_test.suite_helpers import sifli_app
+from lab.runner.suite_helpers import sifli_app
 
 #: Filled by one test and read by the next; a missing entry means an earlier
 #: test did not complete, which is an error rather than a skip.

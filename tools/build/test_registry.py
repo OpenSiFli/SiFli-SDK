@@ -235,7 +235,7 @@ def generate_manifest(suites: "Dict[str, List[Tuple[str, str, str]]]",
                       meta: Optional[dict] = None) -> dict:
     """A description of what the firmware registered, for the host side.
 
-    ``sdk_test`` reads this before it opens a serial port: a ``suite:`` in a
+    ``lab.runner`` reads this before it opens a serial port: a ``suite:`` in a
     ``testcase.yaml`` that is not in here is a suite name that drifted, and the
     difference between "the suite failed" and "the suite is not in this build"
     is worth knowing before the run rather than after it.

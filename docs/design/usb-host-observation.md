@@ -1,7 +1,7 @@
 # USB host-side observation for automated tests
 
 Status: design accepted 2026-11-14. Implementation follows this file; do not
-fork the contract in `tools/sdk_test/DESIGN.md` or the guide.
+fork the contract in `tools/lab/runner/DESIGN.md` or the guide.
 
 ## Decisions taken with the user
 
@@ -16,7 +16,7 @@ fork the contract in `tools/sdk_test/DESIGN.md` or the guide.
 - The lab binding may gain a `fixture: usb_host` connection (the file lives
   outside this repository).
 - The global "skip is not a pass" verdict change is a TODO in
-  `tools/sdk_test/DESIGN.md` ("TODO：pytest 的 skip 不是 PASS"), not in this
+  `tools/lab/runner/DESIGN.md` ("TODO：pytest 的 skip 不是 PASS"), not in this
   round. This round only makes the new `usb_host` fixture fail rather than
   skip.
 - Stale README expected-output text is fixed in a separate round.
@@ -148,7 +148,7 @@ iProduct. Device identity is therefore **VID + PID + iSerialNumber** (the last
 segment of the PnP instance id). HID can additionally read the product string
 through `HidD_GetProductString`.
 
-## Runner API (`tools/sdk_test/usb_host.py`)
+## Runner API (`tools/lab/runner/usb_host.py`)
 
 Pure standard library; usable from a Linux runner against a Windows agent.
 
@@ -209,7 +209,7 @@ skip would be a false pass. The global fix for that is a TODO below.
 
 ## Agent implementation
 
-New package `tools/lab_agent/usb_host/`:
+New package `tools/lab/agent/usb_host/`:
 
 | File | Content |
 |---|---|
@@ -300,7 +300,7 @@ eight minutes idle, `IOCTL_USB_HUB_CYCLE_PORT` and non-elevated
 therefore need a host-visible disconnect before they run. A **physical replug
 of the DUT's USB data port is the verified path**; an elevated
 `pnputil /restart-device` and a controllable hub/VBUS switch are candidates,
-unverified -- see `tools/sdk_test/DESIGN.md`, section "TODO：烧录/复位后的主机可见重枚举".
+unverified -- see `tools/lab/runner/DESIGN.md`, section "TODO：烧录/复位后的主机可见重枚举".
 Do not weaken the assertions or the retry to hide
 this; a case that cannot open the port must fail with the port and the last
 refusal in its message.
@@ -318,7 +318,7 @@ run`, and plug the cable back during the enumeration wait. On 2026-11-14 this
 turned `device/cdc_acm` from `2 failed, 2 passed` into `4 passed in 88.28s`.
 For negative verification, run pytest directly against the still-running board
 (allocate the testbed with `usb_host`, open the DUT console, set the
-`SIFLI_TEST_*` variables, run `-p sdk_test.pytest_plugin`) instead of flashing
+`SIFLI_TEST_*` variables, run `-p lab.runner.pytest_plugin`) instead of flashing
 again; skip the boot-banner test in that mode because the console stream was
 opened after boot.
 
@@ -369,7 +369,7 @@ Per example, at least one red assertion each, then restore and re-run green:
 ## Commits
 
 1. `feat(test/lab_agent): serve a usb_host capability over the testbed API`
-2. `feat(test/sdk_test): expose usb_host to pytest suites`
+2. `feat(test/lab.runner): expose usb_host to pytest suites`
 3. `docs(test): document the usb_host capability`
 4. `feat(test/cherryusb): cover device/cdc_acm` (then one commit per example,
    through `host/msc_host`: 7 example commits in all)
@@ -381,14 +381,14 @@ its own negative-verification record in the `testcase.yaml` comment.
 ## TODO (not in this round)
 
 - **Global strict verdict**: not in this round. The issue and the planned fix
-  live in the autotest design document, `tools/sdk_test/DESIGN.md`, section
+  live in the autotest design document, `tools/lab/runner/DESIGN.md`, section
   "TODO：pytest 的 skip 不是 PASS"; the guide's section 6 points there. The
   `usb_host` fixture does not wait for that change: it raises on an
   undeclared fixture or an unsupported agent.
 - **Automatic host-visible re-enumeration after flash/reset**: not in this
   round. The constraint and the candidate fixes (elevated device restart,
   switchable hub/VBUS, a `--reuse` mode) are a TODO in
-  `tools/sdk_test/DESIGN.md`, section "TODO：烧录/复位后的主机可见重枚举".
+  `tools/lab/runner/DESIGN.md`, section "TODO：烧录/复位后的主机可见重枚举".
 - MTP file browsing through WPD (assert `cherryusb.txt` content).
 - Linux/macOS agent backend (udev / IOKit).
 - UVC/UAC stream start and audio capture/playback.
@@ -421,11 +421,11 @@ alone: `middleware/bluetooth` (modified) and
   `cherryusb device cdc acm demo!`. The first `COM32` open was denied
   transiently and succeeded later; tests need a bounded retry (see the board
   baseline section).
-- Framework, agent side (committed): `tools/lab_agent/usb_host/`
+- Framework, agent side (committed): `tools/lab/agent/usb_host/`
   (9 files), `/testbed/{id}/usb/*` routes in `server.py`, gate/lifecycle in
   `testbed.py`, `usb:` option validation in `config.py`, 77 tests in
   `test_usb_host.py`. Last run: 283 tests OK (skipped=1).
-- Framework, runner side (committed): `tools/sdk_test/usb_host.py`,
+- Framework, runner side (committed): `tools/lab/runner/usb_host.py`,
   `suite_helpers/cherryusb.py`, the `usb_*` client methods,
   `LabAgentError.code`, the `usb_host` pytest fixture (raises, never skips),
   the reserved name, 53 tests in `test_usb_host_client.py`. Focused suite OK
@@ -435,7 +435,7 @@ alone: `middleware/bluetooth` (modified) and
 - Lab binding outside the repo: `E:\code2\lab\sifli-lab.yaml` now has a bare
   `fixture: usb_host` connection with `usb:` options; `--check` reports
   `Configuration OK.` Backup: `sifli-lab.yaml.bak-2026-11-14`.
-- Docs: this file; `tools/sdk_test/DESIGN.md` TODO for the global skip
+- Docs: this file; `tools/lab/runner/DESIGN.md` TODO for the global skip
   verdict; the guide's known-trap note.
 - Test asset `device/cdc_acm` (committed): approved. The
   official run passed 4/4 on the pre-review revision, after the cooperating
@@ -460,7 +460,7 @@ alone: `middleware/bluetooth` (modified) and
   findings are closed. The same reviewer then approved the three low-risk
   follow-ups (non-ASCII base64, `_pending` vs `_closed`, `transport` code
   docstring). Evidence: `test_usb_host_client.py` 53 tests OK, four behaviour
-  classes plus two edge fixes have sabotage records, and the full `sdk_test`
+  classes plus two edge fixes have sabotage records, and the full `lab.runner`
   suite ran 687 tests OK after the final fixes.
 - **Agent side: approved.** Two fix rounds. The first found a high-severity
   release/open race, two wrong `SPDRP_*` constants, hub grouping that adopted
@@ -469,7 +469,7 @@ alone: `middleware/bluetooth` (modified) and
   that the new race regression test blocked inside the registry lock and
   therefore could not fail without the fix; it now blocks in the backend
   enumeration and fails when either half of the lock is removed. Evidence:
-  `lab_agent` 283 tests OK (skipped=1) and the five sabotage red runs.
+  `lab.agent` 283 tests OK (skipped=1) and the five sabotage red runs.
 - **Example `device/cdc_acm`: approved.** One comment round: add
   `dut.drain()` before the console assertions, retry only `UsbConflict` /
   `UsbNotFound`, drop the redundant `com_ports` assertion, and tighten the
@@ -481,8 +481,8 @@ alone: `middleware/bluetooth` (modified) and
   shell readiness, the redundant `Driver=hcd` assertion). Board runs passed
   the case 1/1 each and the direct runs 4/4; the sabotages above all went red
   on the board.
-- Both full suites are green at the final state: `lab_agent` 283 tests OK,
-  `sdk_test` 687 tests OK.
+- Both full suites are green at the final state: `lab.agent` 283 tests OK,
+  `lab.runner` 687 tests OK.
 
 ### Remaining
 
@@ -502,9 +502,9 @@ stack.
 
 ```powershell
 . .\export.ps1
-python -m unittest discover -s tools/sdk_test/tests -p "test_*.py"
-python -m unittest discover -s tools/lab_agent/tests -p "test_*.py"
-python tools\lab_agent\runner.py -c E:\code2\lab\sifli-lab.yaml   # serve
+python -m unittest discover -s tools/lab/runner/tests -p "test_*.py"
+python -m unittest discover -s tools/lab/agent/tests -p "test_*.py"
+python tools\lab\agent\cli.py -c E:\code2\lab\sifli-lab.yaml   # serve
 python tools\sdk.py test run -T example/cherryusb/device/cdc_acm -p sf32lb52-lcd_a128r16_hcpu
 ```
 

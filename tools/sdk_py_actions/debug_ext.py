@@ -6,13 +6,13 @@
 Two execution modes share one command surface:
 
 * **local** (default) talks to this machine's serial ports and J-Link,
-  reusing :mod:`lab_agent.transport`;
+  reusing :mod:`lab.agent.transport`;
 * **remote** (``--agent-url``) asks a Lab Agent to do the same, holding a
   TTL'd debug lease so a test run and a debug session cannot drive one board at
   the same time.
 
 The command group stays thin: option parsing and printing here, behaviour in
-:mod:`sdk_py_actions.debug`, hardware in :mod:`lab_agent.transport` (local) or
+:mod:`sdk_py_actions.debug`, hardware in :mod:`lab.agent.transport` (local) or
 on the agent (remote).
 """
 
@@ -31,7 +31,7 @@ from typing import Optional
 import click
 
 # `sdk.py` puts tools/sdk_py_actions on sys.path; the sibling packages this
-# command reuses (sdk_test, lab_agent) live under tools/. `test_ext` does the
+# command reuses (lab.runner, lab.agent) live under tools/. `test_ext` does the
 # same thing for the same reason.
 _TOOLS_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _TOOLS_DIR not in sys.path:
@@ -689,10 +689,10 @@ def binding_callback(
     )
 
     # Imported here rather than at module load: the binding parser pulls in the
-    # sdk_test model, and `debug` is loaded on every sdk.py invocation whether
+    # lab.runner model, and `debug` is loaded on every sdk.py invocation whether
     # or not this command is used.
     from sdk_py_actions.debug import binding as debug_binding
-    from sdk_test.errors import SdkTestError
+    from lab.runner.errors import SdkTestError
 
     try:
         testbeds = debug_binding.load_testbeds(file)
