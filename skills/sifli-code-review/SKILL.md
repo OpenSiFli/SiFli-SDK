@@ -152,10 +152,10 @@ up there; when the task has one, read it from the path given in the task prompt.
 ## Step 1: Classify Changed Files
 
 Classify each changed file into one of six categories:
-- **General code**: C source/header files, build scripts (SConscript, SConstruct, Kconfig), configuration files
-- **Example README**: `README.md` or `README_EN.md` files in an example directory
-- **Example code**: C source/header files in `example/` directories (which also requires the general code checks)
-- **SDK documentation**: files under `docs/` directory (`.md`, `.rst`)
+- **General code**: C source/header files, build scripts (SConscript, SConstruct, Kconfig), configuration files — apply **Step 2**
+- **Example README**: `README.md` or `README_EN.md` files in an example directory — apply **Step 3**
+- **Example code**: C source/header files in `example/` directories — apply **Step 2** and **Step 4**
+- **SDK documentation**: files under `docs/` directory (`.md`, `.rst`) — apply **Step 3b**
 - **Test code**: `pytest/` suites (e.g. `example/*/pytest/`), `testcase.yaml`, the framework's own
   tests (`tools/lab/runner/tests/**`, `tools/lab/agent/tests/**`, `tools/lab/instruments/tests/**`),
   and `tests/**` (Python test files).

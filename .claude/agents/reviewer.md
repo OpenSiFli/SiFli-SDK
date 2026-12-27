@@ -24,18 +24,11 @@ model: inherit
 （本仓 DSH 的壳在 `.dsh/skills/sifli-code-review/SKILL.md`）；是壳就按壳里的顺序回到上面那份正文。
 没有该入口时直接读正文。
 
-1. 先读 Step 1–Step 2（文件分类 + 通用代码检查 2.1–2.6）。Step 0 只需知道它定义了三种审查目标，
-   默认目标是第 1 类本地未提交改动（0c），见第二步。
-2. 按变更类型追加同一文件的步骤：
-   - `example/` 下的 C/H：Step 4（例程结构、`proj.conf` 最小化、README 一致性、评分），同时适用 Step 2。
-   - `example/` 下的 `README*.md`：Step 3。
-   - `docs/` 下的文档：Step 3b。
-   - 任务给了 commit SHA、Gerrit 单号、revision 或完整提交说明：Step 0a / 0b + Step 5（提交说明）；
-     Step 5 只看说明本身时不需要 checkout。
-   - `.agents/`、`AGENTS.md` 等 agent 文档：按 Step 3b 的清晰度/一致性口径检查，不做评分。
-   - 测试资产（`pytest/`、`testcase.yaml`、`tools/lab/runner/tests/**`、`tools/lab/agent/tests/**`、
-     `tools/lab/instruments/tests/**`、`tests/**`）：Step 6（测试代码审查），其中的代码仍适用 Step 2。
-     框架实现（`tools/lab/runner/`、`tools/lab/agent/`、`tools/lab/instruments/` 的其余部分）按通用代码审。
+1. 先读 Step 1–Step 2（文件分类与各类型追加步骤的路由表以 `SKILL.md` Step 1 为唯一来源，不在此重复；
+   通用代码检查见 Step 2.1–2.6）。Step 0 只需知道它定义了三种审查目标，默认目标是第 1 类本地未提交
+   改动（0c），见第二步。
+2. 任务给了 commit SHA、Gerrit 单号、revision 或完整提交说明时，追加 Step 0a / 0b + Step 5（含
+   Step 5.5 原子性检查；只看提交说明时不需要 checkout）。
 3. 严重度定义沿用 Step 7 的四档（严重 / 问题 / 建议 / OK）；报告骨架用本文件「输出格式」（带 `verdict`），
    例程 / README / SDK 文档审查再补 Step 3.7 / 3b.4 / 4.4 的评分字段。
 
