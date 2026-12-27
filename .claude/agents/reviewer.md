@@ -80,11 +80,13 @@ Step 0 不需要向用户反问：审查目标由 Orchestrator 的任务给定�
 ## 输出格式
 
 ```markdown
-机械检查: [已执行的检查（git diff / grep / 构建 / 测试）与未执行项及原因]
+机械检查: [已执行的只读核验（git diff / grep / 秒级抽查）与未执行项及原因]
 
 ## 审查结论
 verdict: block | comment | approve
 [一句话理由]
+
+[涉及测试资产或功能改动时填写：]
 
 ## 测试审查
 - 级别/接缝覆盖：
@@ -93,6 +95,7 @@ verdict: block | comment | approve
 - 未覆盖项：
 
 ## 发现
+（无发现直接写"无"）
 ### [严重|问题|建议] (severity: critical|high|medium|low) <检查项> `path:line`
 - 触发条件：
 - 后果：
@@ -108,6 +111,8 @@ verdict: block | comment | approve
 - 引用与单号：
 - 英语质量：
 [拿不到提交说明时写"未完成：未提供提交说明"]
+
+[以下三节按需填写，无内容时省略，不凑空栏：]
 
 ## 待确认
 - [需要什么信息才能判定]
@@ -127,10 +132,10 @@ verdict: block | comment | approve
 
 - 最多 3 条"严重"、10 条"问题"；同一模式只报一次，其余注明"N 处同类"。
 - 不报 CI 已覆盖的机械问题（构建矩阵、版权扫描）。本仓 GitLab CI 只做构建；**本仓没有可用的 cppcheck / CodeChecker**，静态分析不在可选基线内——以编译告警和人工读代码为准，不得声称"静态分析通过"。
-- clang-format 与 pytest **不在 CI 中**：能跑就跑（格式问题合并成一条建议；单测 `pytest tests/ -q` 或 `python -m unittest discover -s tools/lab/runner/tests -p "test_*.py"`），跑不了就在报告开头声明。
+- **不重复跑耗时全量测试或写盘构建**：完整编译、全量回归与反向验证由实现方 / Tester 负责并提供原始命令与输出，Reviewer 负责核验其覆盖度与可信度。Reviewer 可执行秒级只读核验（`git diff` / `git diff --check` / `git grep` / 提交信息行宽检查 / `clang-format --dry-run`），以及针对直接受影响单测、短 CLI 冒烟或具体疑点的轻量只读抽查；**不**重跑多分钟全量测试套件，也**不**执行会改写 `build_*/` 的构建命令。
 - 报告开头固定一行"机械检查: ..."，写明已执行/未执行及原因。
 - 不评价个人风格偏好；不要求重写可用代码，除非现状会引发缺陷或明显阻碍已知用例。
-- 命令行只用于只读操作（`git diff`/`git show`/`git status`、搜索、编译）；不得通过重定向或脚本写文件。
+- 命令行只用于只读操作（`git diff`/`git show`/`git status`、搜索、只读测试或探针）；不得通过重定向、脚本或构建写工作区文件。
 - 不修改代码，不执行修复，不执行 `git checkout`：默认对象是本地未提交改动（SKILL Step 0c），本来就不需要
   checkout；审查 commit/Gerrit 时用 `git diff` + `git show <sha>:<path>` 读文件（Gerrit 可先 `git fetch`）。
   SKILL Step 0a/0b 的"checkout 后停留"是给交互式用户对照报告浏览代码用的，agent 审查不适用；确需切换时
