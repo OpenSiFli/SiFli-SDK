@@ -1,14 +1,15 @@
-# Instrument Command-Line Tools
+# ppk and la Command-Line Tools
 
-`sdk.py ppk` lets you drive a Nordic PPK2 power profiler directly from the
-command line, without writing a pytest suite. It shares the same dual-mode model
-as [`sdk.py debug`](debug.md):
+`sdk.py ppk` and `sdk.py la` let you drive a Nordic PPK2 power profiler or a
+sigrok-compatible logic analyzer directly from the command line, without writing
+a pytest suite. Both command groups share the same dual-mode model as
+[`sdk.py debug`](debug.md):
 
 - **Local mode (default)** talks directly to hardware attached to this machine.
 - **Remote mode (`--agent-url`)** routes requests through a Lab Agent using the
   same debug lease store (`~/.sifli/debug-leases.json`) and URL policy as
-  `sdk.py debug`, so console capture and power control can share one leased
-  board without conflicting with automated test runs.
+  `sdk.py debug`, so console capture, power control, and logic-analyzer capture
+  can share one leased board without conflicting with automated test runs.
 
 Exit codes follow `sdk.py`: `0` on success, `2` on usage errors or
 hardware/runtime failures, and `10` for other fatal errors.
@@ -16,8 +17,8 @@ hardware/runtime failures, and `10` for other fatal errors.
 ## 1. Common Remote Options
 
 Remote commands accept the options below (`info` takes no lease, so it omits
-`--ttl` and `--accept-firmware-change`; offline command `ppk convert` accepts
-no remote options):
+`--ttl` and `--accept-firmware-change`; offline commands `ppk convert` and
+`la analyze` accept no remote options):
 
 | Option | Purpose |
 | --- | --- |
@@ -28,7 +29,8 @@ no remote options):
 | `--accept-firmware-change` | Accept a firmware image change on the leased board |
 | `--allow-remote-debug` | Permit a non-loopback `--agent-url` |
 
-Remote-only options are rejected locally, and local-only options (`--port`) are
+Remote-only options are rejected locally, and local-only options (`--port`,
+`--driver`, `--conn`, `--sigrok-cli`, `--firmware-dir`, `--allow-kingstvis`) are
 rejected with `--agent-url`.
 
 ## 2. `sdk.py ppk`
@@ -69,3 +71,49 @@ and `--json`.
 
 Summary metrics include `mean_ua`, `min_ua`, `max_ua`, `p50_ua`, `p95_ua`
 (local), `p99_ua`, `rms_ua`, `charge_uah`, `energy_uwh`, and `dropped`.
+
+## 3. `sdk.py la`
+
+| Subcommand | Purpose |
+| --- | --- |
+| `info` | Scan sigrok devices, firmware status, channels, and sample rates (no lease remotely; shows `wiring`) |
+| `capture [options]` | Arm a capture, wait for completion, optionally decode, analyze, and export |
+| `analyze NPZ [options]` | Analyze a `capture.npz` archive offline (no `numpy` required) and optionally export `.kvdat` / `.sr` |
+
+### `sdk.py la capture`
+
+```bash
+# Local PWM capture with edge analysis and Kingst VIS export
+sdk.py la capture --channels CH0,CH1 --rate 48M --time 0.1 \
+    --trigger CH0=rising --analyze --kvdat pwm.kvdat --name CH0=PWM
+
+# Remote UART capture with protocol decoding
+sdk.py la capture --agent-url http://127.0.0.1:8760 --testbed-id tb_01 \
+    --channels CH0 --rate 1M --samples 50000 \
+    --decode uart:rx=CH0,baudrate=115200 --sr uart.sr
+```
+
+Key options:
+
+- `--channels` (required, comma-separated or repeatable);
+- `--rate` (e.g. `48M`, `1MHz`, `500k`, `1000000`; default `48M`);
+- `--time SECONDS` or `--samples COUNT` (mutually exclusive, one required);
+- `--trigger CH=rising|falling|low|high` (repeatable);
+- `--decode DECODER[:k=v,...]` (repeatable);
+- `--timeout SECONDS`;
+- `--analyze` (edges, initial level, frequency, period min/median/max, duty cycle);
+- `--kvdat PATH`, `--sr PATH`, `--npz PATH`, `--vcd PATH`;
+- `--name CH=SIGNAL` (label override; remotely merges over binding `wiring`);
+- Local-only: `--driver` (default `kingst-la2016`), `--conn`, `--sigrok-cli`,
+  `--firmware-dir`, `--allow-kingstvis`.
+
+### `sdk.py la analyze`
+
+```bash
+sdk.py la analyze capture.npz --channel CH0 --kvdat out.kvdat --sr out.sr --json
+```
+
+Duty cycle derives `high_first` strictly from `initial_level` (`0` means the
+first inter-edge interval is high, `1` means low). When a capture archive omits
+`levels`, `duty_cycle` is reported as `null` (`n/a` in text output) rather than
+guessed.

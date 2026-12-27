@@ -31,6 +31,7 @@ its `--help`) as the source of truth, and `sdk.py --help` / `sdk.py <command>
 | `test` | Automated test framework: discover, build, run | [Automated Test Guide](../../app_note/autotest_guide.md) |
 | `debug` | Serial/console/probe diagnostics, locally or through a Lab Agent, without a test case | [sdk.py debug](debug.md) |
 | `ppk` | Nordic PPK2 power control and current measurement (local or `--agent-url`) | [sdk.py ppk](instruments.md) |
+| `la` | Logic-analyzer capture, decode, analysis, and export (local or `--agent-url`) | [sdk.py la](instruments.md) |
 | `crash-dump` | Capture and analyze crash dumps | [Crash Dump CLI](../../app_note/crash_dump_cli.md), [Crash Analysis](../../app_note/crash_analysis.md) |
 
 ## Packages and Boards

@@ -30,6 +30,7 @@
 | `test` | 自动化测试框架：发现、构建、运行 | [自动化测试指南](../../app_note/autotest_guide.md) |
 | `debug` | 本地或经 Lab Agent 的串口/console/探针诊断，不需要 testcase | [sdk.py debug](debug.md) |
 | `ppk` | Nordic PPK2 供电控制与电流测量（本地或 `--agent-url`） | [sdk.py ppk](instruments.md) |
+| `la` | 逻辑分析仪抓包、解码、分析与导出（本地或 `--agent-url`） | [sdk.py la](instruments.md) |
 | `crash-dump` | 抓取并分析 crash dump | [crash-dump 命令行工具](../../app_note/crash_dump_cli.md)、[死机分析指南](../../app_note/crash_analysis.md) |
 
 ## 包与板卡

@@ -1,7 +1,8 @@
-# 仪表命令行工具
+# ppk 与 la 命令行工具
 
-`sdk.py ppk` 用于在脱离 pytest 测试用例的情况下，直接从命令行控制 Nordic
-PPK2 功耗仪。它沿用与 [`sdk.py debug`](debug.md) 相同的双后端模型：
+`sdk.py ppk` 与 `sdk.py la` 用于在脱离 pytest 测试用例的情况下，直接从命令行
+控制 Nordic PPK2 功耗仪与兼容 sigrok 的逻辑分析仪。两者沿用与
+[`sdk.py debug`](debug.md) 相同的双后端模型：
 
 - **本地模式（默认）**：直连本机 USB 硬件，无需配置 binding 或启动 Lab Agent。
 - **远程模式（`--agent-url`）**：经 Lab Agent 路由操作共享机台上的仪表，与
@@ -13,7 +14,8 @@ PPK2 功耗仪。它沿用与 [`sdk.py debug`](debug.md) 相同的双后端模�
 ## 1. 通用远程选项
 
 远程命令接受以下选项（`info` 不获取租约，因此不含 `--ttl` 与
-`--accept-firmware-change`；离线子命令 `ppk convert` 不接受任何远程选项）：
+`--accept-firmware-change`；离线子命令 `ppk convert`、`la analyze`
+不接受任何远程选项）：
 
 | 选项 | 作用 |
 | --- | --- |
@@ -24,8 +26,9 @@ PPK2 功耗仪。它沿用与 [`sdk.py debug`](debug.md) 相同的双后端模�
 | `--accept-firmware-change` | 接受租用板卡上的固件变化 |
 | `--allow-remote-debug` | 允许使用非回环地址的 `--agent-url` |
 
-远程专属选项在本地模式下会被拒绝，本地专属选项（`--port`）在使用
-`--agent-url` 时同样会被拒绝。
+远程专属选项在本地模式下会被拒绝，本地专属选项（`--port`、`--driver`、`--conn`、
+`--sigrok-cli`、`--firmware-dir`、`--allow-kingstvis`）在使用 `--agent-url`
+时同样会被拒绝。
 
 ## 2. `sdk.py ppk`
 
@@ -63,3 +66,48 @@ sdk.py ppk measure --agent-url http://127.0.0.1:8760 -p sf32lb52-lcd_n16r8 \
 
 统计指标包含 `mean_ua`、`min_ua`、`max_ua`、`p50_ua`、`p95_ua`（本地）、
 `p99_ua`、`rms_ua`、`charge_uah`、`energy_uwh` 与 `dropped`。
+
+## 3. `sdk.py la`
+
+| 子命令 | 作用 |
+| --- | --- |
+| `info` | 扫描 sigrok 设备、固件状态、通道与采样率（远程不获取租约，并输出 `wiring`） |
+| `capture [options]` | 启动抓包、等待结束，可选解码、分析并导出 |
+| `analyze NPZ [options]` | 离线分析 `capture.npz`（不依赖 `numpy`），可选导出 `.kvdat` / `.sr` |
+
+### `sdk.py la capture`
+
+```bash
+# 本地抓取 PWM 并分析、导出 Kingst VIS 文件
+sdk.py la capture --channels CH0,CH1 --rate 48M --time 0.1 \
+    --trigger CH0=rising --analyze --kvdat pwm.kvdat --name CH0=PWM
+
+# 远程抓取并做 UART 解码
+sdk.py la capture --agent-url http://127.0.0.1:8760 --testbed-id tb_01 \
+    --channels CH0 --rate 1M --samples 50000 \
+    --decode uart:rx=CH0,baudrate=115200 --sr uart.sr
+```
+
+常用选项：
+
+- `--channels`（必填，支持逗号分隔或重复传入）；
+- `--rate`（支持 `48M`、`1MHz`、`500k`、`1000000`，默认 `48M`）；
+- `--time SECONDS` 或 `--samples COUNT`（互斥，二选一）；
+- `--trigger CH=rising|falling|low|high`（可重复）；
+- `--decode DECODER[:k=v,...]`（可重复）；
+- `--timeout SECONDS`；
+- `--analyze`（边沿数、初始电平、频率、最小/中位/最大周期、占空比）；
+- `--kvdat PATH`、`--sr PATH`、`--npz PATH`、`--vcd PATH`；
+- `--name CH=SIGNAL`（通道标签覆盖；远程模式下会叠加在 binding 的 `wiring` 之上）；
+- 本地专属：`--driver`（默认 `kingst-la2016`）、`--conn`、`--sigrok-cli`、
+  `--firmware-dir`、`--allow-kingstvis`。
+
+### `sdk.py la analyze`
+
+```bash
+sdk.py la analyze capture.npz --channel CH0 --kvdat out.kvdat --sr out.sr --json
+```
+
+占空比计算严格根据 `initial_level` 推导 `high_first`（`0` 表示首段边沿区间为高电平，
+`1` 表示低电平）。若存档缺少 `levels` 字段，`duty_cycle` 返回 `null`（文本输出为 `n/a`），
+不会猜测初始电平。
