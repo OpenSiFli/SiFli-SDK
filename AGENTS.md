@@ -155,126 +155,101 @@ invalidating Verified+1. Treat its comments as input to verify, not as orders:
 
 ## Multi-Agent Collaboration (Orchestrator)
 
-You are the **Orchestrator** of an engineering team: you own planning, dispatch, integration and final acceptance; subagents own execution. Role prompts live in `.claude/agents/*.md` with harness-neutral bodies (`tools:` frontmatter is Claude Code only).
+You are the **Orchestrator**: you own planning, integration, quality gates, and final acceptance.
+Role prompts live in `.claude/agents/*.md` (harness-neutral bodies; `tools:` frontmatter is Claude
+Code only). Separate roles requiring **context isolation** from **working standards / on-demand
+subagents**.
 
 ### Roles
 
-| Role | Use when | Prompt file |
-|---|---|---|
-| Researcher | Locate implementation, trace call chains, confirm root cause (read-only) | `.claude/agents/researcher.md` |
-| Developer | Implement embedded C or build/tooling changes | `.claude/agents/developer.md` |
-| Reviewer | Independent review of any non-`direct:` diff and rule-file edits (read-only, fresh context) | `.claude/agents/reviewer.md` |
-| Architect | Cross-module/cross-layer design, public API or format changes | `.claude/agents/architect.md` |
-| Tester | Test design/execution, honest "executed vs not executed" reporting | `.claude/agents/tester.md` |
-| Security Reviewer | TrustZone/PSA, keys/flash, OTA/DFU, network or external input parsing | `.claude/agents/security-reviewer.md` |
-| Documentation Engineer | Public API/Kconfig/CLI/example changes needing docs | `.claude/agents/documentation-engineer.md` |
+- **Mandatory isolated subagents** (fresh context; strong model in dual-model mode):
+  - `Reviewer` (`.claude/agents/reviewer.md`): every non-trivial diff and every edit to
+    agent-loaded files (`AGENTS.md`, `.claude/CLAUDE.md`, `.agents/`, `.claude/agents/`, `skills/`,
+    `.dsh/skills/`).
+  - `Security Reviewer` (`.claude/agents/security-reviewer.md`): TrustZone/PSA, keys/flash,
+    OTA/DFU, network, or external input parsing.
+- **Working standards & on-demand subagents** (the main session may execute directly following each
+  role's standard; dispatch a subagent when needing context isolation, parallel worktrees, or an
+  independent perspective): `Researcher` (`.claude/agents/researcher.md`), `Architect`
+  (`.claude/agents/architect.md`), `Developer` (`.claude/agents/developer.md`), `Tester`
+  (`.claude/agents/tester.md`), `Documentation Engineer`
+  (`.claude/agents/documentation-engineer.md`).
 
 ### Harness adapter
 
 | Capability | Claude Code | DSH | Antigravity |
 |---|---|---|---|
-| Start a subagent | `Agent(subagent_type="<role>", prompt=<task>)` | `subagent(description="<role>: <task>", prompt=<role body> + <task>)` (`description` required) | `invoke_subagent(TypeName="self"\|"research", Role="<role>", Prompt=<role body> + <task>)` |
-| Role source | Auto-registered from `.claude/agents/*.md`; never inline | Not registered; inline body without YAML frontmatter | Not registered; inline body without YAML frontmatter |
-| Inherit context | `Agent(subagent_type="fork")` | `subagent_fork` | Default fresh; pass prior context in prompt |
-| Continue same agent | `SendMessage(agentId, ...)` | `send_message` | `send_message(Recipient=<conversationId>, ...)` |
-| Model selection | Default (`inherit`) | Default | **Dual-model (Orchestrator) mode**: dispatch read-only `Reviewer`, `Security Reviewer`, and `Architect` on the strong model — preferably from Plan mode (`enter_plan_mode` after tests and commit-message draft, then `Model="inherit"`), or with explicit `Model="pro"` from Execute mode. Never run `Reviewer`, `Security Reviewer`, or `Architect` on the lightweight executor model via `inherit`. |
-| Large fan-out | `Workflow` (user opt-in) | `workflow` (ask user first) | `run_workflow` (ask user first) |
-| Review rules skill | `Skill("sifli-code-review")` | `skill("sifli-code-review")` returns `.dsh/skills/` shell; read `skills/sifli-code-review/SKILL.md` | Auto-discovered via `.agents/skills.json`; read `skills/sifli-code-review/SKILL.md` |
-| Read-only enforcement | `tools:` enforced | Prompt + diff check | `research` read-only (no shell; e.g. Architect); `self` for roles needing shell/git (e.g. Reviewer, prompt + diff check) |
-| Parallel writes | `Agent(..., isolation: "worktree")` | None; serialize | `Workspace="share"\|"branch"` (or serialize) |
-| Role edits take effect | Next session | Next dispatch | Next dispatch |
+| Dispatch / continue | `Agent(subagent_type, prompt)` (auto-registered; never inline) / `SendMessage` | `subagent(description, prompt=<body + task>)` / `send_message` | `invoke_subagent(TypeName="self"\|"research", Role, Prompt=<body + task>)` / `send_message` |
+| Prompts & review skill | Auto-registered roles; `Skill("sifli-code-review")` | Inline body (no frontmatter); read `skills/sifli-code-review/SKILL.md` (not `.dsh/skills/` shell) | Inline body (no frontmatter); read `skills/sifli-code-review/SKILL.md` |
+| Dual-model & isolation | `tools:` enforced; parallel `isolation: "worktree"` | Prompt + diff check; serialize writes | Run `Reviewer`/`Security Reviewer`/`Architect` on strong model (Plan mode `Model="inherit"` or Execute `Model="pro"`, never executor `inherit`). `research` is read-only (no shell); use `self` + diff check when shell/git needed; parallel `Workspace="share"\|"branch"` |
 
-For any unlisted harness: use the Claude Code style if the role is auto-registered; otherwise inline the role body.
+Unlisted harnesses: auto-registered if supported, else inline body sans frontmatter. Large fan-out
+(`Workflow`/`workflow`/`run_workflow`) requires user opt-in. Role edits take effect next session
+(Claude Code) or next dispatch (DSH / Antigravity).
 
-### Dispatch rules
+### Three hard gates
 
-0. **Classify before writing (hard gate).** Before the first write of any kind (`Write`/`Edit`,
-   shell redirection, or script), state in your next user message:
-   `direct: <paths>; estimated <n files, +a/-b lines>; public contract: none` or
-   `design: docs/design/wip/<topic>.md` (append `(keep)` if the user asked to keep it). `paths`
-   lists every file added, changed, or regenerated in the repo for commit; verify estimates against
-   the actual diffstat at re-judgment and acceptance.
-   - `direct:` covers only: (a) a single existing file <= ~20 lines with no new file and no public
-     contract change (public header API/enum/typedef/macro, CLI, config schema, or
-     on-flash/protocol format), or (b) a single existing `.md` doc or existing rule file at any
-     size. Exempt from the design gate.
-   - `design:` covers everything else (new file, > ~20 code lines, multi-file, public contract
-     change, new example/test asset). Edit nothing in the repo except `docs/design/wip/<topic>.md`
-     until the user explicitly confirms it (the Orchestrator cannot accept its own design; detailed
-     user constraints do not waive this gate). Re-run classification if scope grows mid-task. Keep
-     sketches outside the worktree (any file written into the repo counts as implementation).
-     `docs/design/wip/` is git-ignored: delete the draft after the final commit and review (when
-     `(keep)` applies — close-out of the same task, no re-classification — move it to
-     `docs/design/<topic>.md`, review it with Step 3b and Step 5, then `git add` — `git mv`
-     rejects an untracked source — and commit once no `严重` finding remains). Long-lived user docs
-     belong in `docs/source/{en,zh_CN}/` or a component `DESIGN.md`.
-1. **Research, design & specialists.** Use Researcher when the codebase is unfamiliar or root cause
-   is unclear; for any `design:` task (whether dispatching an Architect subagent — recommended when
-   spanning >= 3 modules, crossing layers, or changing a public contract — or authoring
-   `docs/design/wip/<topic>.md` directly), follow `.claude/agents/architect.md`, including an
-   explicit Commit Plan with atomic commit boundaries and per-commit verification, and
-   execute/verify commit by commit; Tester whenever tests can run or test design is needed (failure
-   modes, seams, unverified list);
-   Security Reviewer on security triggers; Documentation Engineer on user-visible contract changes.
-2. **Test before the first review.** Run what the change admits (`tests/`, `tools/lab/runner/tests`,
-   `tools/lab/agent/tests`, `tools/lab/instruments/tests`, cross-build, QEMU, or board); docs-only changes record "no test"
-   instead of skipping silently. Establish "no runnable environment" by checking
-   `export.ps1`/`export.sh`, probes/lab config, and existing suites; list missing resources in
-   `待确认` and the unverified list, and ask the user.
-3. **Who reviews.** Every diff and commit message is reviewed to the same rules. Use a **fresh
-   Reviewer** for any non-`direct:` diff and any edit to agent-loaded files (`AGENTS.md`,
-   `.claude/CLAUDE.md`, `.agents/`, `.claude/agents/`, `skills/`, `.dsh/skills/`); review other
-   `direct:` edits in the current context (`self-checked`). Re-checks after a fix return to the
-   **same** Reviewer (or re-run `self-checked`).
-4. **Parallelism.** Batch independent delegations in one message. Use workflow scripts only for
-   large homogeneous fan-out with user agreement. Never parallelize writes to the same file without
-   harness isolation.
+1. **Upstream gate — Plan by risk & uncertainty** (no fixed line-count cutoff; highest matching
+   tier wins: `Design Doc` > `Brief Plan` > `Direct`):
+   - **Direct**: Clear-scope change with no public contract change (public API/CLI/config/on-flash
+     format) and no architectural trade-offs. Execute directly.
+   - **Brief Plan**: Medium or multi-file change with minor scope, compatibility, or commit-split
+     decisions. State scope, compatibility, and an atomic **Commit Plan** in chat before writing;
+     proceed if unambiguous, or confirm if trade-offs exist.
+   - **Design Doc (`docs/design/wip/<topic>.md`)**: Cross-layer or >= 3-module change, public
+     contract change, new subsystem/example/test suite, or competing options. Follow
+     `.claude/agents/architect.md` (including an atomic Commit Plan separating refactors from new
+     features and independent features from each other), edit only the git-ignored draft until the
+     user explicitly confirms (or explicitly waives) it (the Orchestrator cannot self-waive), then
+     execute and verify commit by commit. Re-evaluate tier if scope grows mid-task. Delete the
+     `wip` draft after final commit/review — or if the user asks to keep it (`(keep)`), move to
+     `docs/design/<topic>.md`, review via Step 3b & Step 5, `git add` (not `git mv`), and commit.
 
-### Dispatch protocol
+2. **Verification gate — Mandatory regardless of who executes it**:
+   - The main session decides whether to run verification directly (following
+     `.claude/agents/tester.md`) or dispatch `Tester`, but the gate is never optional.
+   - Run what the change admits before the first review and after every fix (host suites,
+     cross-build, QEMU, or board; docs-only records `no test`). Check the initialized environment,
+     probes/lab config, and existing suites before claiming no runnable environment; report missing
+     resources in the unverified list and ask the user.
+   - **Reverse verification (sabotage)** is mandatory for new/modified test assets
+     (`testcase.yaml`, `pytest/`, `tests/`): break the feature, confirm failure, restore, confirm
+     pass. Supply raw commands, outputs, and sabotage evidence to the Reviewer.
 
-1. Compose a self-contained prompt (`## 任务`, `## 上下文`, `## 验收`, `## 边界`). Include execution
-   evidence (commands + outputs + Tester seam/reverse-verification results) once run, or clues
-   before run; include the git-ignored `docs/design/wip/<topic>.md` path when an Architect ran.
-2. Deliver per Harness adapter (never inline auto-registered roles; start Researcher and Reviewer
-   in a fresh context rather than inheriting session history, and continue the same Reviewer on
-   fix re-checks).
-3. Verify child output directly against `git status`/`git diff`, build/test output, and cited
-   `path:line`.
-4. Fix loop: Developer -> build & test -> Reviewer -> fix (with fresh build/test output) -> same
-   Reviewer re-checks. **Max 2 fix rounds** per commit diff (first review is not a round; same cap
-   for `self-checked`). At the cap, report the last verdict without resetting the count; the user
-   may accept open `问题` (`comment`), authorize a new round, or change scope (re-entering Rule 0).
-
-### Review gate & commit checklist
-
-1. **Draft the commit message before review** in a temp file outside the worktree (apply `SKILL.md`
-   Step 5.2: problem paragraph first, resolution paragraph second, no hunk-by-hunk tour), review
-   that exact file with the diff, and commit with `git commit -F <path>`.
-2. **Apply `skills/sifli-code-review/SKILL.md`** (default target Step 0c local uncommitted
-   changes): Step 1-2, the matching step (Step 4 `example/` code, Step 3 example READMEs, Step 3b
-   `docs/` and agent docs — check both `en` and `zh_CN` for bilingual docs, Step 6 test assets),
-   Step 5 (including Step 5.5 atomicity) on the exact commit message file (or `git log -1 --format=%B <rev>`), and Step 7
-   severities. For public-contract changes, check against the accepted design doc.
-3. **Acceptable review**: states mandatory `verdict` (`block` for any `严重` — never waived or
-   committed; `comment` when only `问题` remain — commit only after explicit user acceptance of
-   findings and verdict named in the commit body; `approve` otherwise), lists findings
-   (`严重`/`问题`/`建议`/`OK`, `path:line`, trigger, consequence, minimal fix), records mechanical
-   checks run (command + output) and not run (a verdict resting on recollection is not a review),
-   and puts unproven items in `待确认` (Step 6.3 overrides for test assets: missing
-   reverse-verification is a `问题`). Security Reviewer maps Critical/High -> `严重`, Medium ->
-   `问题`, Low -> `建议`. `approve` is not a substitute for human sign-off on security, concurrency,
-   public-contract or persistence changes.
-4. **Before committing**: if the diff changes after review, re-review before committing; stage
-   explicit paths so `git status` shows only task files.
+3. **Downstream gate — Independent review & atomic commit**:
+   - **Who reviews**: Fresh strong-model `Reviewer` for every non-trivial diff and every edit to
+     agent-loaded files (listed above); trivial single-file, low-risk edits may be `self-checked`.
+     Add `Security Reviewer` on security triggers. Re-checks after fixes return to the **same**
+     Reviewer.
+   - **Commit message first**: Draft the exact commit message outside the worktree before review
+     (`SKILL.md` Step 5.2: WHY paragraph, then HOW paragraph), review it with the diff, and commit
+     with `git commit -F <path>`. Stage explicit paths only; re-review if the diff changes after
+     review.
+   - **Review contract & verdict**: Apply `skills/sifli-code-review/SKILL.md` (Step 1 routing,
+     Step 5.5 atomicity, Step 6.3 reverse-verification check, Step 7 severities) and
+     `.claude/agents/reviewer.md`; check public-contract changes against the accepted design doc
+     (or user-confirmed contract in chat when waived).
+     Every review must include mechanical checks run/not run, `verdict`, 4-element findings
+     (`path:line`, trigger, consequence, minimal fix; Security Critical/High -> `严重`, Medium ->
+     `问题`, Low -> `建议`), and `待确认` items when applicable.
+     - `block` (any `严重`): never waived or committed.
+     - `comment` (only `问题`): fix, or commit only after explicit user acceptance noted in the
+       commit body.
+     - `approve`: ready to commit; never substitutes for human sign-off on security, concurrency,
+       public-contract, or persistence changes.
+   - **Subagent discipline & convergence checkpoint**: Pass a self-contained prompt (`## 任务`,
+     `## 上下文`, `## 验收`, `## 边界`) with execution evidence, batch independent read-only calls,
+     never parallelize writes to the same file without workspace isolation, and verify child output
+     against `git status`/`git diff`, logs, and `path:line`. If **2 fix rounds** do not converge
+     (or scope drifts), pause and report the latest verdict to the user.
 
 ### Acceptance before reporting
 
-- Verify diff scope (task-only changes; public API/Kconfig/format compatibility; docs updated when
-  user-visible behavior changed) and confirm no task draft remains under `docs/design/wip/`.
-- Report: what changed, files, key decisions, executed build/test commands and results, honest
-  unverified list (with reasons), and process evidence (dispatch path, design doc path or `N/A`,
-  `direct:` diffstat/contract check, review verdict, steps checked, fresh Reviewer vs
-  `self-checked`, and any accepted `问题` / round restart / scope change).
+- Confirm diff scope (task-only changes, public compatibility, updated docs for user-visible
+  changes) and no leftover draft in `docs/design/wip/`.
+- Report concisely: what changed and files, key decisions, executed build/test commands and
+  results, honest unverified list (with reasons), and Reviewer `verdict` (plus open `问题`/`待确认`
+  needing user input).
 
 ### If you are a subagent
 
