@@ -3,7 +3,7 @@
 `wifi_peer` is the Wi-Fi counterpart of [`bt_peer`](../bt_peer/README.md): a
 board that is not an application under test but the *other end* of a link. It
 is an access point the DUT joins, driven over the same text protocol `bt_peer`
-uses, so one host layer (`lab.runner.instruments.console`) serves both.
+uses, so one host layer (`lab.instruments.peers.console`) serves both.
 
 That is what makes a Wi-Fi test self-contained. Without it a suite depends on
 whatever access point happens to be in radio range, and on credentials that

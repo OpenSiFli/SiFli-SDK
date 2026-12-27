@@ -17,7 +17,7 @@ from __future__ import annotations
 import re
 import time
 
-from lab.runner.instruments.errors import InstrumentCommandError
+from lab.instruments.peers.errors import InstrumentCommandError
 from lab.runner.suite_helpers import sifli_app
 
 #: Filled by one test and read by the next: the DUT name, the peer's own

@@ -11,7 +11,7 @@ represent" (a parser or firmware bug).
 
 from __future__ import annotations
 
-from ..errors import SdkTestError
+from lab.runner.errors import SdkTestError
 
 
 class InstrumentError(SdkTestError):

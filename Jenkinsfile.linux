@@ -143,6 +143,9 @@ mkdir -p "$REPORT_DIR"
                 stage('lab_agent') {
                     steps { unitTests('agent') }
                 }
+                stage('lab_instruments') {
+                    steps { unitTests('instruments') }
+                }
                 stage('la_analysis') {
                     steps { unitTests('la_analysis') }
                 }

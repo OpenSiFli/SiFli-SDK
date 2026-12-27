@@ -6,7 +6,7 @@
  * wifi_peer instrument firmware: protocol constants and shared types.
  *
  * The wire format is the one bt_peer uses, so the same host layer
- * (lab.runner.instruments.console) drives both instruments:
+ * (lab.instruments.peers.console) drives both instruments:
  *
  *   peer info                          -> @info proto=1 fw=... caps=... max_line=...
  *   peer req <id> <op> [key=value ...] -> @ok <id> [key=value ...] | @err <id> <code> <text>

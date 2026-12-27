@@ -20,7 +20,7 @@ import inspect
 from typing import Dict
 from typing import Type
 
-from ..host_instruments import HOST_FIXTURE_NAMES
+from ..constants import HOST_FIXTURE_NAMES
 from .bt_peer import BtPeer
 from .wifi_peer import WifiPeer
 
@@ -106,7 +106,7 @@ def register_instrument(name: str, factory: Type) -> None:
     # pytest process there is nothing to install into, and saying so is more
     # useful than a bare ModuleNotFoundError.
     try:
-        from .. import pytest_plugin
+        from lab.runner import pytest_plugin
     except ModuleNotFoundError as exc:  # pragma: no cover - only without pytest
         raise RuntimeError(
             "register_instrument() needs the pytest environment: the fixture it "

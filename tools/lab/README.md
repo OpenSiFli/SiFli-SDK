@@ -10,6 +10,7 @@ Host-side lab infrastructure backing `sdk.py test`, `sdk.py debug`, and future
 | --- | --- | --- |
 | [`runner/`](runner/README.md) | `lab.runner` | SDK-side test discovery, capability matching, build/run orchestration (`engine.py`), harnesses, pytest plugin, suite helpers, and reporting (no direct hardware ownership). |
 | [`agent/`](agent/README.md) | `lab.agent` | Machine-side hardware proxy that owns real boards, serial ports, probes, and instruments, serving leased testbeds over local HTTP. |
+| `instruments/` | `lab.instruments` | Shared instrument packages (currently `peers/` for peer-board line-protocol instruments and shared `constants.py`). |
 | `la_analysis/` | `lab.la_analysis` | Numerical analysis for logic-analyzer `capture.npz` archives (importable without `numpy`). |
 
 `tools/lab/__init__.py` stays intentionally empty of runtime imports so
@@ -49,6 +50,7 @@ PowerShell, `source ./export.sh` on Linux/macOS):
 ```bash
 python -m unittest discover -s tools/lab/runner/tests -p "test_*.py"
 python -m unittest discover -s tools/lab/agent/tests -p "test_*.py"
+python -m unittest discover -s tools/lab/instruments/tests -p "test_*.py"
 python -m unittest discover -s tools/lab/la_analysis/tests -p "test_*.py"
 python -m unittest discover -s tests/sdk_env -p "test_debug_ext.py"
 ```

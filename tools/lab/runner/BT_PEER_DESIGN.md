@@ -34,7 +34,7 @@
   - `bt_peer:ble` —— BLE 半边；
   - `bt_peer:classic` —— 经典蓝牙半边，M6 实现且只做 SPP（§14）；
   - `bt_peer:ble,classic` —— 一台 58X 仪表同时提供两项，宿主写这个能力集合。
-- 宿主包：`tools/lab/runner/instruments/`
+- 宿主包：`tools/lab/instruments/peers/`
 
 fixture 名描述的是**能力**，不是物理设备；一个物理仪表可以同时提供多种能力，
 由 binding 把能力映射到物理端口。
@@ -281,7 +281,7 @@ data_len     link=<n> tx_octets=<n> tx_time=<n>
 ### 6.1 文件
 
 ```
-tools/lab/runner/instruments/
+tools/lab/instruments/peers/
   __init__.py
   console.py      InstrumentConsole（含 ANSI / shell 提示符处理）
   bt_peer.py      BtPeer / BleInstrument / Link / AdvReport / Characteristic / Service
@@ -618,7 +618,7 @@ profile 语义和音频通路需要独立的固件模块。本期只做了 SPP�
 
 - 固件：`src/peer_classic.c/.h`，op 命名空间 `btc.*`，SPP 客户端与服务端
   两种角色（入向连接自动 accept）；
-- 宿主：`tools/lab/runner/instruments/classic.py` 的 `BtClassicInstrument`，
+- 宿主：`tools/lab/instruments/peers/classic.py` 的 `BtClassicInstrument`，
   通过 `bt_peer.classic` 暴露（§14.3）；
 - binding / 用例：一个 spec、一条流、能力集合 `bt_peer:ble,classic`（§7.4）；
 - `example/bt` 的工程布局是扁平 `project/`，测试用例的 `project_dir` 写
@@ -855,7 +855,7 @@ manager 的 bond 表。列表只有查询真的返回时才算证据；等待超
 
 ### 14.3 宿主 API
 
-`tools/lab/runner/instruments/classic.py`：
+`tools/lab/instruments/peers/classic.py`：
 
 ```python
 SPP_UUID = "1101"          # 显示序

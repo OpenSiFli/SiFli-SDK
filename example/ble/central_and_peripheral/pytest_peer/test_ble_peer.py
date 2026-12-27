@@ -30,7 +30,7 @@ import re
 import pytest
 
 from lab.runner.suite_helpers import sifli_app
-from lab.runner.instruments.errors import InstrumentCommandError
+from lab.instruments.peers.errors import InstrumentCommandError
 
 #: The prompt is ``msh />`` when DFS keeps a working directory and ``msh >``
 #: when it does not. Accept both rather than pinning one carrier's spelling.

@@ -542,7 +542,7 @@ HAL_QSPIEX_WRITE_PAGE       plain:[]   _rom:[]          <- 完全不在表中
   （默认 `dut`，旧调用不变），且只允许打开**本次分配申请过**的 fixture；SDK 侧
   `LabAgentClient`/`RemoteConsole` 带上 stream，pytest 插件按注册表提供 `bt_peer` fixture
   （`fixture: bt_peer:ble`，BLE 能力经 `bt_peer.ble.*` 暴露）。宿主实现位于
-  `tools/lab/runner/instruments/`，与仪表固件之间是 `@info`/`@ok`/`@err`/`@evt` 行协议——
+  `tools/lab/instruments/peers/`，与仪表固件之间是 `@info`/`@ok`/`@err`/`@evt` 行协议——
   命令集、规则与宿主 API 见 [`BT_PEER_DESIGN.md`](BT_PEER_DESIGN.md)。仪表不编译、不烧录、不复位——
   固件由实验室固定。多 DUT 走上面那条配对路径；仪表是固定固件的第二块板，两者不互相替代。
 - **同一 DUT 的命名 console（D+，2026-12 已实现并上板）**。第二路 console 属于**被测板**，

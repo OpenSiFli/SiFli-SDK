@@ -39,9 +39,9 @@ from .agent_client import RemoteConsole
 from .host_instruments import HOST_INSTRUMENTS
 from .host_instruments import HOST_FIXTURE_NAMES
 from .host_instruments import HostInstrument
-from .instruments import INSTRUMENTS
-from .instruments import InstrumentConsole
-from .instruments.registry import RESERVED_NAMES
+from lab.instruments.peers import INSTRUMENTS
+from lab.instruments.peers import InstrumentConsole
+from lab.instruments.peers.registry import RESERVED_NAMES
 from .fixtures import parse_fixture_ref
 from .harness.pytest import ENV_AGENT_URL
 from .harness.pytest import ENV_BUILD_DIR

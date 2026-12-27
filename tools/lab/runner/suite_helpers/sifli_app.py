@@ -20,8 +20,8 @@ import time
 from typing import Any
 from typing import Optional
 
-from ..instruments.errors import InstrumentCommandError
-from ..instruments.errors import InstrumentTimeout
+from lab.instruments.peers.errors import InstrumentCommandError
+from lab.instruments.peers.errors import InstrumentTimeout
 
 #: The shared service UUID of the peripheral examples: "sifli_app".
 SIFLI_APP_UUID = bytes(

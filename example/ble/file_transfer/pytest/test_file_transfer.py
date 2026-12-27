@@ -22,8 +22,8 @@ import time
 import pytest
 
 from lab.runner.suite_helpers import sifli_app
-from lab.runner.instruments.bt_peer import CCCD_UUID
-from lab.runner.instruments.errors import InstrumentTimeout
+from lab.instruments.peers.bt_peer import CCCD_UUID
+from lab.instruments.peers.errors import InstrumentTimeout
 
 #: The serial-transport service ("sifli_sd") and its data characteristic, as
 #: the DUT declares them (bf0_sibles_serial_trans_service.h).

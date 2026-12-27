@@ -17,15 +17,15 @@ from _instrument_support import info_line
 from _instrument_support import lines
 from _support import SdkTestCase
 
-from lab.runner.instruments.bt_peer import AdvReport
-from lab.runner.instruments.bt_peer import BtPeer
-from lab.runner.instruments.bt_peer import CCCD_UUID
-from lab.runner.instruments.bt_peer import Link
-from lab.runner.instruments.console import InstrumentConsole
-from lab.runner.instruments.errors import InstrumentCapabilityError
-from lab.runner.instruments.errors import InstrumentCommandError
-from lab.runner.instruments.errors import InstrumentProtocolError
-from lab.runner.instruments.errors import InstrumentTimeout
+from lab.instruments.peers.bt_peer import AdvReport
+from lab.instruments.peers.bt_peer import BtPeer
+from lab.instruments.peers.bt_peer import CCCD_UUID
+from lab.instruments.peers.bt_peer import Link
+from lab.instruments.peers.console import InstrumentConsole
+from lab.instruments.peers.errors import InstrumentCapabilityError
+from lab.instruments.peers.errors import InstrumentCommandError
+from lab.instruments.peers.errors import InstrumentProtocolError
+from lab.instruments.peers.errors import InstrumentTimeout
 
 
 def peer_for(replies=None, initial="", capability="ble", caps="ble"):

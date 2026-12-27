@@ -36,7 +36,7 @@ from lab.runner.harness.pytest import ENV_AGENT_URL
 from lab.runner.harness.pytest import ENV_DUTS_FILE
 from lab.runner.harness.pytest import ENV_FIXTURES
 from lab.runner.harness.pytest import ENV_TESTBED_ID
-from lab.runner.instruments import registry
+from lab.instruments.peers import registry
 from lab.runner.ppk2 import Measurement
 from lab.runner.ppk2 import Ppk2
 from lab.runner.ppk2 import Ppk2CaptureError

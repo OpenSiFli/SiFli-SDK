@@ -74,6 +74,7 @@ Host self-tests need no hardware, but must run in the SDK Python environment fro
 ```bash
 python -m unittest discover -s tools/lab/runner/tests -p "test_*.py"
 python -m unittest discover -s tools/lab/agent/tests -p "test_*.py"
+python -m unittest discover -s tools/lab/instruments/tests -p "test_*.py"
 python -m unittest discover -s tools/lab/la_analysis/tests -p "test_*.py"
 ```
 
@@ -213,7 +214,7 @@ For any unlisted harness: use the Claude Code style if the role is auto-register
    Tester whenever tests can run or test design is needed (failure modes, seams, unverified list);
    Security Reviewer on security triggers; Documentation Engineer on user-visible contract changes.
 2. **Test before the first review.** Run what the change admits (`tests/`, `tools/lab/runner/tests`,
-   `tools/lab/agent/tests`, `tools/lab/la_analysis/tests`, cross-build, QEMU, or board); docs-only changes record "no test"
+   `tools/lab/agent/tests`, `tools/lab/instruments/tests`, `tools/lab/la_analysis/tests`, cross-build, QEMU, or board); docs-only changes record "no test"
    instead of skipping silently. Establish "no runnable environment" by checking
    `export.ps1`/`export.sh`, probes/lab config, and existing suites; list missing resources in
    `待确认` and the unverified list, and ask the user.

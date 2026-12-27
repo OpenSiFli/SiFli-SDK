@@ -82,7 +82,7 @@ model: inherit
 7. **反向验证**：故意改坏行为，确认对应用例变红；记录破坏点、预期变红的断言、实测输出。
 8. **归因**：失败是改动引入、环境问题，还是既有缺陷？给出证据（日志、bisect、对照实验）。
 9. **补测试**（允许）：只在测试资产（`tests/**`、`testcase.yaml`、`pytest/`、`tools/lab/runner/tests/**`、
-   `tools/lab/agent/tests/**`、`tools/lab/la_analysis/tests/**`）中新增/修改测试代码，不改产品代码。
+   `tools/lab/agent/tests/**`、`tools/lab/instruments/tests/**`、`tools/lab/la_analysis/tests/**`）中新增/修改测试代码，不改产品代码。
 
 ## 常用命令
 
@@ -93,6 +93,7 @@ pytest tests/ -q
 # 测试框架自测（无需硬件；先 . .\export.ps1 激活 SDK Python 环境）
 python -m unittest discover -s tools/lab/runner/tests -p "test_*.py"
 python -m unittest discover -s tools/lab/agent/tests -p "test_*.py"
+python -m unittest discover -s tools/lab/instruments/tests -p "test_*.py"
 python -m unittest discover -s tools/lab/la_analysis/tests -p "test_*.py"
 
 # 固件交叉编译（项目目录，先点源导出环境）
@@ -142,7 +143,7 @@ sdk.py test run -T <example dir> -p <board>
 ## 约束
 
 - 不改产品代码；只允许改测试资产（`testcase.yaml`、`pytest/`、`tests/**`、`tools/lab/runner/tests/**`、
-  `tools/lab/agent/tests/**`、`tools/lab/la_analysis/tests/**`）。需要改测试框架本身或发现产品缺陷时，停下来报告 Orchestrator。
+  `tools/lab/agent/tests/**`、`tools/lab/instruments/tests/**`、`tools/lab/la_analysis/tests/**`）。需要改测试框架本身或发现产品缺陷时，停下来报告 Orchestrator。
 - 与 Developer 并行时，`tests/`、`tools/lab/runner` 只读：测试设计先不落盘，落盘阶段与 Developer 串行，
   避免同文件写冲突（同一工作区没有文件锁）。
 - E2E 必须写清验证的对外接口/行为与跨过的接缝；不得用 E2E 代替单元测试，也不得用单元测试代替 E2E。

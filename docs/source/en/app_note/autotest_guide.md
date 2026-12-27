@@ -901,7 +901,7 @@ and usage live in its own `README.md`.
 
 **The protocol.** Host and firmware speak a line protocol (`peer info`, `peer req <id> <op> ...`; the device answers
 `@info` / `@ok` / `@err` / `@evt`), so a response is matched by request id rather than by scraping ulog text. The host
-side lives in `tools/lab/runner/instruments/`; the command set, the rules and the host API are in
+side lives in `tools/lab/instruments/peers/`; the command set, the rules and the host API are in
 [`tools/lab/runner/BT_PEER_DESIGN.md`](../../../../tools/lab/runner/BT_PEER_DESIGN.md).
 The Wi-Fi side shares that wire format; its ops are `ap.start` (`ssid=` / `key=` / `mac=` / `ch=`),
 `ap.stop`, `ap.status` and `state.reset`. What changes between instruments is the project, not the mechanism.

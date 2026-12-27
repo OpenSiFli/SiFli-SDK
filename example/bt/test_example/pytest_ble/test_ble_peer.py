@@ -23,7 +23,7 @@ from __future__ import annotations
 import time
 
 from lab.runner.suite_helpers import sifli_app
-from lab.runner.instruments.errors import InstrumentTimeout
+from lab.instruments.peers.errors import InstrumentTimeout
 
 #: Low byte 0x11 starts the burst, 0x0A is the payload length and 0x14 the
 #: packet count. The wire writes the word little-endian.

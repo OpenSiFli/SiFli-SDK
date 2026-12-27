@@ -11,7 +11,7 @@ built on it.
 The protocol is deliberately independent of any one firmware image: the old
 ``lab.runner.ble_peer`` parsed ``diss`` log text and therefore knew the example it
 was talking to. Here the firmware answers ``@ok``/``@err``/``@evt`` lines, and
-nothing above :class:`~lab.runner.instruments.console.InstrumentConsole` reads
+nothing above :class:`~lab.instruments.peers.console.InstrumentConsole` reads
 device logs.
 """
 

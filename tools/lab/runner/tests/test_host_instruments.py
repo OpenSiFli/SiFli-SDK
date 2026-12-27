@@ -24,10 +24,11 @@ from _support import SdkTestCase
 from _support import TOOLS_DIR
 
 from lab.agent.host_capabilities import HOST_CAPABILITIES as AGENT_HOST_CAPABILITIES
+from lab.instruments.constants import HOST_FIXTURE_NAMES as INSTRUMENT_HOST_FIXTURE_NAMES
+from lab.instruments.peers import registry
 from lab.runner.host_instruments import HOST_FIXTURE_NAMES
 from lab.runner.host_instruments import HOST_INSTRUMENTS
 from lab.runner.host_instruments import HostInstrument
-from lab.runner.instruments import registry
 
 try:
     import pytest as _pytest  # noqa: F401
@@ -42,6 +43,7 @@ class TestTable(SdkTestCase):
         for name, entry in HOST_INSTRUMENTS.items():
             self.assertEqual(name, entry.name)
         self.assertEqual(frozenset(HOST_INSTRUMENTS), HOST_FIXTURE_NAMES)
+        self.assertEqual(HOST_FIXTURE_NAMES, INSTRUMENT_HOST_FIXTURE_NAMES)
 
     def test_every_entry_carries_what_the_fixture_needs(self):
         for entry in HOST_INSTRUMENTS.values():

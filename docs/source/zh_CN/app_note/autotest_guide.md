@@ -845,7 +845,7 @@ python tools/sdk.py test run -T tests/drivers/camera/camera_framework -t camera_
 
 **协议。** 宿主与固件之间是一套行协议（`peer info`、`peer req <id> <op> ...`；设备回
 `@info` / `@ok` / `@err` / `@evt`），响应按请求 id 配对，不再靠抓 ulog 文本。宿主实现位于
-`tools/lab/runner/instruments/`；命令集、规则与宿主 API 见
+`tools/lab/instruments/peers/`；命令集、规则与宿主 API 见
 [`tools/lab/runner/BT_PEER_DESIGN.md`](../../../../tools/lab/runner/BT_PEER_DESIGN.md)。
 Wi-Fi 一侧共用同一套线上格式，操作是 `ap.start`（`ssid=` / `key=` / `mac=` / `ch=`）、
 `ap.stop`、`ap.status`、`state.reset`。两套命令都靠同一份宿主层解析，所以换的是一个工程，

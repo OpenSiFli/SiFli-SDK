@@ -7,8 +7,8 @@ a single-line text protocol. One image carries the BLE half (GAP/GATT) and, on
 58X, the Classic (BR/EDR) half (inquiry and SPP). The design is in
 [`tools/lab/runner/BT_PEER_DESIGN.md`](../../../tools/lab/runner/BT_PEER_DESIGN.md).
 
-Host side: `tools/lab/runner/instruments/bt_peer.py` (`BtPeer` /
-`BleInstrument`) for BLE and `tools/lab/runner/instruments/classic.py`
+Host side: `tools/lab/instruments/peers/bt_peer.py` (`BtPeer` /
+`BleInstrument`) for BLE and `tools/lab/instruments/peers/classic.py`
 (`BtClassicInstrument`) for Classic. The lab wiring is `fixture: bt_peer:ble`
 or `fixture: bt_peer:ble,classic` in the testcase and a matching
 `connections:` entry in the lab binding.

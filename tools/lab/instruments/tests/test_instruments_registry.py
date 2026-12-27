@@ -14,7 +14,7 @@ import unittest
 
 from _support import SdkTestCase
 
-from lab.runner.instruments import registry
+from lab.instruments.peers import registry
 
 
 class TestRegistry(SdkTestCase):

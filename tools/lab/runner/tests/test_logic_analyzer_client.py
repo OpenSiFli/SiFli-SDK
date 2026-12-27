@@ -33,7 +33,7 @@ from lab.runner.errors import LabAgentError
 from lab.runner.harness.pytest import ENV_AGENT_URL
 from lab.runner.harness.pytest import ENV_FIXTURES
 from lab.runner.harness.pytest import ENV_TESTBED_ID
-from lab.runner.instruments import registry
+from lab.instruments.peers import registry
 from lab.runner.logic_analyzer import Capture
 from lab.runner.logic_analyzer import CaptureToken
 from lab.runner.logic_analyzer import Decoded

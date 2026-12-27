@@ -31,14 +31,14 @@ from _instrument_support import info_line
 from _instrument_support import lines
 from _support import SdkTestCase
 
-from lab.runner.instruments.bt_peer import BtPeer
-from lab.runner.instruments.classic import ClassicDevice
-from lab.runner.instruments.classic import ClassicLink
-from lab.runner.instruments.classic import ClassicLocal
-from lab.runner.instruments.classic import SPP_UUID
-from lab.runner.instruments.console import InstrumentConsole
-from lab.runner.instruments.errors import InstrumentProtocolError
-from lab.runner.instruments.errors import InstrumentTimeout
+from lab.instruments.peers.bt_peer import BtPeer
+from lab.instruments.peers.classic import ClassicDevice
+from lab.instruments.peers.classic import ClassicLink
+from lab.instruments.peers.classic import ClassicLocal
+from lab.instruments.peers.classic import SPP_UUID
+from lab.instruments.peers.console import InstrumentConsole
+from lab.instruments.peers.errors import InstrumentProtocolError
+from lab.instruments.peers.errors import InstrumentTimeout
 
 
 def peer_for(replies=None, initial=""):

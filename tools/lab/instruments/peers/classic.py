@@ -3,7 +3,7 @@
 """Classic Bluetooth half of the ``bt_peer`` instrument.
 
 ``bt_peer:ble,classic`` is a capability *set*, not two fixtures: one
-:class:`~lab.runner.instruments.console.InstrumentConsole`, one console stream.
+:class:`~lab.instruments.peers.console.InstrumentConsole`, one console stream.
 The Classic operations are namespaced ``btc.*`` and multiplexed by request id /
 event sequence exactly like ``gap.*`` / ``gatt.*``.
 
@@ -24,7 +24,7 @@ Wire conventions, stated once because they are easy to get backwards:
 ``classic``; a BLE-only image fails there with a sentence rather than at the
 first ``btc.*`` command. Anything the firmware has not implemented is an
 ``@err <id> unsupported <op>``, which surfaces as a normal
-:class:`~lab.runner.instruments.errors.InstrumentCommandError`.
+:class:`~lab.instruments.peers.errors.InstrumentCommandError`.
 """
 
 from __future__ import annotations

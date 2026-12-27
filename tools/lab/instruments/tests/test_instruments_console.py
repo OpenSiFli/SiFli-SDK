@@ -16,12 +16,12 @@ from _instrument_support import info_line
 from _instrument_support import lines
 from _support import SdkTestCase
 
-from lab.runner.instruments.console import EVENT_LIMIT
-from lab.runner.instruments.console import InstrumentConsole
-from lab.runner.instruments.errors import InstrumentCapabilityError
-from lab.runner.instruments.errors import InstrumentCommandError
-from lab.runner.instruments.errors import InstrumentProtocolError
-from lab.runner.instruments.errors import InstrumentTimeout
+from lab.instruments.peers.console import EVENT_LIMIT
+from lab.instruments.peers.console import InstrumentConsole
+from lab.instruments.peers.errors import InstrumentCapabilityError
+from lab.instruments.peers.errors import InstrumentCommandError
+from lab.instruments.peers.errors import InstrumentProtocolError
+from lab.instruments.peers.errors import InstrumentTimeout
 
 
 class TestRequests(SdkTestCase):
