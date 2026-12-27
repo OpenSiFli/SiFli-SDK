@@ -209,8 +209,12 @@ For any unlisted harness: use the Claude Code style if the role is auto-register
      rejects an untracked source — and commit once no `严重` finding remains). Long-lived user docs
      belong in `docs/source/{en,zh_CN}/` or a component `DESIGN.md`.
 1. **Research, design & specialists.** Use Researcher when the codebase is unfamiliar or root cause
-   is unclear; Architect when spanning >= 3 modules, crossing layers, or changing a public contract;
-   Tester whenever tests can run or test design is needed (failure modes, seams, unverified list);
+   is unclear; for any `design:` task (whether dispatching an Architect subagent — recommended when
+   spanning >= 3 modules, crossing layers, or changing a public contract — or authoring
+   `docs/design/wip/<topic>.md` directly), follow `.claude/agents/architect.md`, including an
+   explicit Commit Plan with atomic commit boundaries and per-commit verification, and
+   execute/verify commit by commit; Tester whenever tests can run or test design is needed (failure
+   modes, seams, unverified list);
    Security Reviewer on security triggers; Documentation Engineer on user-visible contract changes.
 2. **Test before the first review.** Run what the change admits (`tests/`, `tools/lab/runner/tests`,
    `tools/lab/agent/tests`, `tools/lab/instruments/tests`, cross-build, QEMU, or board); docs-only changes record "no test"
@@ -249,7 +253,7 @@ For any unlisted harness: use the Claude Code style if the role is auto-register
 2. **Apply `skills/sifli-code-review/SKILL.md`** (default target Step 0c local uncommitted
    changes): Step 1-2, the matching step (Step 4 `example/` code, Step 3 example READMEs, Step 3b
    `docs/` and agent docs — check both `en` and `zh_CN` for bilingual docs, Step 6 test assets),
-   Step 5 on the exact commit message file (or `git log -1 --format=%B <rev>`), and Step 7
+   Step 5 (including Step 5.5 atomicity) on the exact commit message file (or `git log -1 --format=%B <rev>`), and Step 7
    severities. For public-contract changes, check against the accepted design doc.
 3. **Acceptable review**: states mandatory `verdict` (`block` for any `严重` — never waived or
    committed; `comment` when only `问题` remain — commit only after explicit user acceptance of

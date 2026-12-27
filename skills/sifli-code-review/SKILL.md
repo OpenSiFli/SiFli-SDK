@@ -573,6 +573,11 @@ ext-redmine: #id, REDMINE-id
   and the template carrying it are one sub-system; so are a driver and the board file that
   enables it. 5.4's single connected account, and one scope (5.1) naming that sub-system, must
   cover the diff; whatever they cannot cover is a second change, and its presence is a 问题.
+- **Separate refactoring from new features, and split independent sub-features.** Even under one
+  user request, structural refactoring (e.g., reorganizing modules) belongs in its own commit(s)
+  ahead of new features, and independent sub-features or commands with no code dependency on each
+  other should be split into separately reviewable and revertable commits rather than bundled
+  into one oversized diff. Flag bundling them together as a **问题**.
 - Formatting-only edits and drive-by fixes never ride along (Step 2.4).
 
 ## Step 6: Test Code Review (for test assets)
@@ -752,7 +757,10 @@ Present the review as a structured report:
 [If the message is unavailable, write "未完成：未提供提交说明" instead of omitting the section]
 
 #### 详细说明
-[Findings on why/how explanation, completeness]
+[Findings on why/how explanation, paragraph split, body width]
+
+#### 完整性与原子性
+[Findings on 5.4 completeness and 5.5 atomicity — whether unrelated changes, refactoring + features, or independent sub-features should be split]
 
 #### 英语质量
 [Grammar, spelling, expression issues]

@@ -111,6 +111,7 @@ verdict: block | comment | approve
 ## Commit Message 审查
 - 标题格式与长度：
 - WHY / HOW：
+- 原子性（Step 5.5）：
 - 引用与单号：
 - 英语质量：
 [拿不到提交说明时写"未完成：未提供提交说明"]
