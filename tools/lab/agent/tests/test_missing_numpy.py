@@ -86,8 +86,8 @@ sys.meta_path.insert(0, _BlockNumpy())
 
 if scenario == "imports":
     from lab.agent.config import parse_runner_config
-    from lab.agent.ppk2 import protocol
-    from lab.agent.ppk2.base import parse_ppk2_options
+    from lab.instruments.ppk2 import protocol
+    from lab.instruments.ppk2.base import parse_ppk2_options
 
     options = parse_ppk2_options({"port": "COM7", "voltage_mv": 3300})
     config = parse_runner_config(_config(False), source="<memory>", sdk_root=root)
@@ -113,8 +113,8 @@ elif scenario == "runtime":
     }
 elif scenario == "ppk2":
     from lab.agent.config import parse_runner_config
-    from lab.agent.ppk2 import create_service
-    from lab.agent.ppk2.null import UnsupportedPpk2
+    from lab.instruments.ppk2 import create_service
+    from lab.instruments.ppk2.null import UnsupportedPpk2
     from lab.agent.server import LabAgentServer
     from lab.agent.testbed import LabManager
 

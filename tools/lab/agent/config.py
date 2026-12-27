@@ -460,7 +460,7 @@ def _check_ppk2_port_conflicts(testbeds: List[TestBed], source: str) -> None:
     written as ``COM8`` is compared with the concrete port a console descriptor
     resolved to. ``auto`` names no port yet and is left to discovery.
     """
-    from .ppk2.base import PPK2_FIXTURE
+    from lab.instruments.ppk2.base import PPK2_FIXTURE
 
     for testbed in testbeds:
         for connection in testbed.connections:

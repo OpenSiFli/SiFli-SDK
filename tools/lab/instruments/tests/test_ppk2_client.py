@@ -37,16 +37,16 @@ from lab.runner.harness.pytest import ENV_DUTS_FILE
 from lab.runner.harness.pytest import ENV_FIXTURES
 from lab.runner.harness.pytest import ENV_TESTBED_ID
 from lab.instruments.peers import registry
-from lab.runner.ppk2 import Measurement
-from lab.runner.ppk2 import Ppk2
-from lab.runner.ppk2 import Ppk2CaptureError
-from lab.runner.ppk2 import Ppk2Capability
-from lab.runner.ppk2 import Ppk2Conflict
-from lab.runner.ppk2 import Ppk2Error
-from lab.runner.ppk2 import Ppk2NotFound
-from lab.runner.ppk2 import Ppk2Timeout
-from lab.runner.ppk2 import Ppk2Unavailable
-from lab.runner.ppk2 import translate_error
+from lab.instruments.ppk2.client import Measurement
+from lab.instruments.ppk2.client import Ppk2
+from lab.instruments.ppk2.client import Ppk2CaptureError
+from lab.instruments.ppk2.client import Ppk2Capability
+from lab.instruments.ppk2.client import Ppk2Conflict
+from lab.instruments.ppk2.client import Ppk2Error
+from lab.instruments.ppk2.client import Ppk2NotFound
+from lab.instruments.ppk2.client import Ppk2Timeout
+from lab.instruments.ppk2.client import Ppk2Unavailable
+from lab.instruments.ppk2.client import translate_error
 
 try:
     import pytest as _pytest  # noqa: F401
@@ -195,11 +195,11 @@ def names(client):
 
 class TestCapabilities(SdkTestCase):
     def test_the_module_docstring_points_at_the_agent_sources(self):
-        import lab.runner.ppk2 as ppk2_module
+        import lab.instruments.ppk2.client as ppk2_module
 
         doc = ppk2_module.__doc__ or ""
         self.assertIn("tools/lab/agent/server.py", doc)
-        self.assertIn("tools/lab/agent/ppk2/service.py", doc)
+        self.assertIn("tools/lab/instruments/ppk2/service.py", doc)
         self.assertNotIn("docs/design/wip", doc)
 
     def test_decodes_the_documented_payload(self):
@@ -484,7 +484,7 @@ class TestCapture(SdkTestCase):
             {"closed": False, "state": "stopping"},
             {"closed": True},
         ]
-        with mock.patch("lab.runner.ppk2.CLOSE_RETRY_DELAY_S", 0.0):
+        with mock.patch("lab.instruments.ppk2.client.CLOSE_RETRY_DELAY_S", 0.0):
             supply.close()
         self.assertEqual(
             [call for call in client.calls if call[0] == "close"],
@@ -496,7 +496,7 @@ class TestCapture(SdkTestCase):
         supply = Ppk2(client, TESTBED)
         supply.measure_for(1.0)
         client.close_payloads = [{"closed": False, "state": "stopping"}] * 3
-        with mock.patch("lab.runner.ppk2.CLOSE_RETRY_DELAY_S", 0.0):
+        with mock.patch("lab.instruments.ppk2.client.CLOSE_RETRY_DELAY_S", 0.0):
             with self.assertRaises(Ppk2Conflict) as caught:
                 supply.close()
         self.assertIn("still stopping", str(caught.exception))
@@ -533,7 +533,7 @@ class TestCapture(SdkTestCase):
         client = FakePpk2Client()
         supply = Ppk2(client, TESTBED)
         measurement = supply.measure_for(1.0)
-        with mock.patch("lab.runner.ppk2.CHUNK_BYTES", 8):
+        with mock.patch("lab.instruments.ppk2.client.CHUNK_BYTES", 8):
             samples = measurement.load_samples()
             again = measurement.load_samples()
         self.assertEqual(samples.tolist(), [1.0, 1.0, 1.0, 1.0])

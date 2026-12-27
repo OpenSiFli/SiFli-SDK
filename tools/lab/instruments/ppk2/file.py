@@ -18,7 +18,7 @@ app's chart, so a capture made by a suite can be inspected there.
 when it has the digital channels, they go into the frames beside the current,
 and without them all eight are written low.
 :func:`convert_csv_to_ppk2` rewrites the ``time_s,current_ua`` CSV that
-:meth:`lab.runner.ppk2.Measurement.save_csv` wrote; a CSV with ``D0``..``D7``
+:meth:`lab.instruments.ppk2.client.Measurement.save_csv` wrote; a CSV with ``D0``..``D7``
 columns carries its levels into the session. That series is a 1 ms mean, so the
 session becomes a 1 kS/s capture, not the full-rate waveform.
 
@@ -292,7 +292,7 @@ def convert_csv_to_ppk2(src: str, dst: str) -> Tuple[int, int]:
     """Rewrite the SDK's ``time_s,current_ua`` CSV as a session file.
 
     The sample rate is the smallest step between the first timestamps; the CSV
-    that :meth:`lab.runner.ppk2.Measurement.save_csv` writes is a 1 ms mean, so
+    that :meth:`lab.instruments.ppk2.client.Measurement.save_csv` writes is a 1 ms mean, so
     this is normally a 1 kS/s capture. A ``.ppk2`` has no timestamps, so a
     missing row is filled with one frame of :data:`LOST_SAMPLE_UA` to keep the
     rest of the trace where it was in time.

@@ -1135,7 +1135,7 @@ def test_advertising_current(dut, ppk2):
 `m.save_csv(path)` 写出 1 ms 均值。
 
 `m.save_ppk2(path)` 把全速采样写成 Nordic Power Profiler 的 `.ppk2` 会话文件，可直接在
-App 里打开波形。已经存成 CSV 的采集可以用 `lab.runner.ppk2_file` 里的
+App 里打开波形。已经存成 CSV 的采集可以用 `lab.instruments.ppk2.file` 里的
 `convert_csv_to_ppk2(src, dst)` 转成会话文件；由于 `save_csv` 写的是 1 ms 均值，转出的
 会话是 1 kS/s，而不是全速波形。CSV 的采样周期必须对应 App 支持的采样率
 （1/10/100/1k/10k/100k S/s）；`save_csv` 默认的 1 ms 得到 1 kS/s。

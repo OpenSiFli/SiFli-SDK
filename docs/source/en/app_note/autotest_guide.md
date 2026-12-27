@@ -1221,7 +1221,7 @@ raw float32 microamp series and `m.save_csv(path)` writes the 1 ms means.
 
 `m.save_ppk2(path)` writes the full-rate capture as a Nordic Power Profiler session file
 (the app's `.ppk2` format), so the waveform opens in the app directly. A capture already
-saved as CSV can be rewritten with `convert_csv_to_ppk2(src, dst)` from `lab.runner.ppk2_file`;
+saved as CSV can be rewritten with `convert_csv_to_ppk2(src, dst)` from `lab.instruments.ppk2.file`;
 because `save_csv` stores 1 ms means, that session is a 1 kS/s capture, not the full-rate
 waveform. The CSV's period must map to a rate the app can replay (1/10/100/1k/10k/100k S/s);
 `save_csv`'s default 1 ms gives 1 kS/s.

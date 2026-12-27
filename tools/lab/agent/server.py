@@ -108,8 +108,8 @@ from .errors import TestbedError
 from .errors import TransportError
 from .logic_analyzer.base import LA_FIXTURE
 from .logic_analyzer.errors import LogicAnalyzerBadRequest
-from .ppk2.base import PPK2_FIXTURE
-from .ppk2.errors import Ppk2BadRequest
+from lab.instruments.ppk2.base import PPK2_FIXTURE
+from lab.instruments.ppk2.errors import Ppk2BadRequest
 from .testbed import LabManager
 from .testbed import allocate_request_from_mapping
 from .testbed import debug_console_stream

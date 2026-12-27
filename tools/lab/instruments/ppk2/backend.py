@@ -4,7 +4,7 @@
 
 It is the only layer that knows the device protocol: the service above it sees
 ``open``/``power``/``set_voltage``/``start_capture``/``stop_capture`` and a
-:class:`~lab.agent.ppk2.base.Capture`. Replacing it with an adapter built on
+:class:`~lab.instruments.ppk2.base.Capture`. Replacing it with an adapter built on
 an upstream library would leave the HTTP contract, the runner client and the
 tests untouched.
 
@@ -257,7 +257,7 @@ class SerialPpk2Backend:
         """Set the source voltage, stepping down slowly; returns commands sent.
 
         A large jump down drops the PPK2 off USB, so the rail is walked down in
-        :data:`~lab.agent.ppk2.base.VOLTAGE_STEP_DOWN_MV` increments. Raising
+        :data:`~lab.instruments.ppk2.base.VOLTAGE_STEP_DOWN_MV` increments. Raising
         the voltage does not have that failure mode and is done in one command.
         """
         if (

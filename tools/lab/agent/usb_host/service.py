@@ -33,7 +33,7 @@ from .base import match_device
 from .base import match_keys
 from .base import parse_usb_options
 from .base import since_keys
-from ..ppk2 import registry as ppk2_registry
+from lab.instruments.ppk2 import registry as ppk2_registry
 from .errors import UsbHostBadRequest
 from .errors import UsbHostDeviceNotFound
 from .errors import UsbHostHidUnavailable

@@ -25,19 +25,19 @@ import numpy as np
 
 from _support import LabTestCase
 
-from lab.agent.ppk2 import protocol
-from lab.agent.ppk2 import serial_link
-from lab.agent.ppk2.backend import SerialPpk2Backend
-from lab.agent.ppk2.base import Ppk2Options
-from lab.agent.ppk2.errors import Ppk2Capability
-from lab.agent.ppk2.errors import Ppk2CaptureFailed
-from lab.agent.ppk2.errors import Ppk2Unavailable
-from lab.agent.ppk2.errors import Ppk2WriteFailed
-from lab.agent.ppk2.protocol import Calibration
-from lab.agent.ppk2.protocol import DEFAULT_RESISTANCE
-from lab.agent.ppk2.serial_link import PortInfo
-from lab.agent.ppk2.serial_link import group_devices
-from lab.agent.ppk2.serial_link import list_ppk2_ports
+from lab.instruments.ppk2 import protocol
+from lab.instruments.ppk2 import serial_link
+from lab.instruments.ppk2.backend import SerialPpk2Backend
+from lab.instruments.ppk2.base import Ppk2Options
+from lab.instruments.ppk2.errors import Ppk2Capability
+from lab.instruments.ppk2.errors import Ppk2CaptureFailed
+from lab.instruments.ppk2.errors import Ppk2Unavailable
+from lab.instruments.ppk2.errors import Ppk2WriteFailed
+from lab.instruments.ppk2.protocol import Calibration
+from lab.instruments.ppk2.protocol import DEFAULT_RESISTANCE
+from lab.instruments.ppk2.serial_link import PortInfo
+from lab.instruments.ppk2.serial_link import group_devices
+from lab.instruments.ppk2.serial_link import list_ppk2_ports
 
 METADATA = (
     "VDD: 3300\n"
@@ -351,7 +351,7 @@ class TestMetadata(unittest.TestCase):
 
     def test_no_metadata_within_the_budget_is_an_unavailable_port(self):
         port = FakePpk2Port(answers_metadata=False)
-        with mock.patch("lab.agent.ppk2.protocol.METADATA_TIMEOUT_S", 0.02):
+        with mock.patch("lab.instruments.ppk2.protocol.METADATA_TIMEOUT_S", 0.02):
             with self.assertRaises(Ppk2Unavailable):
                 protocol.read_metadata(port)
 
@@ -553,7 +553,7 @@ class TestVoltageCommands(Ppk2TestCase):
         handle = factory.devices["COM7"]
         self.assertEqual(backend.set_voltage(3300), 1)
 
-        with mock.patch("lab.agent.ppk2.backend.VOLTAGE_STEP_S", 0.0):
+        with mock.patch("lab.instruments.ppk2.backend.VOLTAGE_STEP_S", 0.0):
             steps = backend.set_voltage(800)
 
         regulators = [write for write in handle.writes if write[:1] == b"\x0d"]
@@ -568,7 +568,7 @@ class TestVoltageCommands(Ppk2TestCase):
         handle = FakePpk2Port(metadata=b"VDD: 3800\nR0: 1031.64\nEND\n")
         backend, _ = self.open_backend(handles={"COM7": handle})
 
-        with mock.patch("lab.agent.ppk2.backend.VOLTAGE_STEP_S", 0.0):
+        with mock.patch("lab.instruments.ppk2.backend.VOLTAGE_STEP_S", 0.0):
             steps = backend.set_voltage(800)
 
         regulators = [write for write in handle.writes if write[:1] == b"\x0d"]
@@ -1079,9 +1079,9 @@ class TestDiscovery(Ppk2TestCase):
 
     def test_auto_reports_when_no_device_appears(self):
         backend, _ = self.make_backend(port="auto", ports=[])
-        with mock.patch("lab.agent.ppk2.serial_link.APPEAR_TIMEOUT_S", 0.03):
+        with mock.patch("lab.instruments.ppk2.serial_link.APPEAR_TIMEOUT_S", 0.03):
             with mock.patch(
-                "lab.agent.ppk2.serial_link.APPEAR_POLL_S", 0.01
+                "lab.instruments.ppk2.serial_link.APPEAR_POLL_S", 0.01
             ):
                 with self.assertRaises(Ppk2Unavailable) as caught:
                     backend.open()
@@ -1135,12 +1135,12 @@ class TestDiscovery(Ppk2TestCase):
         backend, _ = self.make_backend(
             port="COM9", handles=handles, ports=ports
         )
-        with mock.patch("lab.agent.ppk2.protocol.METADATA_TIMEOUT_S", 0.01):
+        with mock.patch("lab.instruments.ppk2.protocol.METADATA_TIMEOUT_S", 0.01):
             with mock.patch(
-                "lab.agent.ppk2.serial_link.APPEAR_TIMEOUT_S", 0.03
+                "lab.instruments.ppk2.serial_link.APPEAR_TIMEOUT_S", 0.03
             ):
                 with mock.patch(
-                    "lab.agent.ppk2.serial_link.APPEAR_POLL_S", 0.01
+                    "lab.instruments.ppk2.serial_link.APPEAR_POLL_S", 0.01
                 ):
                     with self.assertRaises(Ppk2Unavailable):
                         backend.open()
@@ -1155,12 +1155,12 @@ class TestDiscovery(Ppk2TestCase):
         backend, _ = self.make_backend(
             port="COM9", handles=handles, ports=ports
         )
-        with mock.patch("lab.agent.ppk2.protocol.METADATA_TIMEOUT_S", 0.01):
+        with mock.patch("lab.instruments.ppk2.protocol.METADATA_TIMEOUT_S", 0.01):
             with mock.patch(
-                "lab.agent.ppk2.serial_link.APPEAR_TIMEOUT_S", 0.03
+                "lab.instruments.ppk2.serial_link.APPEAR_TIMEOUT_S", 0.03
             ):
                 with mock.patch(
-                    "lab.agent.ppk2.serial_link.APPEAR_POLL_S", 0.01
+                    "lab.instruments.ppk2.serial_link.APPEAR_POLL_S", 0.01
                 ):
                     with self.assertRaises(Ppk2Unavailable) as caught:
                         backend.open()

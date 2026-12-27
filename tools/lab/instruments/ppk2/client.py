@@ -8,7 +8,7 @@ questions for that machine. The suite therefore never opens a serial port: it
 asks this client, which asks the agent.
 
 The wire contract lives in ``tools/lab/agent/server.py`` and
-``tools/lab/agent/ppk2/service.py``. The methods
+``tools/lab/instruments/ppk2/service.py``. The methods
 that read, analyse or export a capture (``load_samples``, ``load_logic``,
 ``channel_bits``, ``digital_edges``, ``current_crossings``, ``save_csv``,
 ``save_ppk2``) import numpy inside themselves rather than at module import, so
@@ -31,10 +31,10 @@ from typing import Mapping
 from typing import Optional
 from typing import Tuple
 
-from .agent_client import LabAgentClient
-from .agent_client import TRANSPORT_ERROR_CODE
-from .errors import LabAgentError
-from .errors import SdkTestError
+from lab.runner.agent_client import LabAgentClient
+from lab.runner.agent_client import TRANSPORT_ERROR_CODE
+from lab.runner.errors import LabAgentError
+from lab.runner.errors import SdkTestError
 
 #: One artifact read. The agent caps a request at 64 MiB; a 30 s capture is
 #: 12 MB, so this is several round trips without being chatty.
@@ -540,9 +540,9 @@ class Measurement:
         The app opens the result directly. Digital channels are written when
         the agent retained them; a backend without them writes all eight low.
         For a capture that was already saved as CSV, use
-        :func:`lab.runner.ppk2_file.convert_csv_to_ppk2` instead.
+        :func:`lab.instruments.ppk2.file.convert_csv_to_ppk2` instead.
         """
-        from .ppk2_file import save_ppk2
+        from .file import save_ppk2
 
         save_ppk2(
             path,

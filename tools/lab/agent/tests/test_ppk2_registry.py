@@ -13,12 +13,12 @@ from unittest import mock
 from _support import LabTestCase
 from _support import serial_port_for_test
 
-from lab.agent.ppk2 import Ppk2Busy
-from lab.agent.ppk2 import Ppk2Options
-from lab.agent.ppk2 import Ppk2Service
-from lab.agent.ppk2 import registry
-from lab.agent.ppk2 import service as service_module
-from lab.agent.ppk2.base import PPK2_FIXTURE
+from lab.instruments.ppk2 import Ppk2Busy
+from lab.instruments.ppk2 import Ppk2Options
+from lab.instruments.ppk2 import Ppk2Service
+from lab.instruments.ppk2 import registry
+from lab.instruments.ppk2 import service as service_module
+from lab.instruments.ppk2.base import PPK2_FIXTURE
 from lab.agent.usb_host.base import ComPort
 from lab.agent.usb_host.base import UsbDevice
 from lab.agent.usb_host.base import UsbHostOptions

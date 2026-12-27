@@ -32,28 +32,28 @@ from _support import serial_port_for_test
 from lab.agent.config import ConfigError
 from lab.agent.config import parse_runner_config
 from lab.agent.errors import TestbedError
-from lab.agent.ppk2 import Capture
-from lab.agent.ppk2 import Ppk2BadRequest
-from lab.agent.ppk2 import Ppk2Busy
-from lab.agent.ppk2 import Ppk2Capability
-from lab.agent.ppk2 import Ppk2CaptureFailed
-from lab.agent.ppk2 import Ppk2FixtureNotRequested
-from lab.agent.ppk2 import Ppk2NotAllocated
-from lab.agent.ppk2 import Ppk2Options
-from lab.agent.ppk2 import Ppk2Service
-from lab.agent.ppk2 import Ppk2Timeout
-from lab.agent.ppk2 import Ppk2TokenNotFound
-from lab.agent.ppk2 import Ppk2TooLarge
-from lab.agent.ppk2 import Ppk2Unavailable
-from lab.agent.ppk2 import Ppk2Unsupported
-from lab.agent.ppk2 import Ppk2WriteFailed
-from lab.agent.ppk2 import UnsupportedPpk2
-from lab.agent.ppk2 import create_service
-from lab.agent.ppk2 import parse_ppk2_options
-from lab.agent.ppk2 import service as service_module
-from lab.agent.ppk2 import summarize
-from lab.agent.ppk2.base import MAX_CAPTURE_S
-from lab.agent.ppk2.base import PPK2_FIXTURE
+from lab.instruments.ppk2 import Capture
+from lab.instruments.ppk2 import Ppk2BadRequest
+from lab.instruments.ppk2 import Ppk2Busy
+from lab.instruments.ppk2 import Ppk2Capability
+from lab.instruments.ppk2 import Ppk2CaptureFailed
+from lab.instruments.ppk2 import Ppk2FixtureNotRequested
+from lab.instruments.ppk2 import Ppk2NotAllocated
+from lab.instruments.ppk2 import Ppk2Options
+from lab.instruments.ppk2 import Ppk2Service
+from lab.instruments.ppk2 import Ppk2Timeout
+from lab.instruments.ppk2 import Ppk2TokenNotFound
+from lab.instruments.ppk2 import Ppk2TooLarge
+from lab.instruments.ppk2 import Ppk2Unavailable
+from lab.instruments.ppk2 import Ppk2Unsupported
+from lab.instruments.ppk2 import Ppk2WriteFailed
+from lab.instruments.ppk2 import UnsupportedPpk2
+from lab.instruments.ppk2 import create_service
+from lab.instruments.ppk2 import parse_ppk2_options
+from lab.instruments.ppk2 import service as service_module
+from lab.instruments.ppk2 import summarize
+from lab.instruments.ppk2.base import MAX_CAPTURE_S
+from lab.instruments.ppk2.base import PPK2_FIXTURE
 from lab.agent.server import _redact_tokens
 from lab.agent.usb_host.base import ComPort
 from lab.agent.usb_host.base import UsbDevice
@@ -714,7 +714,7 @@ class TestStopTimeout(ServiceTestCase):
         measurement = service._measurements[token]
         with mock.patch.object(service_module, "STOP_TIMEOUT_S", 0.05):
             with self.assertLogs(
-                "lab.agent.ppk2.service", level="WARNING"
+                "lab.instruments.ppk2.service", level="WARNING"
             ) as logs:
                 service.shutdown()
         self.assertTrue(measurement.done.wait(5.0))
@@ -729,7 +729,7 @@ class TestStopTimeout(ServiceTestCase):
         measurement = service._measurements[token]
         with mock.patch.object(service_module, "STOP_TIMEOUT_S", 0.05):
             with self.assertLogs(
-                "lab.agent.ppk2.service", level="WARNING"
+                "lab.instruments.ppk2.service", level="WARNING"
             ):
                 service.shutdown()
         backend.release.set()
@@ -1073,7 +1073,7 @@ class TestOwnership(ServiceTestCase):
         # The constructor's fixed forbidden set is consoles only; a PPK2's
         # ports live in the process-wide registry, so usb_host sees even an
         # ``auto`` device's interfaces once a claim has resolved them.
-        from lab.agent.ppk2 import registry
+        from lab.instruments.ppk2 import registry
         from lab.agent.testbed import TestBedRuntime
 
         registry.reset()
@@ -1461,7 +1461,7 @@ class TestArtifactRedirects(ServiceTestCase):
         self.redirect(outside, os.path.join(self.artifacts, "ppk2"))
 
         with self.assertLogs(
-            "lab.agent.ppk2.service", level="WARNING"
+            "lab.instruments.ppk2.service", level="WARNING"
         ) as logs:
             service._cleanup_artifacts()
         self.assertTrue(os.path.isdir(stale))
@@ -1503,7 +1503,7 @@ class TestArtifactRedirects(ServiceTestCase):
         os.makedirs(stale, exist_ok=True)
 
         with self.assertLogs(
-            "lab.agent.ppk2.service", level="WARNING"
+            "lab.instruments.ppk2.service", level="WARNING"
         ) as logs:
             service._cleanup_artifacts()
         self.assertTrue(os.path.isdir(stale))
@@ -1551,7 +1551,7 @@ class TestArtifactRedirects(ServiceTestCase):
         os.makedirs(stale, exist_ok=True)
 
         with self.assertLogs(
-            "lab.agent.ppk2.service", level="WARNING"
+            "lab.instruments.ppk2.service", level="WARNING"
         ) as logs:
             service._cleanup_artifacts()
         self.assertTrue(os.path.isdir(stale))
@@ -1696,7 +1696,7 @@ class TestArtifactCleanup(ServiceTestCase):
             service_module.shutil, "rmtree", side_effect=OSError("locked")
         ):
             with self.assertLogs(
-                "lab.agent.ppk2.service", level="WARNING"
+                "lab.instruments.ppk2.service", level="WARNING"
             ) as logs:
                 service.release_claim()
         self.assertFalse(service.status()["powered"])
@@ -1713,7 +1713,7 @@ class TestArtifactCleanup(ServiceTestCase):
             service_module.os, "scandir", side_effect=OSError("denied")
         ):
             with self.assertLogs(
-                "lab.agent.ppk2.service", level="WARNING"
+                "lab.instruments.ppk2.service", level="WARNING"
             ) as logs:
                 service.release_claim()
         self.assertFalse(service.status()["powered"])

@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 SiFli Technologies(Nanjing) Co., Ltd
 # SPDX-License-Identifier: Apache-2.0
-"""Tests for :mod:`lab.runner.ppk2_file`, the Nordic session-file writer.
+"""Tests for :mod:`lab.instruments.ppk2.file`, the Nordic session-file writer.
 
 What is pinned here is the layout the Power Profiler app reads -- the three ZIP
 members, six-byte frames, the big-endian digital pair of each frame -- and the
@@ -22,11 +22,11 @@ from unittest import mock
 
 from _support import SdkTestCase
 
-from lab.runner.ppk2_file import LOST_SAMPLE_UA
-from lab.runner.ppk2_file import PPK2_MINIMAP_POINTS
-from lab.runner.ppk2_file import _SessionWriter
-from lab.runner.ppk2_file import convert_csv_to_ppk2
-from lab.runner.ppk2_file import save_ppk2
+from lab.instruments.ppk2.file import LOST_SAMPLE_UA
+from lab.instruments.ppk2.file import PPK2_MINIMAP_POINTS
+from lab.instruments.ppk2.file import _SessionWriter
+from lab.instruments.ppk2.file import convert_csv_to_ppk2
+from lab.instruments.ppk2.file import save_ppk2
 
 #: The float limits the minimap starts from, for a point with no value.
 FLOAT_MAX = 1.7976931348623157e308
@@ -212,7 +212,7 @@ class TestRefusals(_FileTestCase):
         earlier = _read(self.path)
 
         with mock.patch(
-            "lab.runner.ppk2_file.os.replace",
+            "lab.instruments.ppk2.file.os.replace",
             side_effect=OSError(28, "No space left on device"),
         ):
             with self.assertRaises(OSError):

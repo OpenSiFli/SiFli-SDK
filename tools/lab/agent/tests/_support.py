@@ -194,7 +194,7 @@ class LabTestCase(unittest.TestCase):
         self.root = self._tmpdir.name
         # The PPK2 port registry is process-wide; a runtime a test leaves
         # behind must not reserve ports for the next test.
-        from lab.agent.ppk2 import registry as ppk2_registry
+        from lab.instruments.ppk2 import registry as ppk2_registry
 
         ppk2_registry.reset()
 

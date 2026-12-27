@@ -27,7 +27,7 @@ from lab.agent.errors import LabAgentError
 from lab.agent.errors import RelayNotAvailable
 from lab.agent.errors import TestbedError
 from lab.agent.errors import TransportError
-from lab.agent.ppk2.base import PPK2_FIXTURE
+from lab.instruments.ppk2.base import PPK2_FIXTURE
 from lab.agent.testbed import LabManager
 from lab.agent.testbed import allocate_request_from_mapping
 

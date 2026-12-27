@@ -501,7 +501,7 @@ class LabAgentClient:
     #
     # The PPK2 usually replaces the DUT's battery, so power and current are
     # collected on the agent's machine too. These are the raw routes;
-    # `lab.runner.ppk2` shapes them for a suite.
+    # `lab.instruments.ppk2.client` shapes them for a suite.
 
     @staticmethod
     def _ppk2_path(testbed_id: str, suffix: str) -> str:

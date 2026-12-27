@@ -29,11 +29,11 @@ from lab.agent.host_capabilities import connection_options
 from lab.agent.logic_analyzer.base import LA_FIXTURE
 from lab.agent.logic_analyzer.errors import LogicAnalyzerFixtureNotRequested
 from lab.agent.logic_analyzer.errors import LogicAnalyzerNotAllocated
-from lab.agent.ppk2 import Ppk2Service
-from lab.agent.ppk2 import registry
-from lab.agent.ppk2.base import PPK2_FIXTURE
-from lab.agent.ppk2.errors import Ppk2FixtureNotRequested
-from lab.agent.ppk2.errors import Ppk2NotAllocated
+from lab.instruments.ppk2 import Ppk2Service
+from lab.instruments.ppk2 import registry
+from lab.instruments.ppk2.base import PPK2_FIXTURE
+from lab.instruments.ppk2.errors import Ppk2FixtureNotRequested
+from lab.instruments.ppk2.errors import Ppk2NotAllocated
 from lab.agent.testbed import TestBedRuntime
 from lab.agent.usb_host.base import USB_HOST_FIXTURE
 from lab.agent.usb_host.errors import UsbHostFixtureNotRequested

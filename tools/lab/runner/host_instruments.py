@@ -22,9 +22,9 @@ from typing import Dict
 from .logic_analyzer import LogicAnalyzer
 from .logic_analyzer import LogicAnalyzerError
 from .logic_analyzer import LogicAnalyzerUnavailable
-from .ppk2 import Ppk2
-from .ppk2 import Ppk2Error
-from .ppk2 import Ppk2Unavailable
+from lab.instruments.ppk2.client import Ppk2
+from lab.instruments.ppk2.client import Ppk2Error
+from lab.instruments.ppk2.client import Ppk2Unavailable
 from .usb_host import UsbHost
 from .usb_host import UsbHostError
 from .usb_host import UsbHostUnavailable

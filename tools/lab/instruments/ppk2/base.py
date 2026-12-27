@@ -20,7 +20,7 @@ from typing import Optional
 from typing import Protocol
 from typing import Tuple
 
-from ..errors import ConfigError
+from lab.agent.errors import ConfigError
 from lab.runner.model import TestBed
 
 if TYPE_CHECKING:  # pragma: no cover - typing only

@@ -16,7 +16,7 @@ supply and capture, the analyzer's arm and decode.
 The one cross-capability dependency is a PPK2's serial ports: ``usb_host``
 must never open them. It is not expressed here, because the ports only exist
 once a claim has resolved them -- the process-wide
-:mod:`lab.agent.ppk2.registry` holds them by owner, and both capabilities take
+:mod:`lab.instruments.ppk2.registry` holds them by owner, and both capabilities take
 its arbitration lock around checking and opening a port. A :attr:`HostCapability.
 prepare` hook still exists as a generic seam, and it runs with no capability
 lock held, so it may read another capability's state without a second lock
@@ -36,11 +36,11 @@ from .logic_analyzer.base import LA_FIXTURE
 from .logic_analyzer.base import parse_la_options
 from .logic_analyzer.errors import LogicAnalyzerFixtureNotRequested
 from .logic_analyzer.errors import LogicAnalyzerNotAllocated
-from .ppk2 import create_service as create_ppk2_service
-from .ppk2.base import PPK2_FIXTURE
-from .ppk2.base import parse_ppk2_options
-from .ppk2.errors import Ppk2FixtureNotRequested
-from .ppk2.errors import Ppk2NotAllocated
+from lab.instruments.ppk2 import create_service as create_ppk2_service
+from lab.instruments.ppk2.base import PPK2_FIXTURE
+from lab.instruments.ppk2.base import parse_ppk2_options
+from lab.instruments.ppk2.errors import Ppk2FixtureNotRequested
+from lab.instruments.ppk2.errors import Ppk2NotAllocated
 from .usb_host import create_service as create_usb_service
 from .usb_host.base import USB_HOST_FIXTURE
 from .usb_host.base import parse_usb_options

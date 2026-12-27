@@ -63,9 +63,9 @@ from .fixture_drivers import driver_for
 from .firmware import FirmwareStore
 from .host_capabilities import HOST_CAPABILITIES
 from .host_capabilities import HostCapability
-from .ppk2 import registry as ppk2_registry
-from .ppk2.base import PPK2_FIXTURE
-from .ppk2.base import ppk2_declared_ports
+from lab.instruments.ppk2 import registry as ppk2_registry
+from lab.instruments.ppk2.base import PPK2_FIXTURE
+from lab.instruments.ppk2.base import ppk2_declared_ports
 from .transport.jlink import JLinkTransport
 from .transport.serial import SerialTransport
 from .transport.sftool import SftoolTransport

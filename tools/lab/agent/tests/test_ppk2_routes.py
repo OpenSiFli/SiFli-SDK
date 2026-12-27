@@ -25,10 +25,10 @@ from unittest import mock
 from _support import LabTestCase
 from _support import serial_port_for_test
 
-from lab.agent.ppk2 import Ppk2Options
-from lab.agent.ppk2 import Ppk2Service
-from lab.agent.ppk2.base import PPK2_FIXTURE
-from lab.agent.ppk2 import service as service_module
+from lab.instruments.ppk2 import Ppk2Options
+from lab.instruments.ppk2 import Ppk2Service
+from lab.instruments.ppk2.base import PPK2_FIXTURE
+from lab.instruments.ppk2 import service as service_module
 from test_ppk2_service import FakeBackend
 from test_ppk2_service import SlowStopBackend
 from test_server import ServerTestCase

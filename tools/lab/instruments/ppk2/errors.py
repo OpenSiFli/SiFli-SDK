@@ -14,7 +14,7 @@ from typing import Any
 from typing import Dict
 from typing import Optional
 
-from ..errors import LabAgentError
+from lab.agent.errors import LabAgentError
 
 
 class Ppk2Error(LabAgentError):
