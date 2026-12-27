@@ -918,7 +918,7 @@ class BtClassicInstrument:
 - `reset()` = `state.reset` + `clear_events()`，与 `BleInstrument.reset()`
   同形。
 - 地址在发送前去掉 `:` / `-` 并转小写；固件回报的也是裸十六进制。
-- 单测：`tools/lab/runner/tests/test_instruments_classic.py`，19 项，覆盖
+- 单测：`tools/lab/instruments/tests/test_instruments_classic.py`，19 项，覆盖
   reset、local、inquiry 边界、name 解码、pair、connect/角色、双向数据、
   跨 link 事件不被误消费、长度校验。
 

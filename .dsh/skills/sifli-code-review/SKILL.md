@@ -18,7 +18,7 @@ whenToUse: 需要对 SiFli SDK 的 diff、commit 或文件做 code review；或�
    - `example/` 下的 `README*.md`：Step 3
    - `docs/` 下的文档：Step 3b
    - 本地 commit 或 Gerrit 变更：Step 5（提交说明）
-   - 测试资产（`pytest/`、`testcase.yaml`、`tools/lab/runner/tests/**`、`tools/lab/agent/tests/**`、`tools/lab/la_analysis/tests/**`、`tests/**`）：Step 6（测试代码审查）
+   - 测试资产（`pytest/`、`testcase.yaml`、`tools/lab/runner/tests/**`、`tools/lab/agent/tests/**`、`tools/lab/instruments/tests/**`、`tests/**`）：Step 6（测试代码审查）
    - `.agents/`、`AGENTS.md` 等 agent 文档：Step 3b 的清晰度/一致性口径，不做评分
 3. 报告格式与严重度标注：Step 7（中文报告；严重 / 问题 / 建议 / OK；总结统计问题数）。
 

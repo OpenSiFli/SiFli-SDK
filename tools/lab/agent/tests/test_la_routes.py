@@ -15,8 +15,8 @@ import unittest
 
 import _support  # noqa: F401 - puts tools/ on sys.path
 
-from lab.agent.logic_analyzer import LogicAnalyzerService
-from lab.agent.logic_analyzer.base import LA_FIXTURE
+from lab.instruments.logic_analyzer import LogicAnalyzerService
+from lab.instruments.logic_analyzer.base import LA_FIXTURE
 from test_logic_analyzer_service import FakeLaBackend
 from test_logic_analyzer_service import LA_CONFIG
 from test_logic_analyzer_service import OPTIONS

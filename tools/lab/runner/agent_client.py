@@ -619,7 +619,7 @@ class LabAgentClient:
     #
     # The analyzer is wired to the DUT on the agent's machine, so arming a
     # capture and pulling its artifacts are agent calls too. These are the raw
-    # routes; `lab.runner.logic_analyzer` shapes them for a suite.
+    # routes; `lab.instruments.logic_analyzer.client` shapes them for a suite.
 
     @staticmethod
     def _la_path(testbed_id: str, suffix: str) -> str:

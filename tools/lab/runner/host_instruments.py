@@ -19,9 +19,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Dict
 
-from .logic_analyzer import LogicAnalyzer
-from .logic_analyzer import LogicAnalyzerError
-from .logic_analyzer import LogicAnalyzerUnavailable
+from lab.instruments.logic_analyzer.client import LogicAnalyzer
+from lab.instruments.logic_analyzer.client import LogicAnalyzerError
+from lab.instruments.logic_analyzer.client import LogicAnalyzerUnavailable
 from lab.instruments.ppk2.client import Ppk2
 from lab.instruments.ppk2.client import Ppk2Error
 from lab.instruments.ppk2.client import Ppk2Unavailable

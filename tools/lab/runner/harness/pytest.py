@@ -117,7 +117,7 @@ _OUTCOME_RE = re.compile(r"^=+\s*(?P<summary>.+?)\s*=+$", re.MULTILINE)
 
 
 def tools_dir() -> str:
-    """The ``tools/`` directory, holding ``lab.{runner,agent,la_analysis}``."""
+    """The ``tools/`` directory, holding ``lab.{runner,agent,instruments}``."""
     return os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 

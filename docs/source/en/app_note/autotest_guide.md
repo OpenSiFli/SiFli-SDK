@@ -63,6 +63,7 @@ Run the framework's own tests (no hardware needed, and no Lab Agent either):
 ```bash
 python -m unittest discover -s tools/lab/runner/tests -p "test_*.py"
 python -m unittest discover -s tools/lab/agent/tests -p "test_*.py"
+python -m unittest discover -s tools/lab/instruments/tests -p "test_*.py"
 # You can also collect them with pytest; the two are compatible
 python -m pytest tools/lab/runner/tests -v
 ```

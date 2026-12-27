@@ -34,8 +34,8 @@ model: inherit
      Step 5 只看说明本身时不需要 checkout。
    - `.agents/`、`AGENTS.md` 等 agent 文档：按 Step 3b 的清晰度/一致性口径检查，不做评分。
    - 测试资产（`pytest/`、`testcase.yaml`、`tools/lab/runner/tests/**`、`tools/lab/agent/tests/**`、
-     `tools/lab/instruments/tests/**`、`tools/lab/la_analysis/tests/**`、`tests/**`）：Step 6（测试代码审查），其中的代码仍适用 Step 2。
-     框架实现（`tools/lab/runner/`、`tools/lab/agent/`、`tools/lab/instruments/`、`tools/lab/la_analysis/` 的其余部分）按通用代码审。
+     `tools/lab/instruments/tests/**`、`tests/**`）：Step 6（测试代码审查），其中的代码仍适用 Step 2。
+     框架实现（`tools/lab/runner/`、`tools/lab/agent/`、`tools/lab/instruments/` 的其余部分）按通用代码审。
 3. 严重度定义沿用 Step 7 的四档（严重 / 问题 / 建议 / OK）；报告骨架用本文件「输出格式」（带 `verdict`），
    例程 / README / SDK 文档审查再补 Step 3.7 / 3b.4 / 4.4 的评分字段。
 

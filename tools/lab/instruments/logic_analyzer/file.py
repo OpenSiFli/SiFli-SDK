@@ -42,7 +42,7 @@ which is what the capture holds; ``.sr`` needs the same pair plus that flat
 sample buffer.
 
 Nothing here imports numpy. The capture is a
-:class:`lab.la_analysis.CaptureData`, which can be read from the archive with the
+:class:`lab.instruments.logic_analyzer.analysis.CaptureData`, which can be read from the archive with the
 standard library alone.
 """
 
@@ -59,7 +59,7 @@ from typing import Optional
 from typing import Tuple
 from xml.sax.saxutils import escape
 
-from lab.la_analysis import CaptureData
+from .analysis import CaptureData
 
 #: The magic Kingst VIS looks for between the XML settings and the data.
 KVDAT_MAGIC = b"kvdat\x00\x00\x00"

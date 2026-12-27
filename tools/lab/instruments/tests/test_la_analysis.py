@@ -1,9 +1,9 @@
 # SPDX-FileCopyrightText: 2026 SiFli Technologies(Nanjing) Co., Ltd
 # SPDX-License-Identifier: Apache-2.0
-"""Tests for :mod:`lab.la_analysis`, the numerical side of a capture.
+"""Tests for :mod:`lab.instruments.logic_analyzer.analysis`, the numerical side of a capture.
 
 The archives here are synthesized in the exact shape
-``tools/lab/agent/logic_analyzer/sigrok.py::derive`` writes: a JSON string in a
+``tools/lab/instruments/logic_analyzer/sigrok.py::derive`` writes: a JSON string in a
 0-d ``meta`` array plus one ``uint64`` ``pos_<channel>`` array per channel.
 What is pinned is the arithmetic a suite relies on -- interval and period
 pairing, the phase ``high_first`` names, and the empty answers when the edges
@@ -41,10 +41,10 @@ TOOLS_DIR = os.path.dirname(
 if TOOLS_DIR not in sys.path:
     sys.path.insert(0, TOOLS_DIR)
 
-from lab import la_analysis
-from lab.la_analysis import CaptureData
-from lab.la_analysis import capture_from_npz
-from lab.la_analysis import LaAnalysisError
+from lab.instruments.logic_analyzer import analysis as la_analysis
+from lab.instruments.logic_analyzer.analysis import CaptureData
+from lab.instruments.logic_analyzer.analysis import capture_from_npz
+from lab.instruments.logic_analyzer.analysis import LaAnalysisError
 
 
 class _TestCase(unittest.TestCase):
@@ -677,7 +677,7 @@ class NoNumpy:
 
 
 sys.meta_path.insert(0, NoNumpy())
-import lab.la_analysis as module
+import lab.instruments.logic_analyzer.analysis as module
 
 assert "numpy" not in vars(module)
 assert "np" not in vars(module)

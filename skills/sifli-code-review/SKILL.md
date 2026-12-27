@@ -157,10 +157,10 @@ Classify each changed file into one of six categories:
 - **Example code**: C source/header files in `example/` directories (which also requires the general code checks)
 - **SDK documentation**: files under `docs/` directory (`.md`, `.rst`)
 - **Test code**: `pytest/` suites (e.g. `example/*/pytest/`), `testcase.yaml`, the framework's own
-  tests (`tools/lab/runner/tests/**`, `tools/lab/agent/tests/**`, `tools/lab/instruments/tests/**`, `tools/lab/la_analysis/tests/**`),
+  tests (`tools/lab/runner/tests/**`, `tools/lab/agent/tests/**`, `tools/lab/instruments/tests/**`),
   and `tests/**` (Python test files).
   Also requires the general code checks for the code they contain, plus Step 6. The rest of
-  `tools/lab/runner/`, `tools/lab/agent/`, `tools/lab/instruments/`, and `tools/lab/la_analysis/` is framework implementation: review it as general code.
+  `tools/lab/runner/`, `tools/lab/agent/`, and `tools/lab/instruments/` is framework implementation: review it as general code.
 - **Agent docs**: `.agents/`, `AGENTS.md` and similar. Review with Step 3b's clarity and consistency
   lens; do not score.
 

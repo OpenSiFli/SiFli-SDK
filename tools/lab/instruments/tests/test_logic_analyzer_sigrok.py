@@ -18,12 +18,12 @@ from unittest import mock
 
 from _support import LabTestCase
 
-from lab.agent.logic_analyzer import ArmRequest
-from lab.agent.logic_analyzer import DecoderSpec
-from lab.agent.logic_analyzer import LaOptions
-from lab.agent.logic_analyzer import LogicAnalyzerDecoderError
-from lab.agent.logic_analyzer.sigrok import CaptureHandle
-from lab.agent.logic_analyzer.sigrok import SigrokBackend
+from lab.instruments.logic_analyzer import ArmRequest
+from lab.instruments.logic_analyzer import DecoderSpec
+from lab.instruments.logic_analyzer import LaOptions
+from lab.instruments.logic_analyzer import LogicAnalyzerDecoderError
+from lab.instruments.logic_analyzer.sigrok import CaptureHandle
+from lab.instruments.logic_analyzer.sigrok import SigrokBackend
 
 SCAN_OK = (
     "kingst-la2016:conn=1.2 - Kingst LA2016 with 18 channels: CH0 CH1\n"
@@ -410,7 +410,7 @@ class StartCommandTest(LabTestCase):
 
         handle = None
         with mock.patch(
-            "lab.agent.logic_analyzer.sigrok.subprocess.Popen",
+            "lab.instruments.logic_analyzer.sigrok.subprocess.Popen",
             side_effect=lambda args, **kwargs: started.append(args) or _Process(),
         ):
             handle = backend.start(

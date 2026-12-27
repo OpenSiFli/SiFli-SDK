@@ -20,7 +20,7 @@ import unittest
 from typing import List
 from typing import Optional
 
-#: ``tools/`` -- holds the ``lab`` package (``agent``, ``runner``, ``la_analysis``).
+#: ``tools/`` -- holds the ``lab`` package (``agent``, ``runner``, ``instruments``).
 TOOLS_DIR = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 )

@@ -313,7 +313,7 @@ class CaptureData:
 def capture_from_npz(data: bytes) -> CaptureData:
     """Read a ``capture.npz`` from its bytes, using only the standard library.
 
-    The file exporters (``tools/lab/runner/la_file.py``) run on a runner that may
+    The file exporters (``tools/lab/instruments/logic_analyzer/file.py``) run on a runner that may
     have no numpy, so this walks the archive itself rather than loading it. An
     NPZ is a ZIP whose members are ``.npy`` files, and the two shapes the agent
     writes -- a 0-d string array for ``meta`` and a 1-D integer array per

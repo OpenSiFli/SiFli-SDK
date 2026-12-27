@@ -106,8 +106,8 @@ from .errors import DebugNotFound
 from .errors import LabAgentError
 from .errors import TestbedError
 from .errors import TransportError
-from .logic_analyzer.base import LA_FIXTURE
-from .logic_analyzer.errors import LogicAnalyzerBadRequest
+from lab.instruments.logic_analyzer.base import LA_FIXTURE
+from lab.instruments.logic_analyzer.errors import LogicAnalyzerBadRequest
 from lab.instruments.ppk2.base import PPK2_FIXTURE
 from lab.instruments.ppk2.errors import Ppk2BadRequest
 from .testbed import LabManager

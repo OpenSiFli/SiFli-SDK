@@ -34,21 +34,21 @@ from lab.runner.harness.pytest import ENV_AGENT_URL
 from lab.runner.harness.pytest import ENV_FIXTURES
 from lab.runner.harness.pytest import ENV_TESTBED_ID
 from lab.instruments.peers import registry
-from lab.runner.logic_analyzer import Capture
-from lab.runner.logic_analyzer import CaptureToken
-from lab.runner.logic_analyzer import Decoded
-from lab.runner.logic_analyzer import LogicAnalyzer
-from lab.runner.logic_analyzer import LogicAnalyzerBadRequest
-from lab.runner.logic_analyzer import LogicAnalyzerBusy
-from lab.runner.logic_analyzer import LogicAnalyzerCapability
-from lab.runner.logic_analyzer import LogicAnalyzerCaptureError
-from lab.runner.logic_analyzer import LogicAnalyzerError
-from lab.runner.logic_analyzer import LogicAnalyzerNotAllocated
-from lab.runner.logic_analyzer import LogicAnalyzerNotFound
-from lab.runner.logic_analyzer import LogicAnalyzerTimeout
-from lab.runner.logic_analyzer import LogicAnalyzerTooLarge
-from lab.runner.logic_analyzer import LogicAnalyzerUnavailable
-from lab.runner.logic_analyzer import translate_error
+from lab.instruments.logic_analyzer.client import Capture
+from lab.instruments.logic_analyzer.client import CaptureToken
+from lab.instruments.logic_analyzer.client import Decoded
+from lab.instruments.logic_analyzer.client import LogicAnalyzer
+from lab.instruments.logic_analyzer.client import LogicAnalyzerBadRequest
+from lab.instruments.logic_analyzer.client import LogicAnalyzerBusy
+from lab.instruments.logic_analyzer.client import LogicAnalyzerCapability
+from lab.instruments.logic_analyzer.client import LogicAnalyzerCaptureError
+from lab.instruments.logic_analyzer.client import LogicAnalyzerError
+from lab.instruments.logic_analyzer.client import LogicAnalyzerNotAllocated
+from lab.instruments.logic_analyzer.client import LogicAnalyzerNotFound
+from lab.instruments.logic_analyzer.client import LogicAnalyzerTimeout
+from lab.instruments.logic_analyzer.client import LogicAnalyzerTooLarge
+from lab.instruments.logic_analyzer.client import LogicAnalyzerUnavailable
+from lab.instruments.logic_analyzer.client import translate_error
 
 try:
     import pytest as _pytest  # noqa: F401
@@ -435,7 +435,7 @@ class TestArtifacts(SdkTestCase):
     def test_artifact_is_fetched_in_bounded_chunks(self):
         client = FakeLaClient()
         capture = LogicAnalyzer(client, TESTBED).wait("tok-1")
-        with mock.patch("lab.runner.logic_analyzer.CHUNK_BYTES", 4):
+        with mock.patch("lab.instruments.logic_analyzer.client.CHUNK_BYTES", 4):
             data = capture.read_artifact("sr")
         self.assertEqual(data, b"0123456789")
         calls = [call[1] for call in client.calls if call[0] == "artifact"]
@@ -451,7 +451,7 @@ class TestArtifacts(SdkTestCase):
     def test_save_artifact_writes_the_exact_bytes(self):
         capture = LogicAnalyzer(FakeLaClient(), TESTBED).wait("tok-1")
         path = os.path.join(self.root, "capture.sr")
-        with mock.patch("lab.runner.logic_analyzer.CHUNK_BYTES", 4):
+        with mock.patch("lab.instruments.logic_analyzer.client.CHUNK_BYTES", 4):
             written = capture.save_artifact("sr", path)
         self.assertEqual(written, path)
         with open(path, "rb") as handle:
@@ -468,7 +468,7 @@ class TestArtifacts(SdkTestCase):
         client.artifact = b"0123"
         client.reported_size = 10
         capture = LogicAnalyzer(client, TESTBED).wait("tok-1")
-        with mock.patch("lab.runner.logic_analyzer.CHUNK_BYTES", 4):
+        with mock.patch("lab.instruments.logic_analyzer.client.CHUNK_BYTES", 4):
             with self.assertRaises(LogicAnalyzerCaptureError):
                 capture.read_artifact("sr")
 
@@ -476,7 +476,7 @@ class TestArtifacts(SdkTestCase):
         client = FakeLaClient()
         client.omit_size = True
         capture = LogicAnalyzer(client, TESTBED).wait("tok-1")
-        with mock.patch("lab.runner.logic_analyzer.CHUNK_BYTES", 4):
+        with mock.patch("lab.instruments.logic_analyzer.client.CHUNK_BYTES", 4):
             data = capture.read_artifact("sr")
         self.assertEqual(data, b"0123456789")
         offsets = [
@@ -490,7 +490,7 @@ class TestArtifacts(SdkTestCase):
         client.omit_size = True
         client.raise_past_end = True
         capture = LogicAnalyzer(client, TESTBED).wait("tok-1")
-        with mock.patch("lab.runner.logic_analyzer.CHUNK_BYTES", 4):
+        with mock.patch("lab.instruments.logic_analyzer.client.CHUNK_BYTES", 4):
             data = capture.read_artifact("sr")
         self.assertEqual(data, b"01234567")
         offsets = [

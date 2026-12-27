@@ -34,7 +34,7 @@ camera-health 使用列表首图检查采集帧。`ok=false` 时结果为 FAIL �
 四种 harness 中的三种 / JUnit 上报 / `sdk.py test` 入口）。
 **Tier B（CMock 打桩）的库、mock 生成物与 QEMU 载体已就绪；两个示例工程不在本分支** —— 见文末"未完成"。
 
-框架自测：`tools/lab/runner/tests/` 与 `tools/lab/agent/tests/` **全绿**，都不需要硬件。
+框架自测：`tools/lab/runner/tests/`、`tools/lab/agent/tests/` 与 `tools/lab/instruments/tests/` **全绿**，都不需要硬件。
 （不写具体数字——它每加一个用例就过期一次，跑一遍比读一行准。）
 
 ---
@@ -45,6 +45,7 @@ camera-health 使用列表首图检查采集帧。`ok=false` 时结果为 FAIL �
 |---|---|
 | `tools/lab/runner/` | SDK 侧（无硬件绑定）：发现、匹配、编排、上报 |
 | `tools/lab/agent/` | 机器侧：持有真实硬件，通过本机 HTTP 发放 testbed |
+| `tools/lab/instruments/` | 共享仪表包：peer 协议、PPK2、逻辑分析仪与波形分析/导出 |
 | `tools/sdk_py_actions/test_ext.py` | `sdk.py test` 命令入口（薄转发） |
 | `middleware/test_fwk/` | 板上胶水：Unity 配置 + 自动运行（`sifli_unity_autorun()`，`TEST_FWK_AUTORUN`）+ `unity_run`/`unity_list` MSH 命令 |
 | `external/unity/` | Unity 2.7.0（已裁剪，仅保留编译所需） |
@@ -64,6 +65,7 @@ camera-health 使用列表首图检查采集帧。`ok=false` 时结果为 FAIL �
 ./export.ps1                       # 或 source ./export.sh
 python -m unittest discover -s tools/lab/runner/tests -p "test_*.py"
 python -m unittest discover -s tools/lab/agent/tests -p "test_*.py"
+python -m unittest discover -s tools/lab/instruments/tests -p "test_*.py"
 ```
 
 也可用 pytest 收集（两者兼容）：`python -m pytest tools/lab/runner/tests -v`。

@@ -21,7 +21,7 @@ from typing import Optional
 from typing import Protocol
 from typing import Tuple
 
-from ..errors import ConfigError
+from lab.agent.errors import ConfigError
 from .errors import LogicAnalyzerBadRequest
 from .errors import LogicAnalyzerCapability
 from lab.runner.model import TestBed

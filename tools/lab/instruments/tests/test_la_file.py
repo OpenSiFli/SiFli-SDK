@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 SiFli Technologies(Nanjing) Co., Ltd
 # SPDX-License-Identifier: Apache-2.0
-"""Tests for :mod:`lab.runner.la_file`, the two views people open a capture in.
+"""Tests for :mod:`lab.instruments.logic_analyzer.file`, the two views people open a capture in.
 
 What is pinned is what those two programs read, not what the writer finds
 convenient: the ``.kvdat`` layout Kingst VIS parses (magic, four header
@@ -9,7 +9,7 @@ srzip members, bit order and metadata. Both formats are lossless, so a capture
 made here and read back must reproduce its edges sample for sample.
 
 The layout was established against twelve real Kingst VIS captures and against
-Kingst VIS 3.6.5 itself; ``lab.runner.la_file``'s module docstring states it, and
+Kingst VIS 3.6.5 itself; ``lab.instruments.logic_analyzer.file``'s module docstring states it, and
 the regression at the bottom re-reads one such capture when the machine has
 one, and skips -- visibly -- when it does not.
 """
@@ -24,12 +24,12 @@ from unittest import mock
 
 from _support import SdkTestCase
 
-from lab.la_analysis import CaptureData
-from lab.runner.la_file import KVDAT_BLOCK_MAGIC
-from lab.runner.la_file import KVDAT_CHANNEL_SLOTS
-from lab.runner.la_file import KVDAT_MAGIC
-from lab.runner.la_file import save_kvdat
-from lab.runner.la_file import save_srzip
+from lab.instruments.logic_analyzer.analysis import CaptureData
+from lab.instruments.logic_analyzer.file import KVDAT_BLOCK_MAGIC
+from lab.instruments.logic_analyzer.file import KVDAT_CHANNEL_SLOTS
+from lab.instruments.logic_analyzer.file import KVDAT_MAGIC
+from lab.instruments.logic_analyzer.file import save_kvdat
+from lab.instruments.logic_analyzer.file import save_srzip
 
 
 def capture(
@@ -394,7 +394,7 @@ class AtomicWriteTest(SdkTestCase):
         with open(path, "wb") as handle:
             handle.write(b"previous contents")
         with mock.patch(
-            "lab.runner.la_file.os.replace", side_effect=OSError("disk full")
+            "lab.instruments.logic_analyzer.file.os.replace", side_effect=OSError("disk full")
         ):
             with self.assertRaises(OSError):
                 save_kvdat(path, capture({"CH0": (1,)}))

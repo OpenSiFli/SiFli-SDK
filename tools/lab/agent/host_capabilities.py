@@ -31,11 +31,11 @@ from typing import Callable
 from typing import Optional
 from typing import Tuple
 
-from .logic_analyzer import create_service as create_la_service
-from .logic_analyzer.base import LA_FIXTURE
-from .logic_analyzer.base import parse_la_options
-from .logic_analyzer.errors import LogicAnalyzerFixtureNotRequested
-from .logic_analyzer.errors import LogicAnalyzerNotAllocated
+from lab.instruments.logic_analyzer import create_service as create_la_service
+from lab.instruments.logic_analyzer.base import LA_FIXTURE
+from lab.instruments.logic_analyzer.base import parse_la_options
+from lab.instruments.logic_analyzer.errors import LogicAnalyzerFixtureNotRequested
+from lab.instruments.logic_analyzer.errors import LogicAnalyzerNotAllocated
 from lab.instruments.ppk2 import create_service as create_ppk2_service
 from lab.instruments.ppk2.base import PPK2_FIXTURE
 from lab.instruments.ppk2.base import parse_ppk2_options

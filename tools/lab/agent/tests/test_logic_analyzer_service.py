@@ -17,23 +17,23 @@ from _support import allocate_one
 from _support import serial_port_for_test
 
 from lab.agent.config import ConfigError
-from lab.agent.logic_analyzer import ArmRequest
-from lab.agent.logic_analyzer import LogicAnalyzerBadRequest
-from lab.agent.logic_analyzer import LogicAnalyzerBusy
-from lab.agent.logic_analyzer import LogicAnalyzerCapability
-from lab.agent.logic_analyzer import LogicAnalyzerCaptureFailed
-from lab.agent.logic_analyzer import LogicAnalyzerDecoderError
-from lab.agent.logic_analyzer import LogicAnalyzerFixtureNotRequested
-from lab.agent.logic_analyzer import LogicAnalyzerNotAllocated
-from lab.agent.logic_analyzer import LogicAnalyzerService
-from lab.agent.logic_analyzer import LogicAnalyzerTimeout
-from lab.agent.logic_analyzer import LogicAnalyzerTokenNotFound
-from lab.agent.logic_analyzer import LogicAnalyzerUnavailable
-from lab.agent.logic_analyzer import LogicAnalyzerUnsupported
-from lab.agent.logic_analyzer import UnsupportedLogicAnalyzer
-from lab.agent.logic_analyzer import create_service
-from lab.agent.logic_analyzer import parse_la_options
-from lab.agent.logic_analyzer.base import LA_FIXTURE
+from lab.instruments.logic_analyzer import ArmRequest
+from lab.instruments.logic_analyzer import LogicAnalyzerBadRequest
+from lab.instruments.logic_analyzer import LogicAnalyzerBusy
+from lab.instruments.logic_analyzer import LogicAnalyzerCapability
+from lab.instruments.logic_analyzer import LogicAnalyzerCaptureFailed
+from lab.instruments.logic_analyzer import LogicAnalyzerDecoderError
+from lab.instruments.logic_analyzer import LogicAnalyzerFixtureNotRequested
+from lab.instruments.logic_analyzer import LogicAnalyzerNotAllocated
+from lab.instruments.logic_analyzer import LogicAnalyzerService
+from lab.instruments.logic_analyzer import LogicAnalyzerTimeout
+from lab.instruments.logic_analyzer import LogicAnalyzerTokenNotFound
+from lab.instruments.logic_analyzer import LogicAnalyzerUnavailable
+from lab.instruments.logic_analyzer import LogicAnalyzerUnsupported
+from lab.instruments.logic_analyzer import UnsupportedLogicAnalyzer
+from lab.instruments.logic_analyzer import create_service
+from lab.instruments.logic_analyzer import parse_la_options
+from lab.instruments.logic_analyzer.base import LA_FIXTURE
 
 LA_CONFIG = f"""
 runner:
@@ -682,7 +682,7 @@ class ParseVcdTest(LabTestCase):
     def _parse_both(self, text: str, request: ArmRequest):
         import tempfile
 
-        from lab.agent.logic_analyzer.sigrok import _parse_vcd
+        from lab.instruments.logic_analyzer.sigrok import _parse_vcd
 
         with tempfile.NamedTemporaryFile(
             "w", suffix=".vcd", delete=False, encoding="utf-8"

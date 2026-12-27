@@ -26,9 +26,9 @@ from lab.agent.host_capabilities import HOST_CAPABILITY_BY_NAME
 from lab.agent.host_capabilities import LIFECYCLE_METHODS
 from lab.agent.host_capabilities import HostCapability
 from lab.agent.host_capabilities import connection_options
-from lab.agent.logic_analyzer.base import LA_FIXTURE
-from lab.agent.logic_analyzer.errors import LogicAnalyzerFixtureNotRequested
-from lab.agent.logic_analyzer.errors import LogicAnalyzerNotAllocated
+from lab.instruments.logic_analyzer.base import LA_FIXTURE
+from lab.instruments.logic_analyzer.errors import LogicAnalyzerFixtureNotRequested
+from lab.instruments.logic_analyzer.errors import LogicAnalyzerNotAllocated
 from lab.instruments.ppk2 import Ppk2Service
 from lab.instruments.ppk2 import registry
 from lab.instruments.ppk2.base import PPK2_FIXTURE

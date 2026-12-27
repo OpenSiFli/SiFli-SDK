@@ -67,7 +67,7 @@ Kconfig priority: `proj.conf` > `board.conf` > Kconfig defaults. The final `.con
 
 ## Automated Tests
 
-The automated test framework lives in `tools/lab/runner/` (discovery, build, run, reporting), `tools/lab/agent/` (machine side, holds real boards), and `tools/lab/la_analysis/` (logic-analyzer capture analysis), driven by `sdk.py test` (`list` / `plan` / `run` / `info`) rather than bare `scons`.
+The automated test framework lives in `tools/lab/runner/` (discovery, build, run, reporting), `tools/lab/agent/` (machine side, holds real boards), and `tools/lab/instruments/` (shared peer, PPK2, and logic-analyzer modules including `analysis.py`), driven by `sdk.py test` (`list` / `plan` / `run` / `info`) rather than bare `scons`.
 
 Host self-tests need no hardware, but must run in the SDK Python environment from **Environment Setup**:
 
@@ -75,7 +75,6 @@ Host self-tests need no hardware, but must run in the SDK Python environment fro
 python -m unittest discover -s tools/lab/runner/tests -p "test_*.py"
 python -m unittest discover -s tools/lab/agent/tests -p "test_*.py"
 python -m unittest discover -s tools/lab/instruments/tests -p "test_*.py"
-python -m unittest discover -s tools/lab/la_analysis/tests -p "test_*.py"
 ```
 
 On hardware, run `sdk.py test run -T <example dir> -p <board>` inside the initialized environment.
@@ -214,7 +213,7 @@ For any unlisted harness: use the Claude Code style if the role is auto-register
    Tester whenever tests can run or test design is needed (failure modes, seams, unverified list);
    Security Reviewer on security triggers; Documentation Engineer on user-visible contract changes.
 2. **Test before the first review.** Run what the change admits (`tests/`, `tools/lab/runner/tests`,
-   `tools/lab/agent/tests`, `tools/lab/instruments/tests`, `tools/lab/la_analysis/tests`, cross-build, QEMU, or board); docs-only changes record "no test"
+   `tools/lab/agent/tests`, `tools/lab/instruments/tests`, cross-build, QEMU, or board); docs-only changes record "no test"
    instead of skipping silently. Establish "no runnable environment" by checking
    `export.ps1`/`export.sh`, probes/lab config, and existing suites; list missing resources in
    `待确认` and the unverified list, and ask the user.

@@ -10,16 +10,15 @@ Host-side lab infrastructure backing `sdk.py test`, `sdk.py debug`, and future
 | --- | --- | --- |
 | [`runner/`](runner/README.md) | `lab.runner` | SDK-side test discovery, capability matching, build/run orchestration (`engine.py`), harnesses, pytest plugin, suite helpers, and reporting (no direct hardware ownership). |
 | [`agent/`](agent/README.md) | `lab.agent` | Machine-side hardware proxy that owns real boards, serial ports, probes, and instruments, serving leased testbeds over local HTTP. |
-| `instruments/` | `lab.instruments` | Shared instrument packages (`peers/` for peer-board line-protocol instruments, `ppk2/` for Nordic PPK2 driver/service/client/exporter, and shared `constants.py`). |
-| `la_analysis/` | `lab.la_analysis` | Numerical analysis for logic-analyzer `capture.npz` archives (importable without `numpy`). |
+| `instruments/` | `lab.instruments` | Shared instrument packages (`peers/` for peer-board line-protocol instruments, `ppk2/` for Nordic PPK2, `logic_analyzer/` for sigrok capture, `analysis.py`, client, and exporters, plus shared `constants.py`). |
 
 `tools/lab/__init__.py` stays intentionally empty of runtime imports so
 importing lightweight subpackages never pulls in unrelated dependencies. Every
 entry point only needs `tools/` on `sys.path` / `PYTHONPATH`.
 
-Future instrument CLI integration (`sdk.py ppk2`, `sdk.py la` in local and
-remote modes) can promote shared drivers, clients, analysis, and exporters into
-a sibling `tools/lab/instruments/` package.
+Shared drivers, clients, analysis, and file exporters live under
+`tools/lab/instruments/` so `lab.agent`, `lab.runner`, and upcoming `sdk.py`
+instrument commands (`sdk.py ppk`, `sdk.py la`) reuse one implementation.
 
 ## Entry Points
 
@@ -51,7 +50,6 @@ PowerShell, `source ./export.sh` on Linux/macOS):
 python -m unittest discover -s tools/lab/runner/tests -p "test_*.py"
 python -m unittest discover -s tools/lab/agent/tests -p "test_*.py"
 python -m unittest discover -s tools/lab/instruments/tests -p "test_*.py"
-python -m unittest discover -s tools/lab/la_analysis/tests -p "test_*.py"
 python -m unittest discover -s tests/sdk_env -p "test_debug_ext.py"
 ```
 

@@ -10,9 +10,9 @@ here: a 0.12 s capture at 48 MHz is 23 MB of VCD, and most tests only assert on
 edge counts and decoded annotations.
 
 The wire contract lives in ``docs/design/wip/logic-analyzer-fixture.md``; the
-agent-side implementation is ``tools/lab/agent/logic_analyzer/``. Saving a
+agent-side implementation is ``tools/lab/instruments/logic_analyzer/``. Saving a
 capture as a file a person can open (Kingst VIS's ``.kvdat``, PulseView's
-``.sr``) is :mod:`lab.runner.la_file`, driven by :meth:`Capture.save_kvdat` and
+``.sr``) is :mod:`lab.instruments.logic_analyzer.file`, driven by :meth:`Capture.save_kvdat` and
 :meth:`Capture.save_srzip`.
 """
 
@@ -29,10 +29,10 @@ from typing import Optional
 from typing import Tuple
 from typing import Union
 
-from .agent_client import LabAgentClient
-from .agent_client import TRANSPORT_ERROR_CODE
-from .errors import LabAgentError
-from .errors import SdkTestError
+from lab.runner.agent_client import LabAgentClient
+from lab.runner.agent_client import TRANSPORT_ERROR_CODE
+from lab.runner.errors import LabAgentError
+from lab.runner.errors import SdkTestError
 
 #: One artifact read. The agent caps a request at 64 MiB; a 0.12 s capture at
 #: 48 MHz is a couple of megabytes, so this is a few round trips at most.
@@ -419,12 +419,11 @@ class Capture(_Result):
 
         Needs no numpy: the archive is walked by the standard library, so the
         exporters work on a runner that has neither numpy nor access to the
-        analyzer's own machine. ``lab.la_analysis`` is imported here rather than at
-        module level because it is a sibling package under ``tools/`` that the
-        CLI and the runner put on the path, not a module of ``lab.runner``.
+        analyzer's own machine. ``.analysis`` is imported lazily on demand so
+        importing this client stays lightweight.
         """
-        from lab.la_analysis import LaAnalysisError
-        from lab.la_analysis import capture_from_npz
+        from .analysis import LaAnalysisError
+        from .analysis import capture_from_npz
 
         try:
             return capture_from_npz(self.read_artifact("npz"))
@@ -440,7 +439,7 @@ class Capture(_Result):
         not in its Open dialog -- so this is how a capture reaches the vendor
         tool.
         """
-        from .la_file import save_kvdat
+        from .file import save_kvdat
 
         return save_kvdat(path, self.to_capture(), names=self._wiring())
 
@@ -450,7 +449,7 @@ class Capture(_Result):
         This is what PulseView opens. The runner writes it from the edges
         rather than having sigrok-cli convert the VCD again.
         """
-        from .la_file import save_srzip
+        from .file import save_srzip
 
         return save_srzip(path, self.to_capture(), names=self._wiring())
 

@@ -60,6 +60,7 @@ sdk.py test plan -T example/get-started/hello_world \
 ```bash
 python -m unittest discover -s tools/lab/runner/tests -p "test_*.py"
 python -m unittest discover -s tools/lab/agent/tests -p "test_*.py"
+python -m unittest discover -s tools/lab/instruments/tests -p "test_*.py"
 # 也可以用 pytest 收集，两者兼容
 python -m pytest tools/lab/runner/tests -v
 ```
