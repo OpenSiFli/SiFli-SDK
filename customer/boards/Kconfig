@@ -15,6 +15,9 @@ choice
     config BSP_USING_BOARD_EH_LB525XXX
         depends on SOC_SF32LB52X
         bool "SF32LB525XXX HDK"    
+    config BSP_USING_BOARD_SF32LB52_CORE_N4
+        depends on SOC_SF32LB52X
+        bool "SF32LB52-CORE_N4"
     config BSP_USING_BOARD_EH_SS6600XXX
         depends on SOC_SF32LB55X
         bool "SS6600XXX HDK"
@@ -207,6 +210,10 @@ endif
 
 if BSP_USING_BOARD_EH_LB525XXX
     source "$SIFLI_SDK/customer/boards/eh-lb525/Kconfig.board"
+endif
+
+if BSP_USING_BOARD_SF32LB52_CORE_N4
+    source "$SIFLI_SDK/customer/boards/sf32lb52-core_n4/Kconfig.board"
 endif
 
 if BSP_USING_BOARD_EH_SS6600XXX
