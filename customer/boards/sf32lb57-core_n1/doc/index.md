@@ -1,0 +1,11 @@
+# SF32LB57-CORE_N1
+
+## SoC
+SF32LB57ZUN3N6
+
+### MPI1
+NA
+
+### MPI2
+NOR Flash 1MB (SiP)
+

@@ -1,0 +1,4 @@
+# SPDX-FileCopyrightText: 2026 SiFli Technologies(Nanjing) Co., Ltd
+# SPDX-License-Identifier: Apache-2.0
+
+source "$SIFLI_SDK/customer/boards/sf32lb57-core_base/Kconfig.board"
