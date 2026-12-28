@@ -577,58 +577,93 @@ __HAL_ROM_USED void HAL_AUDCODEC_Config_Analog_ADCPath(AUDCODE_ADC_CLK_CONFIG_TY
         hwp_audcodec->PLL_CFG2  |= AUDCODEC_PLL_CFG2_RSTB;
     }
 
-#ifdef ADC1_DIFFERENTIAL_INPUT
-    hwp_audcodec->ADC1_CFG1 |= AUDCODEC_ADC1_CFG1_DIFF_EN;
+#if defined(SF32LB57X)
+    /* Keep ADC1 as the default when neither digital channel is configured. */
+    const uint32_t use_adc2 = hwp_audcodec->ADC_CH1_CFG & AUDCODEC_ADC_CH1_CFG_ENABLE;
+    const uint32_t use_adc1 = (hwp_audcodec->ADC_CH0_CFG & AUDCODEC_ADC_CH0_CFG_ENABLE) || !use_adc2;
+    const uint32_t adc2_gc = 0x4U;
 #else
-    hwp_audcodec->ADC1_CFG1 &= ~AUDCODEC_ADC1_CFG1_DIFF_EN;
+    const uint32_t use_adc1 = 1;
+    const uint32_t use_adc2 = 1;
+    const uint32_t adc2_gc = 0x1EU;
+#endif
+
+    if (use_adc1)
+    {
+#ifdef ADC1_DIFFERENTIAL_INPUT
+        hwp_audcodec->ADC1_CFG1 |= AUDCODEC_ADC1_CFG1_DIFF_EN;
+#else
+        hwp_audcodec->ADC1_CFG1 &= ~AUDCODEC_ADC1_CFG1_DIFF_EN;
 #endif
 #if !defined(SF32LB57X)
-    hwp_audcodec->ADC1_CFG1 &= ~AUDCODEC_ADC1_CFG1_DACN_EN;
+        hwp_audcodec->ADC1_CFG1 &= ~AUDCODEC_ADC1_CFG1_DACN_EN;
 #endif
 
-    hwp_audcodec->ADC1_CFG1 &= ~AUDCODEC_ADC1_CFG1_FSP;
-    hwp_audcodec->ADC1_CFG1 |= (cfg->fsp << AUDCODEC_ADC1_CFG1_FSP_Pos);
+        hwp_audcodec->ADC1_CFG1 &= ~AUDCODEC_ADC1_CFG1_FSP;
+        hwp_audcodec->ADC1_CFG1 |= (cfg->fsp << AUDCODEC_ADC1_CFG1_FSP_Pos);
 
-    //this make long mic startup pulse
-    hwp_audcodec->ADC1_CFG1 |= AUDCODEC_ADC1_CFG1_VCMST;
-    hwp_audcodec->ADC1_CFG2 |= AUDCODEC_ADC1_CFG2_CLEAR;
+        //this make long mic startup pulse
+        hwp_audcodec->ADC1_CFG1 |= AUDCODEC_ADC1_CFG1_VCMST;
+        hwp_audcodec->ADC1_CFG2 |= AUDCODEC_ADC1_CFG2_CLEAR;
 
-    hwp_audcodec->ADC1_CFG1 &= ~AUDCODEC_ADC1_CFG1_GC_Msk;
-    hwp_audcodec->ADC1_CFG1 |= (0x4 << AUDCODEC_ADC1_CFG1_GC_Pos);
+        hwp_audcodec->ADC1_CFG1 &= ~AUDCODEC_ADC1_CFG1_GC_Msk;
+        hwp_audcodec->ADC1_CFG1 |= (0x4 << AUDCODEC_ADC1_CFG1_GC_Pos);
 
-    hwp_audcodec->ADC1_CFG2 |= AUDCODEC_ADC1_CFG2_EN;
-    hwp_audcodec->ADC1_CFG2 &= ~AUDCODEC_ADC1_CFG2_RSTB;
+        hwp_audcodec->ADC1_CFG2 |= AUDCODEC_ADC1_CFG2_EN;
+        hwp_audcodec->ADC1_CFG2 &= ~AUDCODEC_ADC1_CFG2_RSTB;
 
 #if !defined(SF32LB57X)
-    hwp_audcodec->ADC1_CFG1 &= ~AUDCODEC_ADC1_CFG1_VREF_SEL;
-    hwp_audcodec->ADC1_CFG1 |= (2  << AUDCODEC_ADC1_CFG1_VREF_SEL_Pos) ;
+        hwp_audcodec->ADC1_CFG1 &= ~AUDCODEC_ADC1_CFG1_VREF_SEL;
+        hwp_audcodec->ADC1_CFG1 |= (2  << AUDCODEC_ADC1_CFG1_VREF_SEL_Pos) ;
 #endif
+    }
+    else
+    {
+        hwp_audcodec->ADC1_CFG2 &= ~AUDCODEC_ADC1_CFG2_EN;
+    }
+
+    if (use_adc2)
+    {
+#if defined(SF32LB57X)
+        hwp_audcodec->ADC2_CFG1 &= ~(AUDCODEC_ADC2_CFG1_DIFF_EN | AUDCODEC_ADC2_CFG1_FSP_Msk);
+        hwp_audcodec->ADC2_CFG1 |= (cfg->fsp << AUDCODEC_ADC2_CFG1_FSP_Pos) & AUDCODEC_ADC2_CFG1_FSP_Msk;
+#else
+        hwp_audcodec->ADC2_CFG1 &= ~AUDCODEC_ADC2_CFG1_FSP;
+        hwp_audcodec->ADC2_CFG1 |= (cfg->fsp << AUDCODEC_ADC2_CFG1_FSP_Pos);
+#endif
+
+        hwp_audcodec->ADC2_CFG1 |= AUDCODEC_ADC2_CFG1_VCMST;
+        hwp_audcodec->ADC2_CFG2 |= AUDCODEC_ADC2_CFG2_CLEAR;
+
+        hwp_audcodec->ADC2_CFG1 &= ~AUDCODEC_ADC2_CFG1_GC_Msk;
+        hwp_audcodec->ADC2_CFG1 |= (adc2_gc << AUDCODEC_ADC2_CFG1_GC_Pos) & AUDCODEC_ADC2_CFG1_GC_Msk;
+
+        hwp_audcodec->ADC2_CFG2 |= AUDCODEC_ADC2_CFG2_EN;
+        hwp_audcodec->ADC2_CFG2 &= ~AUDCODEC_ADC2_CFG2_RSTB;
 
 #if !defined(SF32LB57X)
-    hwp_audcodec->ADC2_CFG1 &= ~AUDCODEC_ADC2_CFG1_FSP;
-    hwp_audcodec->ADC2_CFG1 |= (cfg->fsp << AUDCODEC_ADC2_CFG1_FSP_Pos);
-
-    hwp_audcodec->ADC2_CFG1 |= AUDCODEC_ADC2_CFG1_VCMST;
-    hwp_audcodec->ADC2_CFG2 |= AUDCODEC_ADC2_CFG2_CLEAR;
-
-    hwp_audcodec->ADC2_CFG1 &= ~AUDCODEC_ADC2_CFG1_GC_Msk;
-    hwp_audcodec->ADC2_CFG1 |= (0x1E << AUDCODEC_ADC2_CFG1_GC_Pos);
-
-    hwp_audcodec->ADC2_CFG2 |= AUDCODEC_ADC2_CFG2_EN;
-    hwp_audcodec->ADC2_CFG2 &= ~AUDCODEC_ADC2_CFG2_RSTB;
-
-    hwp_audcodec->ADC2_CFG2 &= ~AUDCODEC_ADC2_CFG1_VREF_SEL;
-    hwp_audcodec->ADC2_CFG2 |= (2  << AUDCODEC_ADC2_CFG1_VREF_SEL_Pos) ;
+        hwp_audcodec->ADC2_CFG2 &= ~AUDCODEC_ADC2_CFG1_VREF_SEL;
+        hwp_audcodec->ADC2_CFG2 |= (2  << AUDCODEC_ADC2_CFG1_VREF_SEL_Pos) ;
 #endif
-    // wait 20ms
+    }
+    else
+    {
+        hwp_audcodec->ADC2_CFG2 &= ~AUDCODEC_ADC2_CFG2_EN;
+    }
+
     HAL_Delay(20);
-    //hwp_audcodec->BG_CFG0  |= AUDCODEC_BG_CFG0_EN_SMPL;
-    hwp_audcodec->ADC1_CFG2 |= AUDCODEC_ADC1_CFG2_RSTB;
-    hwp_audcodec->ADC1_CFG1 &= ~AUDCODEC_ADC1_CFG1_VCMST;
-    hwp_audcodec->ADC1_CFG2 &= ~AUDCODEC_ADC1_CFG2_CLEAR;
-    hwp_audcodec->ADC2_CFG2 |= AUDCODEC_ADC2_CFG2_RSTB;
-    hwp_audcodec->ADC2_CFG1 &= ~AUDCODEC_ADC2_CFG1_VCMST;
-    hwp_audcodec->ADC2_CFG2 &= ~AUDCODEC_ADC2_CFG2_CLEAR;
+    if (use_adc1)
+    {
+        hwp_audcodec->ADC1_CFG2 |= AUDCODEC_ADC1_CFG2_RSTB;
+        hwp_audcodec->ADC1_CFG1 &= ~AUDCODEC_ADC1_CFG1_VCMST;
+        hwp_audcodec->ADC1_CFG2 &= ~AUDCODEC_ADC1_CFG2_CLEAR;
+    }
+    if (use_adc2)
+    {
+        hwp_audcodec->ADC2_CFG2 |= AUDCODEC_ADC2_CFG2_RSTB;
+        hwp_audcodec->ADC2_CFG1 &= ~AUDCODEC_ADC2_CFG1_VCMST;
+        hwp_audcodec->ADC2_CFG2 &= ~AUDCODEC_ADC2_CFG2_CLEAR;
+    }
     pll_cfg2_reset |= (1 << HAL_AUDCODEC_ADC_CH0);
 
 }

@@ -370,6 +370,13 @@ void HAL_AUDCODEC_Close_Analog_DACPath(void);
 
 void HAL_AUCODEC_Refgen_Init(void);
 
+/**
+ * @brief Configure the analog ADC paths.
+ * @param cfg ADC clock configuration.
+ * @note On SF32LB57X, call HAL_AUDCODEC_Config_RChanel() for each required
+ *       digital channel first. If neither channel is enabled, the analog
+ *       ADC1 path is enabled by default.
+ */
 void HAL_AUDCODEC_Config_Analog_ADCPath(AUDCODE_ADC_CLK_CONFIG_TYPE *cfg);
 
 void HAL_AUDCODEC_Close_Analog_ADCPath(void);
