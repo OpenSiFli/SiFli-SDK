@@ -648,6 +648,8 @@ class TargetParsingTests(unittest.TestCase):
     def test_install_command_hint_matches_shell(self) -> None:
         self.assertEqual(sdk_env.install_command_hint("default", "bash"), "./install.sh --profile default")
         self.assertEqual(sdk_env.install_command_hint("default", "zsh"), "./install.sh --profile default")
+        self.assertEqual(sdk_env.shell_kind("fish"), "fish")
+        self.assertEqual(sdk_env.export_command_name("fish"), "export.fish")
         self.assertEqual(sdk_env.install_command_hint("default", "powershell"), ".\\install.ps1 --profile default")
         self.assertEqual(
             sdk_env.install_command_hint("default", "bash", sdk_env.InstallIntent.UPDATE),
@@ -1624,6 +1626,26 @@ class ToolchainExportTests(unittest.TestCase):
         self.assertEqual(env_map["RTT_CC"], "gcc")
         self.assertEqual(env_map["RTT_EXEC_PATH"], expected_gcc_bin)
         self.assertIn(expected_gcc_bin, env_map["SIFLI_SDK_MANAGED_PATHS"].split(os.pathsep))
+
+    def test_fish_export_script_uses_fish_assignments_and_path_elements(self) -> None:
+        env_map = {
+            "PATH": "/one:/two",
+            "SIFLI_SDK_PATH": "/repo",
+            "SIFLI_SDK_PROFILE": "default",
+            "SIFLI_SDK_PYTHON_ENV_PATH": "/env",
+            "SDK_QUOTED": "a'b\\c",
+        }
+
+        script_path = sdk_env.write_export_script(env_map, "fish")
+        self.addCleanup(lambda: os.unlink(script_path) if os.path.exists(script_path) else None)
+        with open(script_path, encoding="utf-8") as script:
+            content = script.read()
+
+        self.assertTrue(script_path.endswith(".fish"))
+        self.assertIn("set -gx PATH '/one' '/two'", content)
+        self.assertIn("set -gx SDK_QUOTED 'a\\'b\\\\c'", content)
+        self.assertIn("function sdk.py", content)
+        self.assertIn("$argv", content)
 
     def test_keil_export_uses_recorded_keil_root_and_armclang_path(self) -> None:
         config = self.make_config()
