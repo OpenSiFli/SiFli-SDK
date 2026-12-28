@@ -1374,7 +1374,7 @@ static inline void ll_audcodec_adc_set_micbias_enable(AUDCODEC_TypeDef *codec, u
  * @param[in] codec AUDCODEC instance pointer.
  * @param[in] en    1 = set the bit, 0 = clear it.
  */
-static inline void ll_audcodec_adc_set_micbias_chop_enable(AUDCODEC_TypeDef *codec, uint32_t en)
+static inline void ll_audcodec_adc_set_psw_enable(AUDCODEC_TypeDef *codec, uint32_t en)
 {
     MODIFY_REG(codec->ADC_ANA_CFG, AUDCODEC_ADC_ANA_CFG_PSW_EN, en ? AUDCODEC_ADC_ANA_CFG_PSW_EN : 0UL);
 }
