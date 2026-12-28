@@ -1,0 +1,4 @@
+from building import *
+
+group = DefineGroup('Drivers', ['bf0_ap_hal_msp_sf32lb57x.c'], depend=['BSP_USING_BOARD_SF32LB57_CORE_N1'])
+Return('group')

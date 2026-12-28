@@ -1,0 +1,18 @@
+import os
+import rtconfig
+
+SIFLI_SDK = os.getenv('SIFLI_SDK')
+if not SIFLI_SDK:
+    raise SystemExit('Load export.ps1 or export.sh from the SDK root first.')
+
+from building import *
+
+PrepareEnv()
+AddBootLoader(SIFLI_SDK, rtconfig.CHIP)
+SifliEnv()
+TARGET = rtconfig.OUTPUT_DIR + rtconfig.TARGET_NAME + '.' + rtconfig.TARGET_EXT
+objs = PrepareBuilding(None)
+env = GetCurrentEnv()
+DoBuilding(TARGET, objs)
+AddFTAB(SIFLI_SDK, rtconfig.CHIP)
+GenDownloadScript(env)

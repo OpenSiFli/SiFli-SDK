@@ -1,0 +1,5 @@
+from building import *
+
+src = Glob('main.c')
+group = DefineGroup('Applications', src, depend=[''])
+Return('group')
