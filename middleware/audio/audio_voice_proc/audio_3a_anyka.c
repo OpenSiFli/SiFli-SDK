@@ -47,13 +47,6 @@
 
 typedef struct audio_3a_tag
 {
-    uint8_t     state;
-    uint8_t     is_bt_voice;
-    uint8_t     is_far_putted;
-    uint8_t     input_frames;
-    uint8_t     all_mic_channels;
-    uint8_t     enable_mic_ssl;
-    uint16_t    samplerate;
     uint8_t    *rbuf_dwlink_pool;
     uint8_t    *mic_far;
     rt_event_t  input_evt;
@@ -80,17 +73,33 @@ typedef struct audio_3a_tag
     uint32_t                ssl_data_in_offset;
     uint8_t                 *ssl_data_out;
     uint32_t                ssl_data_out_len;
+    uint8_t     state;
+    uint8_t     is_bt_voice;
+    uint8_t     is_far_putted;
+    uint8_t     input_frames;
+    uint8_t     all_mic_channels;
+    uint8_t     enable_mic_ssl;
+    uint16_t    samplerate;
+
 } audio_3a_t;
 
-static audio_3a_t g_audio_3a_env =
+_Alignas(32) static audio_3a_t g_audio_3a_env =
 {
     .state  = 0,
     .samplerate = 16000,
 };
 
+_Alignas(32) static uint8_t open_parameter[RT_ALIGN(sizeof(acpu_anyka_open_parameter_t), 31)];
+_Alignas(32) static uint8_t downlink_parameter[RT_ALIGN(sizeof(acpu_anyka_downlink_parameter_t), 31)];
+_Alignas(32) static uint8_t uplink_parameter[RT_ALIGN(sizeof(acpu_anyka_uplink_parameter_t), 31)];
 
 static uint8_t g_bypass;  /* for factory test */
 static uint8_t g_mic_chhose; // 0---mic1_left; 1---mic1_right; 2---mic2_left; 3---mic2_right
+_Alignas(32) static uint8_t data1[ANYKA_FRAME_SIZE];
+_Alignas(32) static uint8_t data2[ANYKA_FRAME_SIZE];
+_Alignas(32) static uint8_t result[ANYKA_FRAME_SIZE];
+_Alignas(32) static uint8_t refframe[ANYKA_FRAME_SIZE];
+_Alignas(32) static uint8_t fifo[ANYKA_FRAME_SIZE * 4];
 
 
 /*
@@ -489,26 +498,26 @@ void audio_3a_open(audio_3a_input_t *input)
 
 #if ANYKA_RUN_IN_ACPU
         uint8_t error_code = 1;
-        acpu_audio_3a_open_parameter_t arg;
         /* acpu can't access hcpu const var if not in psram */
-        arg.const_far = audio_mem_malloc(sizeof(factory_far) + 1);
-        RT_ASSERT(arg.const_far);
-        strcpy(arg.const_far, factory_far);
-        arg.const_near = audio_mem_malloc(strlen(near) + 1);
-        RT_ASSERT(arg.const_near);
-        strcpy(arg.const_near, near);
-        //disable_parameter(arg.const_near, input->is_bt_voice, input->disable_uplink_agc);
-        arg.samplerate = thiz->samplerate;
-        arg.all_mic_channels = input->all_mic_channels;
-        arg.enable_mic_ssl = input->enable_mic_ssl;
-        arg.is_bt_voice = input->is_bt_voice;
-        arg.ssl_data_out = thiz->ssl_data_out;
-        arg.ssl_data_out_len = thiz->ssl_data_out_len;
+        acpu_anyka_open_parameter_t *arg = (acpu_anyka_open_parameter_t *)&open_parameter[0];
+        arg->const_far = rt_malloc(sizeof(factory_far) + 1);
+        RT_ASSERT(arg->const_far);
+        strcpy(arg->const_far, factory_far);
+        arg->const_near = rt_malloc(strlen(near) + 1);
+        RT_ASSERT(arg->const_near);
+        strcpy(arg->const_near, near);
+        disable_parameter(arg->const_near, input->is_bt_voice, input->disable_uplink_agc);
+        arg->samplerate = thiz->samplerate;
+        arg->all_mic_channels = input->all_mic_channels;
+        arg->enable_mic_ssl = input->enable_mic_ssl;
+        arg->is_bt_voice = input->is_bt_voice;
+        arg->ssl_data_out = thiz->ssl_data_out;
+        arg->ssl_data_out_len = thiz->ssl_data_out_len;
 
-        acpu_run_task(ACPU_TASK_audio_3a_open, &arg, sizeof(arg), &error_code);
+        acpu_run_task(ACPU_TASK_anyka_open, arg, sizeof(acpu_anyka_open_parameter_t), &error_code);
         RT_ASSERT(error_code == 0);
-        audio_mem_free(arg.const_far);
-        audio_mem_free(arg.const_near);
+        rt_free(arg->const_far);
+        rt_free(arg->const_near);
 #else
         LOG_I("3a_w open samplerate=%ld", input->samplerate);
 
@@ -594,7 +603,7 @@ void audio_3a_open(audio_3a_input_t *input)
         char *near_new = audio_mem_malloc(strlen(near) + 1);
         RT_ASSERT(near_new);
         strcpy(near_new, near);
-        //disable_parameter(near_new, input->is_bt_voice, input->disable_uplink_agc);
+        disable_parameter(near_new, input->is_bt_voice, input->disable_uplink_agc);
         thiz->factory_near = SD_ParamFactory_Create_ByCmdLine(near_new, strlen(near_new) + 1);
         RT_ASSERT(thiz->factory_near);
         audio_mem_free(near_new);
@@ -638,7 +647,7 @@ void audio_3a_close()
 
 #if ANYKA_RUN_IN_ACPU
         uint8_t error_code = 1;
-        acpu_run_task(ACPU_TASK_audio_3a_close, NULL, 0, &error_code);
+        acpu_run_task(ACPU_TASK_anyka_close, NULL, 0, &error_code);
         RT_ASSERT(error_code == 0);
 #else
         if (thiz->p_far)
@@ -706,9 +715,6 @@ void audio_3a_downlink(uint8_t *fifo, uint16_t size)
         return;
     }
 
-    uint8_t  data1[ANYKA_FRAME_SIZE];
-    uint8_t  data2[ANYKA_FRAME_SIZE];
-
     uint8_t  *data_in, *data_out;
     if (rt_ringbuffer_space_len(&thiz->rbuf_dwlink) >= size)
     {
@@ -733,11 +739,11 @@ void audio_3a_downlink(uint8_t *fifo, uint16_t size)
         rt_tick_t tick = rt_tick_get();
 #if ANYKA_RUN_IN_ACPU
         uint8_t error_code = 1;
-        acpu_audio_3a_downlink_parameter_t arg;
-        arg.data_in = data_in;
-        arg.data_out = data_out;
-        arg.tick = tick;
-        acpu_run_task(ACPU_TASK_audio_3a_downlink, &arg, sizeof(arg), &error_code);
+        acpu_anyka_downlink_parameter_t *arg = (acpu_anyka_downlink_parameter_t *)&downlink_parameter[0];
+        arg->data_in = data_in;
+        arg->data_out = data_out;
+        arg->tick = tick;
+        acpu_run_task(ACPU_TASK_anyka_downlink, arg, sizeof(acpu_anyka_downlink_parameter_t), &error_code);
         RT_ASSERT(error_code == 0);
 #else
         getsize = _SD_Echo_FillFarStream(thiz->p_far, data_in, ANYKA_FRAME_SIZE, tick * 1000, 1);
@@ -798,9 +804,6 @@ static void dump_channel(uint8_t *dst_u8, uint8_t *src_u8, int step_int16, audio
 static inline void process_data(audio_3a_t *thiz)
 {
     int ret;
-    uint8_t result[ANYKA_FRAME_SIZE];
-    uint8_t refframe[ANYKA_FRAME_SIZE];
-    uint8_t fifo[ANYKA_FRAME_SIZE * 4];
     uint16_t fifo_size = thiz->all_mic_channels * ANYKA_FRAME_SIZE;
 
     if (0 == thiz->is_far_putted && thiz->is_bt_voice)
@@ -846,14 +849,14 @@ static inline void process_data(audio_3a_t *thiz)
 
 #if ANYKA_RUN_IN_ACPU
     uint8_t error_code = 1;
-    acpu_audio_3a_uplink_parameter_t arg = {0};
-    arg.refframe = refframe;
-    arg.ts = ts;
-    arg.fifo = fifo;
-    arg.result = result;
-    arg.ssl_data_in = fifo;
-    arg.ssl_data_in_len = fifo_size;
-    acpu_run_task(ACPU_TASK_audio_3a_uplink, &arg, sizeof(arg), &error_code);
+    acpu_anyka_uplink_parameter_t *arg = (acpu_anyka_uplink_parameter_t *)&uplink_parameter[0];
+    arg->refframe = refframe;
+    arg->ts = ts;
+    arg->fifo = fifo;
+    arg->result = result;
+    arg->ssl_data_in = fifo;
+    arg->ssl_data_in_len = fifo_size;
+    acpu_run_task(ACPU_TASK_anyka_uplink, arg, sizeof(acpu_anyka_uplink_parameter_t), &error_code);
     RT_ASSERT(error_code == 0);
     rt_ringbuffer_put(thiz->anyka_output, result, ANYKA_FRAME_SIZE);
     audio_dump_data(ADUMP_RAMP_OUT_OUT, result, ANYKA_FRAME_SIZE);
@@ -864,12 +867,12 @@ static inline void process_data(audio_3a_t *thiz)
             && (rt_ringbuffer_data_len(thiz->ssl_cache) >= thiz->ssl_data_in_len))
     {
         rt_ringbuffer_get(thiz->ssl_cache, fifo, thiz->ssl_data_in_len);
-        arg.fifo = fifo;
-        arg.result = result;
-        arg.ssl_data_in = fifo;
-        arg.ssl_data_in_len = thiz->ssl_data_in_len;
+        arg->fifo = fifo;
+        arg->result = result;
+        arg->ssl_data_in = fifo;
+        arg->ssl_data_in_len = thiz->ssl_data_in_len;
         error_code = 1;
-        acpu_run_task(ACPU_TASK_audio_3a_uplink_ssl, &arg, sizeof(arg), &error_code);
+        acpu_run_task(ACPU_TASK_anyka_uplink_ssl, arg, sizeof(acpu_anyka_uplink_parameter_t), &error_code);
         RT_ASSERT(error_code == 0);
     }
 #else

@@ -46,7 +46,7 @@
 
 #define AUDIO_3A_RINGBUFFER_SIZE (320)
 
-static audio_3a_t g_audio_3a_env =
+_Alignas(32) static audio_3a_t g_audio_3a_env =
 {
     .state  = 0,
     .frame_len = 0,
@@ -63,6 +63,17 @@ static audio_3a_t g_audio_3a_env =
     .rampInInst = NULL,
     .rampOutInst = NULL,
 };
+
+
+#if WEBRTC_RUN_IN_ACPU && WEBRTC_DOWNLINK_IN_ACPU
+    _Alignas(32) static acpu_webrtc_downlink_parameter_t s_downlink_arg;
+#endif
+_Alignas(32) acpu_webrtc_uplink_parameter_t s_uplink_arg;
+_Alignas(32) static uint8_t s_data1[320];
+_Alignas(32) static uint8_t s_data2[320];
+_Alignas(32)int16_t s_frame1[160];
+_Alignas(32)int16_t s_frame2[160];
+_Alignas(32)int16_t s_farframe[160];
 
 //factory bypass using
 static uint8_t g_bypass;
@@ -485,11 +496,8 @@ void audio_3a_module_init(audio_3a_t *p_3a_env, uint32_t samplerate)
     audio_ramp_init(p_3a_env);
 #if WEBRTC_RUN_IN_ACPU
     uint8_t error_code = 1;
-    acpu_webrtc_open_parameter_t arg = {0};
-    arg.thiz = p_3a_env;
-    arg.samplerate = samplerate;
-    acpu_run_task(ACPU_TASK_webrtc_open, &arg, sizeof(arg), &error_code);
-    RT_ASSERT(error_code == 0);
+    ret = acpu_run_task(ACPU_TASK_webrtc_open, (void *)samplerate, 0, &error_code);
+    RT_ASSERT(ret == 0);
 #if !WEBRTC_DOWNLINK_IN_ACPU
     downlink_agc_init(p_3a_env, samplerate);
 #endif
@@ -566,16 +574,13 @@ void dc_cancellation_proc(int16_t spframe[160], uint16_t len)
 
 void audio_3a_data_process(audio_3a_t *p_3a_env, uint8_t *fifo, uint16_t fifo_size)
 {
-    int16_t frame1[160];
-    int16_t frame2[160];
-
     uint16_t getsize, putsize;
     int16_t  *in;
     int16_t  *out;
     int16_t  *temp;
 
-    in = frame1;
-    out = frame2;
+    in = s_frame1;
+    out = s_frame2;
 
     RT_ASSERT(fifo_size == p_3a_env->frame_len)
 
@@ -598,22 +603,27 @@ void audio_3a_data_process(audio_3a_t *p_3a_env, uint8_t *fifo, uint16_t fifo_si
     SWAP_IN_OUT();
 
 #if WEBRTC_RUN_IN_ACPU
-    int16_t farframe[160] = {0};
     if (rt_ringbuffer_data_len(p_3a_env->rbuf_far) >= p_3a_env->frame_len)
     {
-        rt_ringbuffer_get(p_3a_env->rbuf_far, (uint8_t *)farframe, p_3a_env->frame_len);
-        audio_dump_data(ADUMP_AECM_INPUT1, (uint8_t *)farframe, p_3a_env->frame_len);
+        rt_ringbuffer_get(p_3a_env->rbuf_far, (uint8_t *)s_farframe, p_3a_env->frame_len);
+        audio_dump_data(ADUMP_AECM_INPUT1, (uint8_t *)s_farframe, p_3a_env->frame_len);
+    }
+    else
+    {
+        memset(s_farframe, 0, sizeof(s_farframe));
     }
     uint8_t error_code = 1;
-    acpu_webrtc_uplink_parameter_t arg = {0};
-    arg.thiz = p_3a_env;
-    arg.far_ref = farframe;
-    arg.in = in;
-    arg.out = out;
-    arg.ans1_disabled = g_ans1_disabled;
-    arg.aecm_enable = g_u16_test_aec;
-    arg.uplink_agc_enable = g_uplink_agc;
-    int ret = (int)acpu_run_task(ACPU_TASK_webrtc_uplink, &arg, sizeof(arg), &error_code);
+    s_uplink_arg.far_ref = s_farframe;
+    s_uplink_arg.in = in;
+    s_uplink_arg.out = out;
+    s_uplink_arg.ans1_disabled = g_ans1_disabled;
+    s_uplink_arg.aecm_enable = g_u16_test_aec;
+    s_uplink_arg.uplink_agc_enable = g_uplink_agc;
+    s_uplink_arg.disable_uplink_agc = p_3a_env->disable_uplink_agc;
+    s_uplink_arg.samplerate = p_3a_env->samplerate;
+    s_uplink_arg.is_far_putted = p_3a_env->is_far_putted;
+    s_uplink_arg.frame_len = p_3a_env->frame_len;
+    int ret = (int)acpu_run_task(ACPU_TASK_webrtc_uplink, (void *)&s_uplink_arg, sizeof(s_uplink_arg), &error_code);
     RT_ASSERT(error_code == 0);
     if (!ret)
     {
@@ -699,10 +709,13 @@ void audio_3a_module_free(audio_3a_t *p_3a_env)
 {
 #if WEBRTC_RUN_IN_ACPU
     uint8_t error_code = 1;
-    acpu_webrtc_close_parameter_t arg = {0};
-    arg.thiz = p_3a_env;
-    acpu_run_task(ACPU_TASK_webrtc_close, &arg, sizeof(arg), &error_code);
+    acpu_run_task(ACPU_TASK_webrtc_close, NULL, 0, &error_code);
     RT_ASSERT(error_code == 0);
+#if !WEBRTC_DOWNLINK_IN_ACPU
+    WebRtcAgc_Free(p_3a_env->dwlink_agcInst);
+    LOG_I("3a_w downlink WebRtcAgc_Free\n");
+    p_3a_env->dwlink_agcInst = NULL;
+#endif
 #else // WEBRTC_RUN_IN_ACPU
 #ifdef WEBRTC_ANS_FIX
     RT_ASSERT(p_3a_env);
@@ -720,7 +733,7 @@ void audio_3a_module_free(audio_3a_t *p_3a_env)
     WebRtcAgc_Free(p_3a_env->agcInst);
     LOG_I("3a_w uplink WebRtcAgc_Free\n");
     p_3a_env->agcInst = NULL;
-#if DOWN_LINK_AGC_ENABLE && !WEBRTC_DOWNLINK_IN_ACPU
+#if DOWN_LINK_AGC_ENABLE
     WebRtcAgc_Free(p_3a_env->dwlink_agcInst);
     LOG_I("3a_w downlink WebRtcAgc_Free\n");
     p_3a_env->dwlink_agcInst = NULL;
@@ -759,6 +772,15 @@ RT_WEAK void hfp_opened_for_xiaozhi(uint32_t samplerate)
 void audio_3a_open(audio_3a_input_t *input)
 {
     audio_3a_t *thiz = &g_audio_3a_env;
+#if WEBRTC_RUN_IN_ACPU
+#if WEBRTC_DOWNLINK_IN_ACPU
+    RT_ASSERT((sizeof(s_downlink_arg) & 31) == 0);
+    RT_ASSERT((((uint32_t)&s_downlink_arg) & 31) == 0);
+#endif
+    RT_ASSERT((sizeof(s_uplink_arg) & 31) == 0);
+    RT_ASSERT((((uint32_t)&s_uplink_arg) & 31) == 0);
+#endif
+
 #if defined(SOLUTION) && defined(RT_USING_BT)
     bool talk_with_abox = false;
 
@@ -789,8 +811,13 @@ void audio_3a_open(audio_3a_input_t *input)
     {
         g_audio_3a_env.is_bt_voice = input->is_bt_voice;
         g_audio_3a_env.disable_uplink_agc = input->disable_uplink_agc;
+#if WEBRTC_RUN_IN_ACPU
         g_3a_fifo = audio_mem_malloc(480);
+#else
+        g_3a_fifo = audio_mem_malloc(480);
+#endif
         RT_ASSERT(g_3a_fifo);
+
         LOG_I("3a_w open samplearate=%ld", input->samplerate);
         if (input->samplerate == 8000)
         {
@@ -827,7 +854,11 @@ void audio_3a_close()
         if (g_audio_3a_env.is_bt_voice)
             bt_voice_close();
 #endif
+#if WEBRTC_RUN_IN_ACPU
         audio_mem_free(g_3a_fifo);
+#else
+        audio_mem_free(g_3a_fifo);
+#endif
         g_3a_fifo = NULL;
     }
 }
@@ -950,10 +981,6 @@ void audio_3a_downlink(uint8_t *fifo, uint16_t size)
     {
         return;
     }
-
-    uint8_t  data1[320];
-    uint8_t  data2[320];
-
     uint8_t  *data_in, *data_out;
     if (rt_ringbuffer_space_len(p_3a_env->rbuf_dwlink) >= size)
     {
@@ -967,7 +994,7 @@ void audio_3a_downlink(uint8_t *fifo, uint16_t size)
 
     while (rt_ringbuffer_data_len(p_3a_env->rbuf_dwlink) >= p_3a_env->frame_len)
     {
-        data_in = data1;
+        data_in = s_data1;
         data_out = data_in;
         getsize = rt_ringbuffer_get(p_3a_env->rbuf_dwlink, (uint8_t *)data_in, p_3a_env->frame_len);
         RT_ASSERT(getsize == p_3a_env->frame_len);
@@ -975,27 +1002,15 @@ void audio_3a_downlink(uint8_t *fifo, uint16_t size)
 
 #ifdef WEBRTC_AGC_FIX
 #if DOWN_LINK_AGC_ENABLE
-#if PKG_USING_AUDIO_TEST_API
-        {
-            extern uint8_t audio_test_api_3a_is_enable();
-            g_u16_test_agc = 0;
-            if (audio_test_api_3a_is_enable())
-            {
-                g_u16_test_agc = 1;
-            }
-        }
-#endif
         if (g_u16_test_agc == 1)
         {
-            data_out = data2;
+            data_out = s_data2;
 #if WEBRTC_RUN_IN_ACPU && WEBRTC_DOWNLINK_IN_ACPU
             uint8_t error_code = 1;
-            acpu_webrtc_downlink_parameter_t arg = {0};
-            arg.thiz = p_3a_env;
-            arg.in = (int16_t *)data_in;
-            arg.out = (int16_t *)data_out;
-            arg.samplerate = p_3a_env->samplerate;
-            acpu_run_task(ACPU_TASK_webrtc_downlink, &arg, sizeof(arg), &error_code);
+            s_downlink_arg.in = (int16_t *)data_in;
+            s_downlink_arg.out = (int16_t *)data_out;
+            s_downlink_arg.samplerate = p_3a_env->samplerate;
+            acpu_run_task(ACPU_TASK_webrtc_downlink, (void *)&s_downlink_arg, sizeof(s_downlink_arg), &error_code);
             RT_ASSERT(error_code == 0);
 #else // WEBRTC_RUN_IN_ACPU
             audio_agc_proc(p_3a_env->dwlink_agcInst, (int16_t *)data_in, (int16_t *)data_out, p_3a_env->samplerate);

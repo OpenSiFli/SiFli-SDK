@@ -29,8 +29,12 @@ void acpu_call_hcpu_free(void *p);
 #define g_dl_agc_compression_gain_db        10
 #define g_dl_agc_thrhold                    14
 
+static NsxHandle *pNS_inst;
+static void      *aecmInst;
+static void      *agcInst;
+static void      *dwlink_agcInst;
 
-int acpu_webrtc_open(audio_3a_t *thiz, uint32_t samplerate)
+int acpu_webrtc_open(uint32_t samplerate)
 {
     uint8_t nMode = ANS_HIGH_LEVEL;
     AecmConfig config;
@@ -38,17 +42,17 @@ int acpu_webrtc_open(audio_3a_t *thiz, uint32_t samplerate)
     int ret = -1;
     do
     {
-        thiz->pNS_inst = WebRtcNsx_Create();
-        if (!thiz->pNS_inst)
+        pNS_inst = WebRtcNsx_Create();
+        if (!pNS_inst)
         {
             break;
         }
 
-        WebRtcNsx_Init(thiz->pNS_inst, samplerate);
-        WebRtcNsx_set_policy(thiz->pNS_inst, nMode);
+        WebRtcNsx_Init(pNS_inst, samplerate);
+        WebRtcNsx_set_policy(pNS_inst, nMode);
 
-        thiz->aecmInst = WebRtcAecm_Create();
-        if (!thiz->aecmInst)
+        aecmInst = WebRtcAecm_Create();
+        if (!aecmInst)
         {
             break;
         }
@@ -56,61 +60,80 @@ int acpu_webrtc_open(audio_3a_t *thiz, uint32_t samplerate)
         config.cngMode = g_cngMode;
         config.echoMode = g_echoMode;
 
-        WebRtcAecm_Init(thiz->aecmInst, samplerate);
-        WebRtcAecm_set_config(thiz->aecmInst, config);
+        WebRtcAecm_Init(aecmInst, samplerate);
+        WebRtcAecm_set_config(aecmInst, config);
 
         agcConfig.compressionGaindB = g_ul_agc_compression_gain_db;
         agcConfig.limiterEnable = 1;
         agcConfig.targetLevelDbfs = g_ul_agc_target_level_dbfs;
         agcConfig.thrhold = g_ul_agc_thrhold;
 
-        thiz->agcInst = WebRtcAgc_Create();
-        if (!thiz->agcInst)
+        agcInst = WebRtcAgc_Create();
+        if (!agcInst)
         {
             break;
         }
 
-        WebRtcAgc_Init(thiz->agcInst, minLevel, maxLevel, ulagcMode, samplerate);
-        WebRtcAgc_set_config(thiz->agcInst, agcConfig);
+        WebRtcAgc_Init(agcInst, minLevel, maxLevel, ulagcMode, samplerate);
+        WebRtcAgc_set_config(agcInst, agcConfig);
 
         agcConfig.compressionGaindB = g_dl_agc_compression_gain_db;
         agcConfig.limiterEnable = 1;
         agcConfig.targetLevelDbfs = g_dl_agc_target_level_dbfs;
         agcConfig.thrhold = g_dl_agc_thrhold;
-        thiz->dwlink_agcInst = WebRtcAgc_Create();
-        if (!thiz->dwlink_agcInst)
+#if WEBRTC_DOWNLINK_IN_ACPU
+        dwlink_agcInst = WebRtcAgc_Create();
+        if (!dwlink_agcInst)
         {
             break;
         }
 
-        WebRtcAgc_Init(thiz->dwlink_agcInst, minLevel, maxLevel, dlagcMode, samplerate);
-        WebRtcAgc_set_config(thiz->dwlink_agcInst, agcConfig);
+        WebRtcAgc_Init(dwlink_agcInst, minLevel, maxLevel, dlagcMode, samplerate);
+        WebRtcAgc_set_config(dwlink_agcInst, agcConfig);
+#endif
         ret = 0;
     }
     while (0);
 
     if (ret < 0)
     {
-        acpu_webrtc_close(thiz);
+        acpu_printf("acpu webrtc open error\n");
+        acpu_webrtc_close();
     }
 
     return ret;
 }
 
-int acpu_webrtc_close(audio_3a_t *thiz)
+int acpu_webrtc_close(void)
 {
-    WebRtcNsx_Free(thiz->pNS_inst);
-    thiz->pNS_inst = NULL;
-    WebRtcAecm_Free(thiz->aecmInst);
-    thiz->aecmInst = NULL;
-    WebRtcAgc_Free(thiz->agcInst);
-    thiz->agcInst = NULL;
-    WebRtcAgc_Free(thiz->dwlink_agcInst);
-    thiz->dwlink_agcInst = NULL;
+    if (pNS_inst)
+    {
+        WebRtcNsx_Free(pNS_inst);
+        pNS_inst = NULL;
+    }
+
+    if (aecmInst)
+    {
+        WebRtcAecm_Free(aecmInst);
+        aecmInst = NULL;
+    }
+
+    if (agcInst)
+    {
+        WebRtcAgc_Free(agcInst);
+        agcInst = NULL;
+    }
+#if WEBRTC_DOWNLINK_IN_ACPU
+    if (dwlink_agcInst)
+    {
+        WebRtcAgc_Free(dwlink_agcInst);
+        dwlink_agcInst = NULL;
+    }
+#endif
     return 0;
 }
 
-int acpu_webrtc_downlink(void *agcInst, int16_t spframe[160], int16_t outframe[160], uint32_t samplerate)
+int acpu_webrtc_downlink(int16_t spframe[160], int16_t outframe[160], uint32_t samplerate)
 {
     int32_t micLevelIn = 0;
     int32_t micLevelOut = 0;
@@ -169,17 +192,16 @@ void audio_agc_proc(void *agcInst, int16_t spframe[160], int16_t outframe[160], 
 
 int acpu_webrtc_uplink(acpu_webrtc_uplink_parameter_t *uplink)
 {
-    audio_3a_t *thiz = uplink->thiz;
     int16_t  *in = uplink->in;
     int16_t  *out = uplink->out;
     int16_t  *temp;
     int16_t  *out_old = uplink->out;
 
-    WebRtcAecm_BufferFarend(thiz->aecmInst, (const int16_t *)uplink->far_ref, thiz->frame_len / 2);
+    WebRtcAecm_BufferFarend(aecmInst, (const int16_t *)uplink->far_ref, uplink->frame_len / 2);
 
     if (!uplink->ans1_disabled)
     {
-        audio_ans_proc(thiz->pNS_inst, in, out);
+        audio_ans_proc(pNS_inst, in, out);
     }
     else
     {
@@ -188,13 +210,13 @@ int acpu_webrtc_uplink(acpu_webrtc_uplink_parameter_t *uplink)
 
     SWAP_IN_OUT();
 
-    if (thiz->is_far_putted && uplink->aecm_enable)
+    if (uplink->is_far_putted && uplink->aecm_enable)
     {
         aec_input_para_t input_para;
         input_para.nearframe = in;
         input_para.nearframe_clean = NULL;
         input_para.outframe = out;
-        audio_aec_proc(thiz->aecmInst, &input_para, thiz->samplerate);
+        audio_aec_proc(aecmInst, &input_para, uplink->samplerate);
     }
     else
     {
@@ -203,9 +225,9 @@ int acpu_webrtc_uplink(acpu_webrtc_uplink_parameter_t *uplink)
 
     SWAP_IN_OUT();
 
-    if (uplink->uplink_agc_enable && !thiz->disable_uplink_agc)
+    if (uplink->uplink_agc_enable && !uplink->disable_uplink_agc)
     {
-        audio_agc_proc(thiz->agcInst, in, out, thiz->samplerate);
+        audio_agc_proc(agcInst, in, out, uplink->samplerate);
     }
     else
     {

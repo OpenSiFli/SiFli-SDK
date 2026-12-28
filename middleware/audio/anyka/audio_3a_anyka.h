@@ -49,14 +49,14 @@ typedef struct
     T_AUDIO_FILTER_BUF_STRC *filter_buf;
     uint8_t     *ssl_data_out;
     uint32_t    ssl_data_out_len;
-} acpu_audio_3a_open_parameter_t;
+} acpu_anyka_open_parameter_t;
 
 typedef struct
 {
     uint8_t     *data_in;
     uint8_t     *data_out;
     uint32_t    tick;
-} acpu_audio_3a_downlink_parameter_t;
+} acpu_anyka_downlink_parameter_t;
 
 typedef struct
 {
@@ -70,13 +70,13 @@ typedef struct
     /* SSL */
     uint8_t     *ssl_data_in;
     uint8_t     ssl_data_in_len;
-} acpu_audio_3a_uplink_parameter_t;
+} acpu_anyka_uplink_parameter_t;
 
-int acpu_audio_3a_open(acpu_audio_3a_open_parameter_t *arg);
-int acpu_audio_3a_uplink(acpu_audio_3a_uplink_parameter_t *arg);
-int acpu_audio_3a_uplink_ssl(acpu_audio_3a_uplink_parameter_t *arg);
-int acpu_audio_3a_downlink(acpu_audio_3a_downlink_parameter_t *arg);
-int acpu_audio_3a_close();
+int acpu_anyka_open(acpu_anyka_open_parameter_t *arg);
+int acpu_anyka_uplink(acpu_anyka_uplink_parameter_t *arg);
+int acpu_anyka_uplink_ssl(acpu_anyka_uplink_parameter_t *arg);
+int acpu_anyka_downlink(acpu_anyka_downlink_parameter_t *arg);
+int acpu_anyka_close();
 
 #ifdef __cplusplus
 }

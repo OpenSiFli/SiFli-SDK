@@ -27,7 +27,7 @@ extern "C" {
 #define ACPU_ERR_OK         0
 #define ACPU_ERR_ASSERT     0xff
 
-#define ACPU_MAX_MAILBOX    3
+#define ACPU_MAX_MAILBOX    1
 #define ACPU_USE_APP_HEAP   0
 
 #if ACPU_USE_APP_HEAP
@@ -116,11 +116,11 @@ typedef struct
 #define ACPU_TASK_opus_decoder_init      (6)
 #define ACPU_TASK_opus_decoder_ctl       (7)
 #define ACPU_TASK_opus_decode            (8)
-#define ACPU_TASK_audio_3a_open          (9)
-#define ACPU_TASK_audio_3a_close         (10)
-#define ACPU_TASK_audio_3a_downlink      (11)
-#define ACPU_TASK_audio_3a_uplink        (12)
-#define ACPU_TASK_audio_3a_uplink_ssl    (13)
+#define ACPU_TASK_anyka_open             (9)
+#define ACPU_TASK_anyka_close            (10)
+#define ACPU_TASK_anyka_downlink         (11)
+#define ACPU_TASK_anyka_uplink           (12)
+#define ACPU_TASK_anyka_uplink_ssl       (13)
 #define ACPU_TASK_read                   (14)
 #define ACPU_TASK_write                  (15)
 #define ACPU_TASK_epic_rl                (16)

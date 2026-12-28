@@ -85,7 +85,7 @@ static void my_free(void *p)
     }
 }
 
-int acpu_audio_3a_open(acpu_audio_3a_open_parameter_t *arg)
+int acpu_anyka_open(acpu_anyka_open_parameter_t *arg)
 {
     int result;
     int ret = 0;
@@ -214,11 +214,11 @@ int acpu_audio_3a_open(acpu_audio_3a_open_parameter_t *arg)
     return 0;
 
 fail_exit:
-    acpu_audio_3a_close();
+    acpu_anyka_close();
     return ret;
 }
 
-int acpu_audio_3a_close()
+int acpu_anyka_close()
 {
     if (p_far)
     {
@@ -252,7 +252,7 @@ int acpu_audio_3a_close()
     return 0;
 }
 
-int acpu_audio_3a_downlink(acpu_audio_3a_downlink_parameter_t *arg)
+int acpu_anyka_downlink(acpu_anyka_downlink_parameter_t *arg)
 {
     int32_t getsize;
 
@@ -273,7 +273,7 @@ int acpu_audio_3a_downlink(acpu_audio_3a_downlink_parameter_t *arg)
     return getsize;
 }
 
-int acpu_audio_3a_uplink(acpu_audio_3a_uplink_parameter_t *arg)
+int acpu_anyka_uplink(acpu_anyka_uplink_parameter_t *arg)
 {
     int ret;
     T_AUDIO_FILTER_TS ts_result;
@@ -292,7 +292,7 @@ int acpu_audio_3a_uplink(acpu_audio_3a_uplink_parameter_t *arg)
     return ret;
 }
 
-int acpu_audio_3a_uplink_ssl(acpu_audio_3a_uplink_parameter_t *arg)
+int acpu_anyka_uplink_ssl(acpu_anyka_uplink_parameter_t *arg)
 {
     int ret;
     if (enable_mic_ssl)

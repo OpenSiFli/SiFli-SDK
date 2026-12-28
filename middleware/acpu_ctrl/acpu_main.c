@@ -424,37 +424,37 @@ __WEAK void acpu_main(uint8_t task_name, void *param)
     }
 #endif
 #if ANYKA_RUN_IN_ACPU
-    case ACPU_TASK_audio_3a_open:
+    case ACPU_TASK_anyka_open:
     {
-        acpu_audio_3a_open_parameter_t *arg  = (acpu_audio_3a_open_parameter_t *)param;
-        int ret = acpu_audio_3a_open(arg);
+        acpu_anyka_open_parameter_t *arg  = (acpu_anyka_open_parameter_t *)param;
+        int ret = acpu_anyka_open(arg);
         acpu_send_result(0, ret);
         break;
     }
-    case ACPU_TASK_audio_3a_uplink:
+    case ACPU_TASK_anyka_uplink:
     {
-        acpu_audio_3a_uplink_parameter_t *arg  = (acpu_audio_3a_uplink_parameter_t *)param;
-        acpu_audio_3a_uplink(arg);
+        acpu_anyka_uplink_parameter_t *arg  = (acpu_anyka_uplink_parameter_t *)param;
+        acpu_anyka_uplink(arg);
         acpu_send_result(0, 0);
         break;
     }
-    case ACPU_TASK_audio_3a_uplink_ssl:
+    case ACPU_TASK_anyka_uplink_ssl:
     {
-        acpu_audio_3a_uplink_parameter_t *arg  = (acpu_audio_3a_uplink_parameter_t *)param;
-        acpu_audio_3a_uplink_ssl(arg);
+        acpu_anyka_uplink_parameter_t *arg  = (acpu_anyka_uplink_parameter_t *)param;
+        acpu_anyka_uplink_ssl(arg);
         acpu_send_result(0, 0);
         break;
     }
-    case ACPU_TASK_audio_3a_downlink:
+    case ACPU_TASK_anyka_downlink:
     {
-        acpu_audio_3a_downlink_parameter_t *arg  = (acpu_audio_3a_downlink_parameter_t *)param;
-        acpu_audio_3a_downlink(arg);
+        acpu_anyka_downlink_parameter_t *arg  = (acpu_anyka_downlink_parameter_t *)param;
+        acpu_anyka_downlink(arg);
         acpu_send_result(0, 0);
         break;
     }
-    case ACPU_TASK_audio_3a_close:
+    case ACPU_TASK_anyka_close:
     {
-        acpu_audio_3a_close();
+        acpu_anyka_close();
         acpu_send_result(0, 0);
         break;
     }
@@ -462,32 +462,31 @@ __WEAK void acpu_main(uint8_t task_name, void *param)
 #if WEBRTC_RUN_IN_ACPU
     case ACPU_TASK_webrtc_open:
     {
-        acpu_webrtc_open_parameter_t *arg = (acpu_webrtc_open_parameter_t *)param;
-        int ret = acpu_webrtc_open(arg->thiz, arg->samplerate);
-        acpu_send_result((uint32_t)ret, 0);
+        uint32_t samplerate = (uint32_t)param;
+        int ret = acpu_webrtc_open(samplerate);
+        acpu_send_result(0, (uint32_t)ret);
         break;
     }
     case ACPU_TASK_webrtc_downlink:
     {
 #if WEBRTC_DOWNLINK_IN_ACPU
         acpu_webrtc_downlink_parameter_t *arg = (acpu_webrtc_downlink_parameter_t *)param;
-        int ret = acpu_webrtc_downlink(arg->thiz->agcInst, arg->in, arg->out, arg->samplerate);
+        int ret = acpu_webrtc_downlink(arg->in, arg->out, arg->samplerate);
 #endif
-        acpu_send_result((uint32_t)0, 0);
+        acpu_send_result(0, 0);
         break;
     }
     case ACPU_TASK_webrtc_uplink:
     {
         acpu_webrtc_uplink_parameter_t *arg = (acpu_webrtc_uplink_parameter_t *)param;
         int ret = acpu_webrtc_uplink(arg);
-        acpu_send_result((uint32_t)0, ret);
+        acpu_send_result(0, (uint32_t)ret);
         break;
     }
     case ACPU_TASK_webrtc_close:
     {
-        acpu_webrtc_close_parameter_t *arg = (acpu_webrtc_close_parameter_t *)param;
-        acpu_webrtc_close(arg->thiz);
-        acpu_send_result((uint32_t)0, 0);
+        acpu_webrtc_close();
+        acpu_send_result(0, 0);
         break;
     }
 #endif
