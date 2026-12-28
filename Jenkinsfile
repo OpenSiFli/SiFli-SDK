@@ -1,3 +1,9 @@
+def pythonUnitTestDirs = [
+    'tools/lab/runner/tests',
+    'tools/lab/agent/tests',
+    'tools/lab/instruments/tests',
+]
+
 pipeline {
     agent { label 'sdk' }
     stages {
