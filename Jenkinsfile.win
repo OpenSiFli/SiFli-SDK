@@ -1,0 +1,16 @@
+// SPDX-FileCopyrightText: 2026 SiFli Technologies(Nanjing) Co., Ltd
+// SPDX-License-Identifier: Apache-2.0
+
+// sdk-win reads the build declarations and selects the toolchain via export.ps1.
+pipeline {
+    agent { label 'sdk-win' }
+    stages {
+        stage('HAL on ec-lb583 with Keil') {
+            steps {
+                bat '''
+                tools\\autotest\\build.bat example\\hal_example\\project --board ec-lb583_hcpu --toolchain keil
+                '''
+            }
+        }
+    }
+}
