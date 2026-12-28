@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: 2026 SiFli Technologies(Nanjing) Co., Ltd
+# SPDX-License-Identifier: Apache-2.0
+
+config BSP_USING_BOARD_SF32LB57_CORE_N1
+    bool
+    select SOC_SF32LB57X
+    select SOC_SF32LB57ZUN3N6
+    select BF0_HCPU
+    default y
+
+rsource "../Kconfig.board"

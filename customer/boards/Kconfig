@@ -89,6 +89,9 @@ choice
     config BSP_USING_BOARD_SPI_HDK_LB573UB7N6
         depends on SOC_SF32LB57X
         bool "SPI-HDK_LB573UB7N6"
+    config BSP_USING_BOARD_SF32LB57_CORE_N1
+        depends on SOC_SF32LB57X
+        bool "SF32LB57-CORE_N1"
     config BSP_USING_BOARD_SPI_HDK_LB57EYBBN6_N16
         depends on SOC_SF32LB57X
         bool "SPI-HDK_LB57EYBBN6_N16"
@@ -295,6 +298,10 @@ endif
 
 if BSP_USING_BOARD_SPI_HDK_LB573UB7N6
     source "$SIFLI_SDK/customer/boards/spi-hdk_lb573ub7n6/Kconfig.board"
+endif
+
+if BSP_USING_BOARD_SF32LB57_CORE_N1
+    source "$SIFLI_SDK/customer/boards/sf32lb57-core_n1/Kconfig.board"
 endif
 
 if BSP_USING_BOARD_SPI_HDK_LB57EYBBN6_N16
