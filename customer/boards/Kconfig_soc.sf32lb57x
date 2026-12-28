@@ -1,3 +1,6 @@
+config SOC_SF32LB570VN7N6
+    bool
+    select SOC_PACKAGE_BGA112
 config SOC_SF32LB573UB766
     bool
     select SOC_PACKAGE_QFN68
