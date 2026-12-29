@@ -31,8 +31,10 @@ exclude:
     - SConstruct
     - ChangeLog
     - Kconfig
-    - Kconfig.proj
-    - Kconfig_drv
+    - "Kconfig_*"
+    - "Kconfig.*"
+    - "*/Kconfig_*"
+    - "*/Kconfig.*"
     - rtconfig.h
     - "*ffmpeg/config.h"
     - rtconfig.py
