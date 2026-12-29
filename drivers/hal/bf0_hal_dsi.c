@@ -47,7 +47,7 @@
 #define DSI_LOG_D(...)    //HAL_DBG_printf(__VA_ARGS__)
 #define DSI_LOG_E(...)   HAL_DBG_printf(__VA_ARGS__)
 
-#define SHOW_BTA_LOG //For debug purpose
+//#define SHOW_BTA_LOG //For debug purpose
 
 /**
  * @}
