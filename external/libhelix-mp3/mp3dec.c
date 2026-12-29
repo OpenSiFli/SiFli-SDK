@@ -51,7 +51,7 @@
 #include "systime.h"
 #endif
 
-#if LIBHELIX_RUN_IN_ACPU
+#if 0 //LIBHELIX_RUN_IN_ACPU
     #include "acpu_ctrl.h"
     #include "libhelix_acpu.h"
 #endif
@@ -314,7 +314,7 @@ int MP3Decode(HMP3Decoder hMP3Decoder, unsigned char **inbuf, int *bytesLeft, sh
 
 	if (!mp3DecInfo || *bytesLeft < 32)
 		return ERR_MP3_NULL_POINTER;
-#if LIBHELIX_RUN_IN_ACPU && defined(BF0_HCPU) && !defined(BF0_ACPU)
+#if 0 //LIBHELIX_RUN_IN_ACPU && defined(BF0_HCPU) && !defined(BF0_ACPU)
 	uint8_t error_code = 1;
 	libhelix_decode_parameter_t arg = {0};
 	arg.hMP3Decoder = hMP3Decoder;

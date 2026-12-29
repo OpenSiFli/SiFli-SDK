@@ -49,7 +49,7 @@
 #include <string.h>
 #include "coder.h"
 
-#if LIBHELIX_RUN_IN_ACPU
+#if 0 //LIBHELIX_RUN_IN_ACPU
     #include "acpu_ctrl.h"
     #include "libhelix_acpu.h"
 #endif
@@ -57,7 +57,7 @@
 #undef malloc
 #undef free
 
-#if LIBHELIX_RUN_IN_ACPU && defined(BF0_ACPU)
+#if 0 //LIBHELIX_RUN_IN_ACPU && defined(BF0_ACPU)
     extern void *acpu_app_malloc(uint32_t size);
     extern void acpu_app_free(void *p);
     #define malloc acpu_app_malloc
