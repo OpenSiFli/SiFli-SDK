@@ -24,7 +24,6 @@ struct aic_p2p_cfg aic_wifi_p2p_cfg =
     .band = 0,
     .channel = 6,
     .type = WIFI_AP_MODE_2G4,
-    .enable_acs = 1,
     .enable_he = 1,
     .aic_p2p_ssid = {
         .array = AP_SSID_DFT,

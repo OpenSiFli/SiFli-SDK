@@ -1,4 +1,5 @@
 import os
+import rtconfig
 from building import *
 
 cwd = GetCurrentDir()
@@ -165,11 +166,16 @@ if GetDepend('AIC8800_USE_RT_WLAN'):
     src.append(cwd + '/platform/wlan/aic8800_wlan_dev.c')
     CPPDEFINES.append('AIC8800_USE_RT_WLAN')
 
+libs = ['aic8800_driver', 'aic_mbedtls']  # Separate archives avoid duplicate utils.c symbols.
+if rtconfig.PLATFORM == 'armcc':
+    # The GCC archives reference Newlib symbols that Arm libc does not provide.
+    libs = [File(os.path.join(cwd, 'lib', name + '.lib')) for name in libs]
+
 group = DefineGroup('aic8800_rtos', src,
     depend      = ['AIC_WLAN_AIC8800D40N'],
     CPPPATH     = CPPPATH,
     CPPDEFINES  = CPPDEFINES,
     LIBPATH     = [cwd + '/lib'],
-    LIBS        = ['aic8800_driver', 'aic_mbedtls'])   # separate libs to avoid duplicate utils.c symbols
+    LIBS        = libs)
 
 Return('group')

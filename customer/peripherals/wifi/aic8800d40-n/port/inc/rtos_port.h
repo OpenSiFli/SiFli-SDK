@@ -106,9 +106,6 @@ typedef struct
  * ============================================================ */
 #define AIC_RTOS_WAIT_FOREVER      -1
 #define AIC_RTOS_CREATE_FAILED      121 /* EREMOTEIO */
-#ifndef EREMOTEIO
-    #define EREMOTEIO                   121
-#endif
 
 /*
  * Must match the platform OSA/semaphore "block forever" convention

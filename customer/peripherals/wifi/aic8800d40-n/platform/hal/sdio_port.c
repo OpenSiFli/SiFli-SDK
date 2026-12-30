@@ -50,6 +50,11 @@ static inline int aic_sdio_enable_func(struct sdio_func *func);
 #include <errno.h>
 #include "aic_log.h"
 #include "aic_co_math.h"
+
+#ifndef EREMOTEIO
+    #define EREMOTEIO 121
+#endif
+
 /* hal_co.h depends on host internal headers; only the required functions are declared */
 extern void aicwf_hal_func_release_set(int value);
 extern uint8_t aicwf_hal_func_release_get(void);
@@ -144,8 +149,10 @@ uint16_t g_runtime_pid = 0;
 #define AIC_SDIO_RX_POOL_SIZE   (AIC_SDIO_RX_BUF_CNT * 2048 + 64)
 #define AIC_SDIO_TX_POOL_SIZE   ((1500 + 44 + 4) * AIC_SDIO_TX_AGGR_CNT + 64)
 
+L2_NON_RET_BSS_SECT_BEGIN(aic_sdio_pool)
 L2_NON_RET_BSS_SECT(aic_sdio_pool, ALIGN(32) static uint8_t aic_sdio_rx_pool[AIC_SDIO_RX_POOL_SIZE]);
 L2_NON_RET_BSS_SECT(aic_sdio_pool, ALIGN(32) static uint8_t aic_sdio_tx_pool[AIC_SDIO_TX_POOL_SIZE]);
+L2_NON_RET_BSS_SECT_END
 
 uint16_t aicwf_get_runtime_chipid(void)
 {

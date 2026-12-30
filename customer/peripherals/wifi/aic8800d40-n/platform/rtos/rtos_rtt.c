@@ -1898,7 +1898,7 @@ void aicwf_rtos_event_group_delete(rtos_event_group event_group)
  */
 uint32_t aicwf_rtos_event_group_get_bits(rtos_event_group event_group, bool isr)
 {
-    uint32_t recved = 0;
+    rt_uint32_t recved = 0;
     (void)isr;
 
     if (event_group)
@@ -1926,7 +1926,7 @@ uint32_t aicwf_rtos_event_group_wait_bits(rtos_event_group event_group, const ui
         return 0;
 
     rt_uint8_t opt = 0;
-    uint32_t recved = 0;
+    rt_uint32_t recved = 0;
     rt_err_t res;
 
     if (wait_all_bits)

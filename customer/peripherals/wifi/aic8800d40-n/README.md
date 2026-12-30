@@ -1,8 +1,13 @@
 # AIC8800D40-N WiFi 驱动注意事项
 
-本目录是 AIC8800D40-N SDIO WiFi 在 SiFli-SDK 内的集成副本：host 层为预编译库
-(`lib/libaic8800_driver.a` + `lib/libaic_mbedtls.a`)，platform 适配层由 SCons 编译
-(`SConscript`)，Kconfig 开关见本目录 `Kconfig`。
+本目录是 AIC8800D40-N SDIO WiFi 在 SiFli-SDK 内的集成副本。SCons 编译 platform 适配层，
+并按工具链链接 host 预编译库。Kconfig 开关见本目录 `Kconfig`。
+
+`lib/` 中的两套库均基于 `g653f90d`（SDIO、P2P、RX_NOCOPY）。切换工具链时无需手动替换文件：
+
+- GCC 使用 `libaic8800_driver.a` 和 `libaic_mbedtls.a`。
+- Keil 使用 ARM Compiler 6.14.1 编译的 `aic8800_driver.lib` 和 `aic_mbedtls.lib`。
+  不要将 GCC 库改名为 `.lib`，改名不会消除对 Newlib 符号（如 `_ctype_`）的依赖。
 
 ---
 

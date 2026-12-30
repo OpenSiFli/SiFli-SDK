@@ -72,7 +72,7 @@ static int aicwf_app_wlan_cmd_parse_argv(char *cmd, char *argv[])
     argc = 0;
     start = cmd;
 
-    while (start != '\0')
+    while (start != NULL)
     {
         while (*start == ' ' || *start == '\t')
             start++;
