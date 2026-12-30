@@ -194,3 +194,29 @@ SiFli_Trace 免安装，可直接运行于WINDOWS系统，WINXP/WIN7/WIN10/WIN11
 :::{note}
 在实时抓log或者回放log时都可以按照上述操作解析HCI，注意只能有一个子窗口连接Frontline。
 :::
+
+### 4.4 通过 Socket 控制串口打开和关闭
+
+SiFli_Trace 在本机监听 **UDP** `127.0.0.1:6116`，支持本地程序通过 UDP Socket 发送命令控制指定串口的打开与关闭（命令不得附加换行符或尾随空格，端口名区分大小写精确匹配，无应答报文）：
+
+- **关闭串口**：发送 `stopcom <端口>`，例如发送 `stopcom COM4` 即可关闭 `COM4`。
+- **打开串口**：发送 `startcom <端口>`，例如发送 `startcom COM4` 即可打开 `COM4`。
+
+以上命令仅对当前已选中该端口的接收子窗口生效。
+
+Python 示例：
+
+```python
+import socket
+import time
+
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+    sock.sendto(b"stopcom COM4", ("127.0.0.1", 6116))   # 关闭 COM4
+    time.sleep(0.5)  # 命令无应答，等待串口释放后再烧写（或轮询打开串口）
+    # 执行串口烧写 ...
+    sock.sendto(b"startcom COM4", ("127.0.0.1", 6116))  # 重新打开 COM4
+```
+
+:::{note}
+该功能适用于 SiFli_Trace 占用串口导致无法进行串口烧写的场景：可在烧写前通过 UDP Socket 发送 `stopcom COM4` 释放串口，烧写完成后再发送 `startcom COM4` 重新打开串口，无需手动在界面中断开和重连。由于两条命令均为单向 UDP 且无应答报文，发送 `stopcom` 后建议短暂等待或轮询确认串口可打开，再启动烧写工具，以免 SiFli_Trace 尚未释放串口句柄导致打开失败。
+:::

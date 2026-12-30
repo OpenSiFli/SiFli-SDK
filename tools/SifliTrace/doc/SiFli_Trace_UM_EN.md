@@ -198,3 +198,29 @@ The file browser defaults to `.bin` type. To open files with other extensions, c
 :::{note}
 Frontline integration works for both live capture and log playback. Only one receive panel can be connected to Frontline at a time.
 :::
+
+### 4.4 Controlling Serial Ports via Socket
+
+SiFli_Trace listens on **UDP** `127.0.0.1:6116` and accepts commands from local programs over a UDP socket to open and close a specified serial port (must not include a line terminator or trailing whitespace; the port name is matched exactly and case-sensitively; no response packet is sent):
+
+- **Close a serial port**: send `stopcom <port>`, e.g., `stopcom COM4` to close `COM4`.
+- **Open a serial port**: send `startcom <port>`, e.g., `startcom COM4` to open `COM4`.
+
+These commands apply only to existing receive panels that currently have the port selected.
+
+Python example:
+
+```python
+import socket
+import time
+
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+    sock.sendto(b"stopcom COM4", ("127.0.0.1", 6116))   # close COM4
+    time.sleep(0.5)  # fire-and-forget; wait briefly (or poll the port) before flashing
+    # run serial flashing ...
+    sock.sendto(b"startcom COM4", ("127.0.0.1", 6116))  # reopen COM4
+```
+
+:::{note}
+This feature is useful when SiFli_Trace holds a serial port and prevents serial flashing: send `stopcom COM4` over UDP before flashing to release the port, and send `startcom COM4` after flashing finishes to reopen it automatically without manually disconnecting and reconnecting in the UI. Because both commands are fire-and-forget UDP with no response packet, wait briefly (or poll until the port can be opened) after sending `stopcom` before starting the flashing tool so SiFli_Trace has finished closing the serial handle.
+:::
