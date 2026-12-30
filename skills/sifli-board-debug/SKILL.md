@@ -1,6 +1,6 @@
 ---
 name: sifli-board-debug
-description: Debug SiFli SDK firmware on real hardware - capture serial console, flash/reset boards, connect J-Link probes for registers/memory/halt/reset, and run ad-hoc on-board experiments. Use when asked to look at a live board, COM port, console log, J-Link/SWD probe, read registers or memory, reset the target, or verify a fix on hardware. Not for crash-dump analysis (use sifli-crash-dump-triage).
+description: Debug SiFli SDK firmware on real hardware - capture serial console, flash/reset boards, connect J-Link probes for registers/memory/halt/reset, and run ad-hoc on-board experiments. Use when asked to look at a live board, COM port, SifliTrace/Sifli_Trace, console log, J-Link/SWD probe, read registers or memory, reset the target, or verify a fix on hardware. Not for crash-dump analysis (use sifli-crash-dump-triage).
 ---
 
 # SiFli Board Debug
@@ -86,6 +86,13 @@ Command details: `debug.md` (`debug console`, `debug probe`) and
   to `sdk.py debug console`; some USB-UART bridges hold the target in reset or
   boot mode while the lines are asserted.
 - **Console baud** comes from the binding/runner config; do not guess.
+- **Port held by `Sifli_Trace` (Windows).** Do not kill `Sifli_Trace.exe` to
+  free a local COM port; it supports releasing and reopening a single port over
+  its local UDP control socket. See `tools/SifliTrace/doc/SiFli_Trace_UM_EN.md`
+  (zh_CN: `tools/SifliTrace/doc/SiFli_Trace_UM.md`), section 4.4, for the port
+  and commands. Confirm with the user before disconnecting an active trace
+  window and reopen it afterward. If `SifliUsartServer` / `UsartServer` owns
+  the COM port instead, release it there.
 - **When the CLI is not enough:** write a temporary script outside the repo
   only when you need output-triggered sends or custom parsing. If the need is
   recurring, prefer adding an option to `sdk.py debug console` and updating
