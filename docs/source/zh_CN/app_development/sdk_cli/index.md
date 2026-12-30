@@ -20,6 +20,7 @@
 | 命令 | 作用 | 文档 |
 | --- | --- | --- |
 | `flash` | 通过 UART 或 J-Link 烧录固件 | `sdk.py flash --help`、[构建与下载](../../quickstart/build.md) |
+| `run` | 在真板（烧录并启动，可选串口监控）或 QEMU 中运行固件 | `sdk.py run --help` |
 | `ptab` | 导出与检查 PTAB v3 分区表 | `sdk.py ptab --help`、[分区表 v3](../../middleware/partition_table_v3.md) |
 | `ftab-dump` | 解析 `ftab.bin` 内容 | [分区表](../../middleware/partition_table.md) |
 

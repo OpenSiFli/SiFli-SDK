@@ -21,6 +21,7 @@ its `--help`) as the source of truth, and `sdk.py --help` / `sdk.py <command>
 | Command | Purpose | Documentation |
 | --- | --- | --- |
 | `flash` | Flash firmware over UART or J-Link | `sdk.py flash --help`, [Build and Download](../../quickstart/build.md) |
+| `run` | Run firmware on a real board (flash and boot, optional serial monitor) or under QEMU | `sdk.py run --help` |
 | `ptab` | Export and inspect a PTAB v3 partition table | `sdk.py ptab --help`, [Partition Table v3](../../middleware/partition_table_v3.md) |
 | `ftab-dump` | Dump the contents of `ftab.bin` | [Partition Table](../../middleware/partition_table.md) |
 
