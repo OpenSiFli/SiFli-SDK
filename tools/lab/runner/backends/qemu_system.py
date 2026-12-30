@@ -101,6 +101,11 @@ def _ensure_machine_supported(qemu_exe: str, machine: str) -> None:
         )
 
 
+def ensure_machine_supported(qemu_exe: str, machine: str) -> None:
+    """Verify that ``qemu_exe`` supports ``machine``."""
+    _ensure_machine_supported(qemu_exe, machine)
+
+
 def _free_loopback_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
@@ -834,4 +839,5 @@ __all__ = [
     "QemuSystemSession",
     "QmpClient",
     "QtestClient",
+    "ensure_machine_supported",
 ]

@@ -1034,13 +1034,19 @@ def build_command(
     cfg: BoardQemuConfig,
     qemu_exe: str,
     elf: str,
-    qmp_port: int,
-    display: str = "none",
+    qmp_port: Optional[int] = None,
+    display: Optional[str] = "none",
     extra: Sequence[str] = (),
     name: Optional[str] = None,
     qtest_port: Optional[int] = None,
 ) -> List[str]:
-    """The full-chip QEMU invocation for one test session."""
+    """Build the full-chip QEMU invocation.
+
+    Passing ``qmp_port=None`` omits ``-qmp`` (for interactive runs without
+    QMP automation). Passing ``display=None`` omits ``-display`` so QEMU uses
+    its platform default display backend (e.g. ``sdl``); pass ``"none"`` for
+    headless runs.
+    """
     machine = cfg.machine
     if cfg.machine_props:
         # QEMU's -M option list uses ',' as separator; a literal comma in a
@@ -1087,16 +1093,19 @@ def build_command(
                 ]
             ),
         ]
+    if display is not None:
+        command += ["-display", display]
     command += [
-        "-display",
-        display,
         "-monitor",
         "none",
         "-serial",
         "stdio",
-        "-qmp",
-        f"tcp:127.0.0.1:{qmp_port},server=on,wait=off",
     ]
+    if qmp_port is not None:
+        command += [
+            "-qmp",
+            f"tcp:127.0.0.1:{qmp_port},server=on,wait=off",
+        ]
     if qtest_port is not None:
         # QEMU connects to our loopback listener as a qtest client; the
         # channel drives emulated GPIO input lines with `set_irq_in`. `-S`

@@ -33,6 +33,7 @@ from lab.runner.backends.qemu_system import QemuSystemBackend
 from lab.runner.backends.qemu_system import QmpClient
 from lab.runner.backends.qemu_system import QtestClient
 from lab.runner.backends.qemu_system import _start_qtest_listener
+from lab.runner.backends.qemu_system import ensure_machine_supported
 from lab.runner.errors import BackendError
 from lab.runner.host_session import HostSessionServer
 from lab.runner.model import FixtureRef
@@ -917,6 +918,36 @@ class TestQemuBoard(SdkTestCase):
         self.assertEqual(cfg.loaders, ())
         command = build_command(cfg, "qemu-system-arm", "main.elf", 12345)
         self.assertEqual(command[-2:], ["-kernel", "main.elf"])
+
+    def test_build_command_omits_qmp_when_port_is_none(self):
+        build_dir = self._build("sf32lb52-lcd_n16r8", self._WATCH_RTCONFIG)
+        cfg = derive_board_config(build_dir, "sf32lb52-lcd_n16r8")
+        command = build_command(cfg, "qemu-system-arm", "main.elf")
+        self.assertNotIn("-qmp", command)
+        idx = command.index("-display")
+        self.assertEqual(
+            command[idx : idx + 6],
+            ["-display", "none", "-monitor", "none", "-serial", "stdio"],
+        )
+
+    def test_build_command_omits_display_when_display_is_none(self):
+        build_dir = self._build("sf32lb52-lcd_n16r8", self._WATCH_RTCONFIG)
+        cfg = derive_board_config(build_dir, "sf32lb52-lcd_n16r8")
+        command = build_command(
+            cfg, "qemu-system-arm", "main.elf", qmp_port=None, display=None
+        )
+        self.assertNotIn("-qmp", command)
+        self.assertNotIn("-display", command)
+        idx = command.index("-monitor")
+        self.assertEqual(
+            command[idx : idx + 4],
+            ["-monitor", "none", "-serial", "stdio"],
+        )
+        with_qmp = build_command(
+            cfg, "qemu-system-arm", "main.elf", qmp_port=12345, display=None
+        )
+        self.assertNotIn("-display", with_qmp)
+        self.assertIn("-qmp", with_qmp)
 
     def test_loader_path_commas_are_escaped(self):
         build_dir = self._build("sf32lb52-lcd_n16r8", self._WATCH_RTCONFIG)
@@ -3287,6 +3318,13 @@ class TestBackendSelection(SdkTestCase):
         with self.assertRaises(BackendError) as caught:
             runner.make_planned_run(instance, "sf32lb52-lcd_a128r16")
         self.assertIn("fixtures", str(caught.exception))
+
+    def test_ensure_machine_supported_delegates(self):
+        with mock.patch(
+            "lab.runner.backends.qemu_system._ensure_machine_supported"
+        ) as inner:
+            ensure_machine_supported("qemu-system-arm", "sf32lb52x")
+        inner.assert_called_once_with("qemu-system-arm", "sf32lb52x")
 
 
 if __name__ == "__main__":

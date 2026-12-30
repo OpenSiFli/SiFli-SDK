@@ -61,7 +61,7 @@ def _write_project_config(project_dir: str, board: Optional[str], board_search_p
         tomli_w.dump(config, f)
 
 
-def _resolve_board_options(
+def resolve_board_options(
     project_dir: str,
     board: Optional[str],
     board_search_path: Optional[str],
@@ -102,7 +102,7 @@ def menuconfig_callback(
     board: Optional[str] = None,
     board_search_path: Optional[str] = None,
 ) -> None:
-    board, board_search_path = _resolve_board_options(
+    board, board_search_path = resolve_board_options(
         sdk_ctx.project_dir,
         board=board,
         board_search_path=board_search_path,
@@ -129,7 +129,7 @@ def _resolve_jobs(jobs: Optional[int]) -> int:
         return 1
 
 
-def _build_command(
+def build_command(
     board: str,
     board_search_path: Optional[str],
     jobs: Optional[int],
@@ -150,7 +150,7 @@ def build_callback(
     board_search_path: Optional[str] = None,
     jobs: Optional[int] = None,
 ) -> None:
-    board, board_search_path = _resolve_board_options(
+    board, board_search_path = resolve_board_options(
         sdk_ctx.project_dir,
         board=board,
         board_search_path=board_search_path,
@@ -160,7 +160,7 @@ def build_callback(
     if not board:
         raise UsageError('Board name is required. Use "--board" or run "sdk.py set-target <board>".')
 
-    sdk_ctx.runner.run(_build_command(board, board_search_path, jobs, target=None), cwd=sdk_ctx.project_dir)
+    sdk_ctx.runner.run(build_command(board, board_search_path, jobs, target=None), cwd=sdk_ctx.project_dir)
 
 
 def build_target_callback(
@@ -173,7 +173,7 @@ def build_target_callback(
     if not target:
         raise UsageError("Build target is required")
 
-    board, board_search_path = _resolve_board_options(
+    board, board_search_path = resolve_board_options(
         sdk_ctx.project_dir,
         board=board,
         board_search_path=board_search_path,
@@ -183,7 +183,7 @@ def build_target_callback(
     if not board:
         raise UsageError('Board name is required. Use "--board" or run "sdk.py set-target <board>".')
 
-    sdk_ctx.runner.run(_build_command(board, board_search_path, jobs, target=target), cwd=sdk_ctx.project_dir)
+    sdk_ctx.runner.run(build_command(board, board_search_path, jobs, target=target), cwd=sdk_ctx.project_dir)
 
 
 def export_codebase_callback(
@@ -191,7 +191,7 @@ def export_codebase_callback(
     board: Optional[str] = None,
     board_search_path: Optional[str] = None,
 ) -> None:
-    board, board_search_path = _resolve_board_options(
+    board, board_search_path = resolve_board_options(
         sdk_ctx.project_dir,
         board=board,
         board_search_path=board_search_path,

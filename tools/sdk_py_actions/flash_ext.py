@@ -74,7 +74,7 @@ def find_download_script(build_dir: str) -> str:
     return script_path
 
 
-def _normalize_uart_port(port: str) -> str:
+def normalize_uart_port(port: str) -> str:
     if platform.system() != "Windows":
         return port
 
@@ -109,7 +109,7 @@ def _collect_flash_files(build_dir: str, files: List[dict]) -> List[str]:
     return flash_args
 
 
-def _flash_uart(sdk_ctx: SdkContext, build_dir: str, port: str, baud: int) -> None:
+def flash_uart(sdk_ctx: SdkContext, build_dir: str, port: str, baud: int) -> None:
     json_path = find_sftool_param(build_dir)
 
     with open(json_path, "r", encoding="utf-8") as f:
@@ -124,7 +124,7 @@ def _flash_uart(sdk_ctx: SdkContext, build_dir: str, port: str, baud: int) -> No
         raise SdkEnvironmentError("Invalid sftool_param.json: write_flash.files must be a list")
 
     flash_files = _collect_flash_files(build_dir, files)
-    normalized_port = _normalize_uart_port(port)
+    normalized_port = normalize_uart_port(port)
 
     cmd = ["sftool", "-p", normalized_port, "-b", str(baud), "-c", chip, "-m", memory, "write_flash"] + flash_files
     print(f"Using build directory: {build_dir}")
@@ -133,7 +133,7 @@ def _flash_uart(sdk_ctx: SdkContext, build_dir: str, port: str, baud: int) -> No
     print("Flash completed successfully!")
 
 
-def _flash_jlink(sdk_ctx: SdkContext, build_dir: str) -> None:
+def flash_jlink(sdk_ctx: SdkContext, build_dir: str) -> None:
     script_path = find_download_script(build_dir)
 
     print(f"Using build directory: {build_dir}")
@@ -159,12 +159,12 @@ def flash_callback(
         if not port:
             raise UsageError("--port/-p is required when protocol is uart")
         build_dir = _resolve_build_dir(sdk_ctx, device=device)
-        _flash_uart(sdk_ctx, build_dir=build_dir, port=port, baud=baud)
+        flash_uart(sdk_ctx, build_dir=build_dir, port=port, baud=baud)
         return
 
     if selected_protocol == "jlink":
         build_dir = _resolve_build_dir(sdk_ctx, device=device)
-        _flash_jlink(sdk_ctx, build_dir=build_dir)
+        flash_jlink(sdk_ctx, build_dir=build_dir)
         return
 
     raise UsageError(f"Unsupported protocol: {protocol}")
