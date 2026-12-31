@@ -277,7 +277,7 @@ untracked 文件不算 dirty：这个仓库的 checkout 里堆着构建树和下
 
 | 文件 | 职责 |
 |---|---|
-| `cli.py` | 服务入口：读 `--config runner.local.yaml`（本机有哪些 testbed），暴露 localhost HTTP：`GET /testbeds`、`POST /allocate`、`POST /release`、`POST /testbed/{id}/{reset,flash,console/open,console/close}`。MVP 用 stdlib `http.server` + JSON。 |
+| `cli.py` | 服务入口：读 `--config lab.local.yaml`（本机有哪些 testbed），暴露 localhost HTTP：`GET /testbeds`、`POST /allocate`、`POST /release`、`POST /testbed/{id}/{reset,flash,console/open,console/close}`。MVP 用 stdlib `http.server` + JSON。 |
 | `testbed.py` | testbed 生命周期与**互斥占用**（docx：同一时刻只能被一个测试程序占用）。前置准备（复位、烧录、fixture 就绪）对用例透明且不可跳过。 |
 | `firmware.py` | 每个 testbed 一份、按内容摘要命名的固件包 store（解包、去重、上限、释放时清空）。 |
 | `transport/serial.py` | pyserial 封装：惰性 import、context manager、`reset_input_buffer()`、`expect(regex, timeout)`（容忍拆行/噪声）、`sendline()`。**1 Mbaud 默认**。 |
@@ -307,7 +307,7 @@ untracked 文件不算 dirty：这个仓库的 checkout 里堆着构建树和下
 
 ### 6. 示例配置 + 文档
 
-`examples/binding.local.yaml`、`examples/runner.local.yaml`（带注释的可抄模板）、`tools/lab/runner/DESIGN.md`（含 Tier A/B 分层说明与打桩规则）。
+`examples/binding.local.yaml`、`examples/lab.local.yaml`（带注释的可抄模板）、`tools/lab/runner/DESIGN.md`（含 Tier A/B 分层说明与打桩规则）。
 
 ---
 

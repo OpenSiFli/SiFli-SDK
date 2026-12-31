@@ -1,10 +1,10 @@
 # SPDX-FileCopyrightText: 2026 SiFli Technologies(Nanjing) Co., Ltd
 # SPDX-License-Identifier: Apache-2.0
 #
-# Lab Agent runner config -- a TEMPLATE. Copy it next to the machine it
+# Lab Agent config -- a TEMPLATE. Copy it next to the machine it
 # describes and edit; do not commit a real one with real COM ports.
 #
-#   python tools/lab/agent/cli.py --config tools/lab/agent/examples/runner.local.yaml
+#   python tools/lab/agent/cli.py --config tools/lab/agent/examples/lab.local.yaml
 #   python tools/lab/agent/cli.py -c <this file> --check    # validate
 #   python tools/lab/agent/cli.py -c <this file> --list     # show testbeds
 #
@@ -16,8 +16,8 @@
 # The rule the whole design rests on: a test case names what it needs, never
 # ports. Physical detail belongs here, owned by whoever owns the hardware.
 
-# Machine-wide settings. All optional.
-runner:
+# Machine-wide settings (legacy "runner:" key is still accepted). All optional.
+agent:
   name: local
   host: 127.0.0.1          # localhost only: this API has no authentication
   port: 8760

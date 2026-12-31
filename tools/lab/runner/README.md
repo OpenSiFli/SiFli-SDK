@@ -82,7 +82,7 @@ sdk.py test info                            # 本 build 支持哪些 harness / b
 
 ```bash
 # 终端 A：在有板子的机器上起 Lab Agent
-python tools/lab/agent/cli.py -c tools/lab/agent/examples/runner.local.yaml
+python tools/lab/agent/cli.py -c tools/lab/agent/examples/lab.local.yaml
 python tools/lab/agent/cli.py -c <cfg> --check     # 只校验配置
 python tools/lab/agent/cli.py -c <cfg> --list      # 只列出 testbed
 

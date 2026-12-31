@@ -60,7 +60,7 @@ def make_client(
     if parts.hostname not in LOOPBACK_HOSTS and not allow_remote:
         raise UsageError(
             f"--agent-url points at a non-loopback host ({parts.hostname}); "
-            "pass --allow-remote-debug, and enable runner.debug.allow_remote "
+            "pass --allow-remote-debug, and enable agent.debug.allow_remote "
             "on the agent, to permit it"
         )
     return AgentDebugClient(str(agent_url), timeout=timeout)

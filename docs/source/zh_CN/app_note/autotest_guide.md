@@ -173,10 +173,10 @@ test-out/                        ← --outdir，默认落在你执行 sdk.py 的
 **终端 A** —— 在插着板子的机器上起 Lab Agent：
 
 ```bash
-cp tools/lab/agent/examples/runner.local.yaml my-runner.yaml   # 照着注释改
-python tools/lab/agent/cli.py -c my-runner.yaml --check     # 先校验配置
-python tools/lab/agent/cli.py -c my-runner.yaml --list      # 看识别到哪些 testbed
-python tools/lab/agent/cli.py -c my-runner.yaml             # 起服务
+cp tools/lab/agent/examples/lab.local.yaml lab.yaml   # 照着注释改
+python tools/lab/agent/cli.py -c lab.yaml --check     # 先校验配置
+python tools/lab/agent/cli.py -c lab.yaml --list      # 看识别到哪些 testbed
+python tools/lab/agent/cli.py -c lab.yaml             # 起服务
 ```
 
 **终端 B** —— 跑用例。**你只要说清"跑在哪个平台上"，以及 agent 在哪**：
@@ -1773,14 +1773,14 @@ Lab Agent 自己的设置（探针序列号、烧录方式）也写在这个文�
 | `testbed[].runner` | agent（仅上报） | 这个 testbed 由哪台 Lab Agent 持有。会在 `/testbeds` 里报出去，**但不参与分配决策** |
 | `testbed[].jlink` / `flash` / `reset` | **只有 agent** | 探针、烧录、复位。SDK 侧根本看不到这个文件——**所以 binding 里出现探针序列号不是失误**，它就是 agent 自己的配置 |
 | `pairs[]` | **agent** | `{id, members, link}`。恰好两个成员，都必须在 `testbed:` 里声明、在同一台 runner 上；一块板只能属于一个组。`link` 只记录；分配时把成员匹配到成对用例的 role |
-| `runner:`（顶层） | **只有 agent** | 机器级设置（监听地址、轮询间隔、缓冲上限、探针路径；不填 `jlink_exe` 时会按 Windows / macOS / Linux 默认安装目录与 `PATH` 自动查找）。**SDK 侧从不读它们** |
+| `agent:`（顶层） | **只有 agent** | 机器级设置（监听地址、轮询间隔、缓冲上限、探针路径；不填 `jlink_exe` 时会按 Windows / macOS / Linux 默认安装目录与 `PATH` 自动查找）；兼容旧键名 `runner:`。**SDK 侧从不读它们** |
 
 > **一份文件一个读者**：`python tools/lab/agent/cli.py -c <f>` 读它的全部——
-> `testbed:` 那部分和机器级的 `runner:` 块都读。所以同一份文件既是这个 lab 的硬件
-> 映射、也是那台机器的 runner 配置。**真实的 COM 口不要提交进仓库。**
+> `testbed:` 那部分和机器级的 `agent:` 块（或旧的 `runner:` 块）都读。所以同一份文件既是这个 lab 的硬件
+> 映射、也是那台机器的 Lab Agent 配置。**真实的 COM 口不要提交进仓库。**
 
 `jlink:` / `flash:` / `reset:` 各有哪些子键，见带注释的模板
-`tools/lab/agent/examples/runner.local.yaml`——那份就是给人照着抄的。
+`tools/lab/agent/examples/lab.local.yaml`——那份就是给人照着抄的。
 
 ### 四种复位模式：`jlink` / `sftool` / `auto` / `manual`
 
@@ -1873,7 +1873,7 @@ waiting for the board to boot; press its RESET button if nothing appears (60s)
   下一个用例刚打开的缓冲里——探针复位不会有这个问题。
 
 模板：`tools/lab/runner/examples/binding.local.yaml`（硬件映射）
-和 `tools/lab/agent/examples/runner.local.yaml`（机器侧，多了 `runner:` 全局块）。
+和 `tools/lab/agent/examples/lab.local.yaml`（机器侧，多了 `agent:` 全局块；兼容旧键名 `runner:`）。
 **真实的 COM 口不要提交。**
 
 ---

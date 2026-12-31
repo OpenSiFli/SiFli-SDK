@@ -4,7 +4,7 @@
 
 Run it on the machine the boards are plugged into::
 
-    python tools/lab/agent/cli.py --config tools/lab/agent/examples/runner.local.yaml
+    python tools/lab/agent/cli.py --config tools/lab/agent/examples/lab.local.yaml
 
 ``--check`` and ``--list`` exist so that a mis-wired lab is discovered while
 someone is looking at it, rather than from a failed nightly run.

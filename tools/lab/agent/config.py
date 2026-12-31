@@ -8,10 +8,11 @@ parsed by the same code (:func:`lab.runner.binding.parse_binding`); the two
 describe the same objects, and a second schema would only be a chance for them
 to disagree.
 
-The runner file adds an optional ``runner:`` block for machine-wide settings; a
-testbed entry may additionally carry ``jlink:`` and ``flash:`` blocks, which this
-file reads through :meth:`lab.runner.model.TestBed.runner_option`. The Lab Agent
-reads all of it; the SDK side reads none of it.
+The lab config file adds an optional ``agent:`` block (or legacy ``runner:``)
+for machine-wide settings; a testbed entry may additionally carry ``jlink:``
+and ``flash:`` blocks, which this file reads through
+:meth:`lab.runner.model.TestBed.runner_option`. The Lab Agent reads all of it;
+the SDK side reads none of it.
 """
 
 from __future__ import annotations
@@ -144,7 +145,7 @@ def find_jlink(explicit: Optional[str] = None) -> str:
 
     raise ConfigError(
         "Cannot find the J-Link commander. Install SEGGER J-Link, put it on "
-        'PATH, or set `runner.jlink_exe` in the runner config.'
+        'PATH, or set `agent.jlink_exe` in the lab config.'
     )
 
 
@@ -181,18 +182,18 @@ class DebugSettings:
     allow_remote: bool = False
 
     @classmethod
-    def from_mapping(cls, data: Any) -> "DebugSettings":
+    def from_mapping(cls, data: Any, *, block_name: str = "agent") -> "DebugSettings":
         if data is None:
             return cls()
         if not isinstance(data, dict):
-            raise ConfigError('The "runner.debug" block must be a mapping')
+            raise ConfigError(f'The "{block_name}.debug" block must be a mapping')
 
-        _reject_non_string_keys(data, 'The "runner.debug" block')
+        _reject_non_string_keys(data, f'The "{block_name}.debug" block')
         known = set(cls.__dataclass_fields__)
         unknown = set(data) - known
         if unknown:
             raise ConfigError(
-                f'Unknown key(s) in the "runner.debug" block: '
+                f'Unknown key(s) in the "{block_name}.debug" block: '
                 f'{", ".join(sorted(unknown))} (known: {", ".join(sorted(known))})'
             )
 
@@ -201,14 +202,14 @@ class DebugSettings:
             # `yes`/`on` are YAML booleans, so a string here is a typo -- and a
             # truthy string must not silently enable a hardware write.
             if not isinstance(value, bool):
-                raise ConfigError(f"runner.debug.{key} must be true or false")
+                raise ConfigError(f"{block_name}.debug.{key} must be true or false")
             setattr(settings, key, value)
         return settings
 
 
 @dataclass
 class RunnerSettings:
-    """Machine-wide settings, from the runner config's ``runner:`` block."""
+    """Machine-wide settings, from the lab config's ``agent:`` block (or legacy ``runner:``)."""
 
     name: str = "local"
     host: str = "127.0.0.1"
@@ -224,36 +225,36 @@ class RunnerSettings:
     debug: DebugSettings = field(default_factory=DebugSettings)
 
     @classmethod
-    def from_mapping(cls, data: Any) -> "RunnerSettings":
+    def from_mapping(cls, data: Any, *, block_name: str = "agent") -> "RunnerSettings":
         if data is None:
             return cls()
         if not isinstance(data, dict):
-            raise ConfigError('The "runner" block must be a mapping')
+            raise ConfigError(f'The "{block_name}" block must be a mapping')
 
-        _reject_non_string_keys(data, 'The "runner" block')
+        _reject_non_string_keys(data, f'The "{block_name}" block')
         known = {field_name for field_name in cls.__dataclass_fields__}
         unknown = set(data) - known
         if unknown:
             raise ConfigError(
-                f'Unknown key(s) in the "runner" block: {", ".join(sorted(unknown))} '
+                f'Unknown key(s) in the "{block_name}" block: {", ".join(sorted(unknown))} '
                 f"(known: {', '.join(sorted(known))})"
             )
 
         settings = cls()
         for key, value in data.items():
             if key == "debug":
-                settings.debug = DebugSettings.from_mapping(value)
+                settings.debug = DebugSettings.from_mapping(value, block_name=block_name)
             else:
                 setattr(settings, key, value)
 
         if not isinstance(settings.port, int):
-            raise ConfigError('runner.port must be an integer')
+            raise ConfigError(f"{block_name}.port must be an integer")
         if not isinstance(settings.max_buffer, int) or settings.max_buffer < 1024:
-            raise ConfigError('runner.max_buffer must be an integer >= 1024')
+            raise ConfigError(f"{block_name}.max_buffer must be an integer >= 1024")
         for key in ("console_poll", "jlink_timeout"):
             value = getattr(settings, key)
             if not isinstance(value, (int, float)) or value <= 0:
-                raise ConfigError(f"runner.{key} must be a positive number")
+                raise ConfigError(f"{block_name}.{key} must be a positive number")
         return settings
 
 
@@ -683,7 +684,16 @@ def parse_runner_config(
     if not isinstance(data, dict):
         raise ConfigError(f"{source}: top level must be a mapping")
 
-    settings = RunnerSettings.from_mapping(data.get("runner"))
+    if "agent" in data and "runner" in data:
+        raise ConfigError(
+            f'{source}: specify either "agent" or legacy "runner", not both'
+        )
+    if "agent" in data:
+        settings = RunnerSettings.from_mapping(data["agent"], block_name="agent")
+    elif "runner" in data:
+        settings = RunnerSettings.from_mapping(data["runner"], block_name="runner")
+    else:
+        settings = RunnerSettings.from_mapping(None, block_name="agent")
     switches = data.get("switches", {})
     if not isinstance(switches, dict):
         raise ConfigError(f'{source}: "switches" must be a mapping')

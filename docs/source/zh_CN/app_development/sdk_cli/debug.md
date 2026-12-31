@@ -124,7 +124,7 @@ reset 以 `g` 结束，复位后暂停的现场无法保留。该组合请在本
 sdk.py debug binding --file PATH [--open] [--json]
 ```
 
-用与 Lab Agent 相同的 `parse_binding` 解析 binding/runner 文件，列出每个 testbed 的
+用与 Lab Agent 相同的 `parse_binding` 解析 lab/binding 文件，列出每个 testbed 的
 主 console（`dut`）和 `consoles:` 条目（name、port、baud）。`--open` 逐路打开/关闭
 console 端口并报告失败。它不联系 Lab Agent、不分配任何资源，用于快速回答
 “这个文件的接线对吗”。
@@ -217,10 +217,12 @@ CLI 在 `~/.sifli/debug-leases.json`（Windows `%USERPROFILE%\.sifli\debug-lease
 
 ### 远程安全
 
-- agent 默认只对 loopback 客户端开放 `/debug/*`（`runner.debug.allow_remote`）；
-  CLI 对非 loopback 的 `--agent-url` 也要求 `--allow-remote-debug`。
+- agent 默认只对 loopback 客户端开放 `/debug/*`（`agent.debug.allow_remote`，兼容旧键名
+  `runner.debug.allow_remote`）；CLI 对非 loopback 的 `--agent-url` 也要求
+  `--allow-remote-debug`。
 - `--halt`、`--reset` 与 `console --send` 会改变目标状态。远程执行需要
-  `--allow-destructive` **且** agent 配置 `runner.debug.allow_destructive`；任一方
+  `--allow-destructive` **且** agent 配置 `agent.debug.allow_destructive`（兼容旧键名
+  `runner.debug.allow_destructive`）；任一方
   拒绝都不执行。远程 `--script` 一律拒绝（见上），不属于此类。
 - `/debug/*` 返回 404 分两种：agent 不认识该路由时表示版本过旧，CLI 会明确提示而不是
   静默降级；agent 认识该路由、但板上没有对应的 testbed 或 console 时，保留 agent 自己

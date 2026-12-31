@@ -74,6 +74,102 @@ class TestRunnerSettings(LabTestCase):
 
 
 class TestParseRunnerConfig(LabTestCase):
+    def test_agent_block_parses_settings_and_debug_flags(self):
+        text = """
+        agent:
+          name: bench-a
+          port: 9010
+          debug:
+            allow_remote: true
+            allow_destructive: true
+        testbed:
+          - id: tb_01
+            platform: board_a
+        """
+        config = self.make_config(text)
+        self.assertEqual(config.settings.name, "bench-a")
+        self.assertEqual(config.settings.port, 9010)
+        self.assertTrue(config.settings.debug.allow_remote)
+        self.assertTrue(config.settings.debug.allow_destructive)
+
+    def test_legacy_runner_block_remains_supported(self):
+        text = """
+        runner:
+          name: legacy-bench
+          port: 9020
+          debug:
+            allow_remote: true
+        testbed:
+          - id: tb_01
+            platform: board_a
+        """
+        config = self.make_config(text)
+        self.assertEqual(config.settings.name, "legacy-bench")
+        self.assertEqual(config.settings.port, 9020)
+        self.assertTrue(config.settings.debug.allow_remote)
+        self.assertFalse(config.settings.debug.allow_destructive)
+
+        bad_text = """
+        runner:
+          port: "9020"
+        testbed:
+          - id: tb_01
+            platform: board_a
+        """
+        with self.assertRaises(ConfigError) as caught:
+            self.make_config(bad_text)
+        self.assertIn("runner.port", str(caught.exception))
+
+    def test_both_agent_and_runner_blocks_are_rejected(self):
+        both_set = """
+        agent:
+          name: new
+        runner:
+          name: old
+        testbed:
+          - id: tb_01
+            platform: board_a
+        """
+        with self.assertRaises(ConfigError) as caught:
+            self.make_config(both_set)
+        self.assertIn("not both", str(caught.exception))
+
+        one_empty = """
+        agent:
+        runner:
+          name: old
+        testbed:
+          - id: tb_01
+            platform: board_a
+        """
+        with self.assertRaises(ConfigError) as caught:
+            self.make_config(one_empty)
+        self.assertIn("not both", str(caught.exception))
+
+    def test_agent_block_error_names_agent_prefix(self):
+        bad_key = """
+        agent:
+          prot: 8760
+        testbed:
+          - id: tb_01
+            platform: board_a
+        """
+        with self.assertRaises(ConfigError) as caught:
+            self.make_config(bad_key)
+        self.assertIn('"agent" block', str(caught.exception))
+
+        bad_debug = """
+        agent:
+          debug:
+            allow_remote: "yes"
+        testbed:
+          - id: tb_01
+            platform: board_a
+        """
+        with self.assertRaises(ConfigError) as caught:
+            self.make_config(bad_debug)
+        self.assertIn("agent.debug.allow_remote", str(caught.exception))
+
     def test_a_full_config_parses(self):
         config = self.make_config()
         self.assertEqual(config.settings.name, "test-runner")
@@ -441,13 +537,13 @@ class TestLoadRunnerConfig(LabTestCase):
         self.assertIn("not found", str(caught.exception))
 
     def test_an_empty_file_is_reported(self):
-        path = self.write("runner.yaml", "\n")
+        path = self.write("lab.yaml", "\n")
         with self.assertRaises(ConfigError) as caught:
             load_runner_config(path)
         self.assertIn("empty", str(caught.exception))
 
     def test_malformed_yaml_is_reported(self):
-        path = self.write("runner.yaml", "testbed: [unclosed\n")
+        path = self.write("lab.yaml", "testbed: [unclosed\n")
         with self.assertRaises(ConfigError) as caught:
             load_runner_config(path)
         self.assertIn("malformed YAML", str(caught.exception))
@@ -459,7 +555,7 @@ class TestLoadRunnerConfig(LabTestCase):
         from _support import TOOLS_DIR
 
         example = os.path.join(
-            TOOLS_DIR, "lab", "agent", "examples", "runner.local.yaml"
+            TOOLS_DIR, "lab", "agent", "examples", "lab.local.yaml"
         )
         with mock.patch("lab.agent.config._host_os", return_value="windows"):
             config = load_runner_config(example)

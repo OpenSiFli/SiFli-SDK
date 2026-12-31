@@ -395,7 +395,7 @@ def _remote_console(
         raise UsageError(
             "--send writes to the target; pass --allow-destructive to permit "
             "it with --agent-url (the agent must also enable "
-            "runner.debug.allow_destructive)"
+            "agent.debug.allow_destructive)"
         )
     _check_selector(platform, testbed_id)
 
@@ -581,7 +581,7 @@ def _remote_probe(
         raise UsageError(
             "--halt/--reset change the target state; pass --allow-destructive "
             "to permit them with --agent-url (the agent must also enable "
-            "runner.debug.allow_destructive)"
+            "agent.debug.allow_destructive)"
         )
     _check_selector(platform, testbed_id)
 
@@ -1046,7 +1046,7 @@ _ALLOW_DESTRUCTIVE_OPTION = {
     "names": ["--allow-destructive"],
     "help": (
         "With --agent-url: permit halt/reset/--send. The agent must also set "
-        "runner.debug.allow_destructive."
+        "agent.debug.allow_destructive."
     ),
     "is_flag": True,
     "default": False,
@@ -1056,7 +1056,7 @@ _ALLOW_REMOTE_OPTION = {
     "names": ["--allow-remote-debug"],
     "help": (
         "Permit --agent-url on a non-loopback host. The agent must also set "
-        "runner.debug.allow_remote."
+        "agent.debug.allow_remote."
     ),
     "is_flag": True,
     "default": False,
@@ -1297,7 +1297,7 @@ def register(registry: CommandRegistry) -> None:
         options=[
             {
                 "names": ["--file"],
-                "help": "Local binding/runner file. Mutually exclusive with --agent-url.",
+                "help": "Local lab/binding file. Mutually exclusive with --agent-url.",
                 "type": click.Path(exists=True, dir_okay=False),
                 "default": None,
             },

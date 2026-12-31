@@ -239,7 +239,7 @@
     <text class="t" x="62" y="692">独占占用 testbed —— 两个测试程序共用一块板子产生的现象看起来像固件 bug，事后极难诊断</text>
     <text class="t" x="62" y="716">transport：serial（1 Mbaud · 游标读，不在 HTTP 上做流） · jlink（复位／烧录） · sftool</text>
     <text class="t s-danger" x="62" y="740">relay（电源／mux 带外控制）只有接口，会抛 RelayNotAvailable —— 静默 no-op 比失败更糟</text>
-    <text class="mono" x="62" y="766">--config runner.local.yaml  ·  --check  ·  --list</text>
+    <text class="mono" x="62" y="766">--config lab.local.yaml  ·  --check  ·  --list</text>
   </g>
 
   <path class="link" d="M220 784 V 812" marker-end="url(#arrow)"/>

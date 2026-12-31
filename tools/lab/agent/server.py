@@ -69,8 +69,8 @@ Debug routes (``sdk.py debug --agent-url``)::
 
 They are additive to protocol 4: an older agent answers 404, and an older SDK
 never calls them. All of them are refused to a non-loopback client unless
-``runner.debug.allow_remote`` is set, and the actions that change the target
-are refused unless ``runner.debug.allow_destructive`` is set as well.
+``agent.debug.allow_remote`` is set, and the actions that change the target
+are refused unless ``agent.debug.allow_destructive`` is set as well.
 """
 
 from __future__ import annotations
@@ -499,7 +499,7 @@ class _Handler(BaseHTTPRequestHandler):
         ):
             raise DebugForbidden(
                 "Debug routes are refused to a client that is not on the "
-                "agent's machine; set runner.debug.allow_remote to permit it"
+                "agent's machine; set agent.debug.allow_remote to permit it"
             )
 
         if not action:
@@ -655,7 +655,7 @@ class _Handler(BaseHTTPRequestHandler):
             if not self.manager.config.settings.debug.allow_destructive:
                 raise DebugForbidden(
                     "Writing to a console is a destructive action; set "
-                    "runner.debug.allow_destructive to permit it"
+                    "agent.debug.allow_destructive to permit it"
                 )
             data = body.get("data")
             if not isinstance(data, str):
@@ -696,7 +696,7 @@ class _Handler(BaseHTTPRequestHandler):
             if not settings.debug.allow_destructive:
                 raise DebugForbidden(
                     f'Probe action "{action}" changes the target; set '
-                    "runner.debug.allow_destructive to permit it"
+                    "agent.debug.allow_destructive to permit it"
                 )
 
         device = body.get("device")

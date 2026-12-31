@@ -176,10 +176,10 @@ Two terminals.
 **Terminal A** — start the Lab Agent on the machine with the board plugged in:
 
 ```bash
-cp tools/lab/agent/examples/runner.local.yaml my-runner.yaml   # edit it following the comments
-python tools/lab/agent/cli.py -c my-runner.yaml --check     # validate the config first
-python tools/lab/agent/cli.py -c my-runner.yaml --list      # see which testbeds were recognised
-python tools/lab/agent/cli.py -c my-runner.yaml             # start the service
+cp tools/lab/agent/examples/lab.local.yaml lab.yaml   # edit it following the comments
+python tools/lab/agent/cli.py -c lab.yaml --check     # validate the config first
+python tools/lab/agent/cli.py -c lab.yaml --list      # see which testbeds were recognised
+python tools/lab/agent/cli.py -c lab.yaml             # start the service
 ```
 
 **Terminal B** — run the test cases. **The only two things you state are which platform to run on, and where
@@ -1914,14 +1914,14 @@ table marks which, so copying it will not go wrong.
 | `testbed[].runner` | agent (reporting only) | Which Lab Agent holds this testbed. It is reported in `/testbeds`, **but takes no part in the allocation decision** |
 | `testbed[].jlink` / `flash` / `reset` | **agent only** | Probe, flashing, reset. The SDK side never sees this file — **so a probe serial number in it is not a mistake**; it is the agent's own configuration |
 | `pairs[]` | **agent** | `{id, members, link}`. Exactly two members, both declared in `testbed:`, both on the same runner; a board may be in one pair. `link` is recorded only. Allocation matches the members to a paired case's roles |
-| `runner:` (top level) | **agent only** | Machine-level settings (listen address, poll interval, buffer cap, probe path; when `jlink_exe` is omitted, standard SEGGER install locations on Windows, macOS, and Linux are searched alongside `PATH`). **The SDK side never reads them** |
+| `agent:` (top level) | **agent only** | Machine-level settings (listen address, poll interval, buffer cap, probe path; when `jlink_exe` is omitted, standard SEGGER install locations on Windows, macOS, and Linux are searched alongside `PATH`). The legacy `runner:` key is still accepted. **The SDK side never reads them** |
 
 > **One file, one reader**: `python tools/lab/agent/cli.py -c <f>` reads all of it — both the `testbed:`
-> part and the machine-level `runner:` block. So one file serves as both the lab's hardware map and that
-> machine's runner config. **Do not commit real COM ports.**
+> part and the machine-level `agent:` block (or legacy `runner:` block). So one file serves as both the
+> lab's hardware map and that machine's Lab Agent config. **Do not commit real COM ports.**
 
 The sub-keys of `jlink:` / `flash:` / `reset:` are in the annotated template
-`tools/lab/agent/examples/runner.local.yaml` — that one is written for people to copy from.
+`tools/lab/agent/examples/lab.local.yaml` — that one is written for people to copy from.
 
 ### Four reset modes: `jlink` / `sftool` / `auto` / `manual`
 
@@ -2019,7 +2019,7 @@ the same. Not finding the prompt is not a failure: the command is sent anyway an
   the next case has just opened — a probe reset does not have this problem.
 
 Templates: `tools/lab/runner/examples/binding.local.yaml` (the hardware map)
-and `tools/lab/agent/examples/runner.local.yaml` (the machine side, with an extra global `runner:` block).
+and `tools/lab/agent/examples/lab.local.yaml` (the machine side, with an extra global `agent:` block; legacy `runner:` is still accepted).
 **Do not commit real COM ports.**
 
 ---

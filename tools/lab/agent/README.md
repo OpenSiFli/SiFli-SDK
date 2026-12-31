@@ -21,7 +21,7 @@ binding 里**不写**板子能力——那是板子自己的声明，同一事�
 
 ```bash
 # 起服务
-python tools/lab/agent/cli.py --config tools/lab/agent/examples/runner.local.yaml
+python tools/lab/agent/cli.py --config tools/lab/agent/examples/lab.local.yaml
 
 # 只校验配置（含 J-Link 探针、pyserial 检查），不起服务
 python tools/lab/agent/cli.py -c <cfg> --check
@@ -33,7 +33,7 @@ python tools/lab/agent/cli.py -c <cfg> --list
 python tools/lab/agent/cli.py -c <cfg> -v
 ```
 
-配置模板：`examples/runner.local.yaml`（**带注释，照着抄**；真实的 COM 口不要提交）。
+配置模板：`examples/lab.local.yaml`（**带注释，照着抄**；真实的 COM 口不要提交）。
 
 ## HTTP 接口
 
@@ -64,8 +64,8 @@ POST /debug/probe                  {action: list|connect|halt|regs|read|reset|sc
 **debug lease**（默认 30 min，上限 8 h，过期自动清理）：租约有效时 `/allocate` 与
 `/prepare` 对其他人返回 409，反过来有测试分配时也拿不到租约。`/debug/console` 的
 `console` 取 `dut` 或 binding 里命名的 console（如 `lcpu`）；`halt`/`reset`/`script`
-和 console 写入是破坏性动作，需要 `runner.debug.allow_destructive: true`；
-非本机客户端默认拒绝，需要 `runner.debug.allow_remote: true`。
+和 console 写入是破坏性动作，需要 `agent.debug.allow_destructive: true`；
+非本机客户端默认拒绝，需要 `agent.debug.allow_remote: true`。
 
 租约的续期是显式的：agent 只在收到 `/debug/renew` 时延长，不会因为每条调试命令自动
 续期；`sdk.py debug`（phase 2）负责在命令前后 renew、长命令用心跳。`/prepare`、

@@ -52,7 +52,7 @@ def is_literal_port(port: Any) -> bool:
 
 
 def load_testbeds(path: str) -> List[TestBed]:
-    """Read and parse a binding/runner file."""
+    """Read and parse a lab/binding file."""
     try:
         import yaml
     except ImportError as exc:  # pragma: no cover - pyyaml is a core requirement

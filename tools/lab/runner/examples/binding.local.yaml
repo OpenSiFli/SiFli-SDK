@@ -19,7 +19,7 @@
 # It is the same schema as the Lab Agent's runner config, parsed by the same
 # code: the agent reads the whole file, and nothing in it reaches the SDK side.
 # The `jlink:` / `flash:` / `reset:` blocks are the agent's own. See
-# tools/lab/agent/examples/runner.local.yaml for the full template.
+# tools/lab/agent/examples/lab.local.yaml for the full template.
 #
 # Two testbeds offering the same fixture are INTERCHANGEABLE by contract: a test
 # that lands on either must produce the same result. If that is not true of a

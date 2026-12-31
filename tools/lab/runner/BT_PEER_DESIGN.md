@@ -977,7 +977,7 @@ sdk.py test run -T example/bt/spp -p <DUT 板名>
 - 仪表的端口只写在 binding，用例只写 `fixture: bt_peer:ble,classic`。
 - 一块仪表只有一条 console 流：不要为两项能力配两条 connection（§7.4）。
 - 本机实验台的 lab YAML 在仓库外，不属于 SDK 仓库；换机器时按
-  `tools/lab/agent/examples/runner.local.yaml` 的注释重建。
+  `tools/lab/agent/examples/lab.local.yaml` 的注释重建。
 
 ### 14.6 验证状态
 

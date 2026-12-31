@@ -146,7 +146,7 @@ locally and remotely.
 sdk.py debug binding --file PATH [--open] [--json]
 ```
 
-Parses a binding/runner file with the same `parse_binding` the Lab Agent uses
+Parses a lab/binding file with the same `parse_binding` the Lab Agent uses
 and lists each testbed's main console (`dut`) and its `consoles:` entries
 (name, port, baud). `--open` opens and closes every console port and reports
 failures. It contacts no Lab Agent and allocates nothing, so it is the quick
@@ -262,11 +262,13 @@ later phase and is not implemented.
 ### Remote safety
 
 - The agent refuses `/debug/*` to a non-loopback client unless
-  `runner.debug.allow_remote` is set; the CLI additionally refuses a
-  non-loopback `--agent-url` unless `--allow-remote-debug` is given.
+  `agent.debug.allow_remote` (or legacy `runner.debug.allow_remote`) is set;
+  the CLI additionally refuses a non-loopback `--agent-url` unless
+  `--allow-remote-debug` is given.
 - `--halt`, `--reset` and `console --send` change the target. Remotely they
   need `--allow-destructive` **and** the agent's
-  `runner.debug.allow_destructive`; either side saying no is final. A remote
+  `agent.debug.allow_destructive` (or legacy `runner.debug.allow_destructive`);
+  either side saying no is final. A remote
   `--script` is always refused (see above), so it is not one of these.
 - A 404 for a `/debug/*` route the agent does not know means it predates these
   routes; the CLI says so instead of falling back silently. A 404 from a known
