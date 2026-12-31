@@ -21,12 +21,13 @@ EXTENSION_ID = "flash"
 EXTENSION_VERSION = "2.1.0"
 EXTENSION_API_VERSION = 2
 MIN_SDK_VERSION = None
+_CORE_SUFFIXES = ("_hcpu", "_lcpu", "_acpu")
 
 
 def _resolve_build_dir(sdk_ctx: SdkContext, device: Optional[str]) -> str:
     project_dir = sdk_ctx.project_dir
 
-    if device:
+    if device is not None:
         device = device.strip()
         if not device:
             raise UsageError("--device cannot be empty")
@@ -42,6 +43,11 @@ def _resolve_build_dir(sdk_ctx: SdkContext, device: Optional[str]) -> str:
         prefixed_path = os.path.realpath(os.path.join(project_dir, f"build_{device}"))
         if os.path.isdir(prefixed_path):
             return prefixed_path
+
+        if not device.endswith(_CORE_SUFFIXES):
+            hcpu_path = os.path.realpath(os.path.join(project_dir, f"build_{device}_hcpu"))
+            if os.path.isdir(hcpu_path):
+                return hcpu_path
 
         raise SdkEnvironmentError(
             f"Cannot find build directory for device '{device}'. "
@@ -195,7 +201,7 @@ def register(registry: CommandRegistry) -> None:
                 "default": 1000000,
             },
             {
-                "names": ["-d", "--device"],
+                "names": ["-d", "--device", "--board"],
                 "help": "Optional board/device name (or build directory name/path). If omitted, use resolved --build-dir.",
                 "type": str,
                 "default": None,

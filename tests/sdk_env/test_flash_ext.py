@@ -3,7 +3,7 @@
 # SPDX-FileCopyrightText: 2026 SiFli Technologies(Nanjing) Co., Ltd
 #
 # SPDX-License-Identifier: Apache-2.0
-"""Host-side unit tests for ``sdk.py flash`` CLI option aliases."""
+"""Host-side unit tests for ``sdk.py flash`` CLI aliases and build dir lookup."""
 
 from __future__ import annotations
 
@@ -24,6 +24,8 @@ from sdk_py_actions import flash_ext  # noqa: E402
 from sdk_py_actions.cli.context import SdkConfig  # noqa: E402
 from sdk_py_actions.cli.context import SdkContext  # noqa: E402
 from sdk_py_actions.cli.registry import CommandRegistry  # noqa: E402
+from sdk_py_actions.errors import EnvironmentError as SdkEnvironmentError  # noqa: E402
+from sdk_py_actions.errors import UsageError  # noqa: E402
 
 
 def _make_ctx(project_dir: str, build_dir: str) -> SdkContext:
@@ -64,6 +66,7 @@ class FlashExtTests(unittest.TestCase):
         result = CliRunner().invoke(cli, ["flash", "--help"])
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertIn("-t, -u, --transport, --protocol", result.output)
+        self.assertIn("-d, --device, --board", result.output)
 
     def test_cli_transport_short_and_long_aliases_select_jlink(self) -> None:
         ctx = _make_ctx(self.project_dir, self.build_dir)
@@ -91,6 +94,65 @@ class FlashExtTests(unittest.TestCase):
         flash_uart.assert_called_once_with(
             ctx, build_dir=self.build_dir, port="COM8", baud=1000000
         )
+
+    def test_cli_device_board_name_resolves_hcpu_suffix(self) -> None:
+        ctx = _make_ctx(self.project_dir, os.path.join(self.project_dir, "build"))
+        cli = _build_cli(ctx)
+        for flag in ("-d", "--board"):
+            with (
+                self.subTest(flag=flag),
+                mock.patch("sdk_py_actions.flash_ext.flash_jlink") as flash_jlink,
+            ):
+                result = CliRunner().invoke(
+                    cli, ["flash", flag, "sf32lb56-lcd_n16r12n1", "-t", "jlink"]
+                )
+                self.assertEqual(result.exit_code, 0, result.output)
+                flash_jlink.assert_called_once_with(ctx, build_dir=self.build_dir)
+
+    def test_cli_device_prefers_exact_build_dir_over_hcpu_fallback(self) -> None:
+        exact = os.path.realpath(os.path.join(self.project_dir, "build_custom_board"))
+        os.makedirs(exact, exist_ok=True)
+        os.makedirs(os.path.join(self.project_dir, "build_custom_board_hcpu"), exist_ok=True)
+        ctx = _make_ctx(self.project_dir, os.path.join(self.project_dir, "build"))
+        cli = _build_cli(ctx)
+        with mock.patch("sdk_py_actions.flash_ext.flash_jlink") as flash_jlink:
+            result = CliRunner().invoke(cli, ["flash", "-d", "custom_board", "-t", "jlink"])
+        self.assertEqual(result.exit_code, 0, result.output)
+        flash_jlink.assert_called_once_with(ctx, build_dir=exact)
+
+    def test_cli_device_with_core_suffix_does_not_append_hcpu(self) -> None:
+        ctx = _make_ctx(self.project_dir, os.path.join(self.project_dir, "build"))
+        cli = _build_cli(ctx)
+        for suffix in ("_hcpu", "_lcpu", "_acpu"):
+            os.makedirs(
+                os.path.join(self.project_dir, f"build_missing_board{suffix}_hcpu"),
+                exist_ok=True,
+            )
+            with (
+                self.subTest(suffix=suffix),
+                mock.patch("sdk_py_actions.flash_ext.flash_jlink") as flash_jlink,
+            ):
+                result = CliRunner().invoke(
+                    cli, ["flash", "-d", f"missing_board{suffix}", "-t", "jlink"]
+                )
+                flash_jlink.assert_not_called()
+                self.assertNotEqual(result.exit_code, 0)
+                self.assertIsInstance(result.exception, SdkEnvironmentError)
+                self.assertIn("Cannot find build directory", str(result.exception))
+
+    def test_cli_empty_device_raises_usage_error(self) -> None:
+        ctx = _make_ctx(self.project_dir, self.build_dir)
+        cli = _build_cli(ctx)
+        for flag in ("-d", "--board"):
+            with (
+                self.subTest(flag=flag),
+                mock.patch("sdk_py_actions.flash_ext.flash_jlink") as flash_jlink,
+            ):
+                result = CliRunner().invoke(cli, ["flash", flag, "", "-t", "jlink"])
+                flash_jlink.assert_not_called()
+                self.assertNotEqual(result.exit_code, 0)
+                self.assertIsInstance(result.exception, UsageError)
+                self.assertIn("cannot be empty", str(result.exception))
 
 
 if __name__ == "__main__":
