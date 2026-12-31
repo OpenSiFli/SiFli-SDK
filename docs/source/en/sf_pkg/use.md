@@ -210,7 +210,7 @@ After successful installation, an `sf-pkgs` folder will be generated in the `pro
 
 ### Automatic Installation During Build
 
-As long as the project root has an `sf-pkg.yaml`, running `scons --board=<b>` automatically detects whether the aggregated dependency set of the modules enabled for that board changed and, if so, installs it before continuing to compile (idempotent; skipped when unchanged). To disable automatic installation:
+As long as the project root has an `sf-pkg.yaml`, running `scons --board=<b>` automatically detects whether the aggregated dependency set of the modules enabled for that board changed and, if so, installs it before continuing to compile (idempotent; skipped when unchanged). To skip automatic fetching (for example, once the packages are already installed and the build runs offline):
 
 ```bash
 SIFLI_SF_PKG_OFFLINE=1 scons --board=<b>     # or: scons --no-sf-pkg
