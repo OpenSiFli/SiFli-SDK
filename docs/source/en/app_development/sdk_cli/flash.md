@@ -12,10 +12,10 @@ sdk.py [-C <project_dir>] [-B <build_dir>] flash [OPTIONS]
 
 | Option | Meaning |
 | --- | --- |
-| `-t, -u, --transport, --protocol [uart\|jlink]` | Download transport, default `uart`. Prefer `-t`/`--transport`; `-u`/`--protocol` remain for backward compatibility. |
-| `-p, --port TEXT` | Serial port for UART flashing (for example `COM8` or `/dev/ttyUSB0`). Required for `uart`; on Windows, bare digits (e.g., `8`) expand to `COM8` and lowercase `com8` normalizes to `COM8`. |
-| `-b, --baud INTEGER` | Baud rate for UART flashing, default `1000000`. |
-| `-d, --device, --board TEXT` | Target board or build directory, taking precedence over global `-B` and `.project.toml`; an empty string raises a usage error. |
+| `-t, -u, --transport, --protocol [uart\|jlink]` | Download transport; falls back to project/workspace config → `lab.yaml` (`jlink` when `flash.method` is omitted) → `uart`. Prefer `-t`/`--transport`; `-u`/`--protocol` remain for backward compatibility. |
+| `-p, --port TEXT` | Serial port for UART flashing (for example `COM8` or `/dev/ttyUSB0`); defaults to project/workspace config or `lab.yaml`. Required for `uart`; on Windows, bare digits (e.g., `8`) expand to `COM8` and lowercase `com8` normalizes to `COM8`. |
+| `-b, --baud INTEGER` | Baud rate for UART flashing (positive integer); falls back to project/workspace config → `lab.yaml` → `1000000`. |
+| `-d, --device, --board TEXT` | Target board or build directory, taking precedence over global `-B`, `.project.toml`, and `.sifli/config.toml`; an empty string raises a usage error. |
 
 ## 2. Build Directory Resolution and Flash Backends
 
@@ -26,7 +26,9 @@ sdk.py [-C <project_dir>] [-B <build_dir>] flash [OPTIONS]
   2. `<project_dir>/<d>` (for example, `build_sf32lb52-lcd_a128r16_hcpu`);
   3. `<project_dir>/build_<d>`;
   4. If `<d>` does not end with `_hcpu`, `_lcpu`, or `_acpu`, `<project_dir>/build_<d>_hcpu`.
-- **When `-d` is omitted**, `sdk.py` uses global `-B`, or the default build directory derived from `.project.toml`.
+- **When `-d` is omitted**, `sdk.py` uses global `-B`, or the default build directory derived from `.project.toml` → `.sifli/config.toml` → `MENUCONFIG_BOARD`.
+- **Board-switch isolation**: When the effective base board (ignoring core suffix) differs from the configured board (via `-d`, a `build_<board>` `-B` directory, or a project `.project.toml` overriding `board`), stale `testbed`/`transport`/`port`/`baud` values from the old board are ignored and `lab.yaml` is matched dynamically against the new board.
+- **`lab.yaml` mapping**: Matches `~/.sifli/lab/lab.yaml` (overridable via `lab_config`) by `testbed` id or `platform` (including comma-separated multi-platform entries). `flash.method` maps `sftool` → `uart` and `jlink` → `jlink` (defaulting to `jlink` when omitted, matching Lab Agent); `uartburn` requires an explicit `-t`. Flash port uses `flash.port`, falling back to `console.port`.
 
 ### Flash Backends
 

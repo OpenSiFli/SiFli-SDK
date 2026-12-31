@@ -22,7 +22,7 @@ source ./export.sh
 
 ### 配置（`set-target`、`menuconfig`）
 
-- `set-target`：将默认目标板写入 `.project.toml`，后续编译、烧录和运行命令可省略板名。
+- `set-target`：将默认目标板及可选连线配置写入工作区 `.sifli/config.toml`（已被 `.gitignore` 忽略），同工作区所有工程共享、多 worktree 互不干扰；加 `--local` 可写入工程级 `.project.toml`。
 - `menuconfig`：打开交互式 Kconfig 配置界面。
 
 ```powershell
@@ -35,7 +35,7 @@ sdk.py menuconfig
 ### 编译（`build`、`fullclean`）
 
 - `build`：调用 `scons` 编译工程，产物输出到 `build_<board>_hcpu`（或带核后缀时的 `build_<board>`）。若只需编译单个 `scons` 目标，可使用 `build-target`。
-- `fullclean`：删除 `.project.toml` 中当前目标板对应的构建目录（需先执行 `set-target`）。
+- `fullclean`：删除当前配置（`.project.toml` 优先，其次 `.sifli/config.toml`）中目标板对应的构建目录（需先执行 `set-target`）。
 
 ```powershell
 sdk.py build
@@ -46,7 +46,7 @@ sdk.py fullclean
 
 ### 烧录（`flash`）
 
-将已编译好的固件烧录到直连开发板（不会自动编译），默认使用 UART（`sftool`），也支持 J-Link。
+将已编译好的固件烧录到直连开发板（不会自动编译），默认使用 UART（`sftool`），也支持 J-Link。已配置 `.sifli/config.toml` 或 `~/.sifli/lab/lab.yaml` 时可省略 `-t`/`-p`/`-b`。
 
 ```powershell
 sdk.py flash -p COM8                            # UART 烧录（默认）

@@ -22,7 +22,7 @@ Run commands inside a project directory (containing `SConstruct`); when running 
 
 ### Configuration (`set-target`, `menuconfig`)
 
-- `set-target`: Save the default board to `.project.toml` so later build, flash, and run commands can omit it.
+- `set-target`: Save the default board and optional wiring settings to workspace `.sifli/config.toml` (git-ignored), shared across all projects in the workspace and isolated per worktree; pass `--local` to write to project `.project.toml`.
 - `menuconfig`: Launch the interactive Kconfig configuration menu.
 
 ```powershell
@@ -35,7 +35,7 @@ See [Configuration and Build Commands](build.md), [Build and Configuration](../b
 ### Build (`build`, `fullclean`)
 
 - `build`: Build the project with `scons`, writing outputs to `build_<board>_hcpu` (or `build_<board>` when a core suffix is specified). Use `build-target` when you only need a single `scons` target.
-- `fullclean`: Remove the build directories for the board saved in `.project.toml` (requires `set-target` first).
+- `fullclean`: Remove the build directories for the configured board (`.project.toml`, falling back to `.sifli/config.toml`; requires `set-target` first).
 
 ```powershell
 sdk.py build
@@ -46,7 +46,7 @@ See [Configuration and Build Commands](build.md), [Build and Download](../../qui
 
 ### Flash (`flash`)
 
-Program an already-built firmware image to a locally attached board (does not build automatically). UART (`sftool`) is used by default; J-Link is also supported.
+Program an already-built firmware image to a locally attached board (does not build automatically). UART (`sftool`) is used by default; J-Link is also supported. `-t`/`-p`/`-b` can be omitted when configured in `.sifli/config.toml` or `~/.sifli/lab/lab.yaml`.
 
 ```powershell
 sdk.py flash -p COM8                            # UART flash (default)

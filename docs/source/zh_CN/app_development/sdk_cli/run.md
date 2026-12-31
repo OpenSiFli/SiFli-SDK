@@ -16,7 +16,7 @@ sdk.py [-C <工程目录>] [-B <构建目录>] run [选项]
 | 真板，未传 `--qemu` | 真板（`board`） | 本机执行 `uart` 或 `jlink` 烧录并启动；传 `-m` 时烧完再开串口监控。 |
 | 真板，传了 `--qemu` | `qemu_system`（全芯片 QEMU） | 根据构建产物推导机器、Flash/PSRAM、LCD 与触摸配置，直接连接当前终端交互。 |
 
-> **提示**：真板模式下传入 QEMU 专属参数（`--qemu-root`/`--display`/`--qemu-arg`），或 QEMU 模式下传入真板参数（`-t`/`-p`/`-b`/`-m`），都会直接报用法错误，避免参数被静默忽略。
+> **提示**：真板模式下传入 QEMU 专属参数（`--qemu-root`/`--display`/`--qemu-arg`），或 QEMU 模式下**在命令行显式传入**真板参数（`-t`/`-p`/`-b`/`-m`），都会直接报用法错误，避免参数被静默忽略。`.project.toml`、`.sifli/config.toml` 和 `lab.yaml` 中的真板连线不会灌入 QEMU 校验，因此不影响 `run --qemu` 或 `qemu_*` 虚拟板。`lab.yaml` 匹配与切板隔离规则同 [sdk.py flash](flash.md)。
 
 ## 2. 参数说明
 
@@ -24,19 +24,19 @@ sdk.py [-C <工程目录>] [-B <构建目录>] run [选项]
 
 | 参数 | 含义 |
 | --- | --- |
-| `-d, --device, --board TEXT` | 板名（如 `sf32lb52-lcd_a128r16`、`qemu_sf32lb52x`）或构建目录名/路径；省略时使用全局 `-B` 或 `.project.toml` 推导目录。传板名时优先匹配 `build_<板名>`，未带核后缀时回退匹配 `build_<板名>_hcpu`。 |
+| `-d, --device, --board TEXT` | 板名（如 `sf32lb52-lcd_a128r16`、`qemu_sf32lb52x`）或构建目录名/路径；省略时使用全局 `-B`，或按 `.project.toml` → `.sifli/config.toml` → `MENUCONFIG_BOARD` 推导（未配时回退 `build`；配合 `--build` 时按同一顺序解析目标板）。传板名时优先匹配 `build_<板名>`，未带核后缀时回退匹配 `build_<板名>_hcpu`。 |
 | `--qemu` | 将真板固件跑在 SiFli 全芯片 QEMU（`qemu_system`）上（目前支持 `SF32LB52X`、`SF32LB56X`、`SF32LB57X`、`SF32LB58X`，不含 `SF32LB55X`，且所装 SiFli QEMU 须包含对应机器模型）；对 `qemu_*` 虚拟板无副作用。交互模式不启动 `-qtest` 上拉初始化，低有效按键可能读为持续按下。 |
 | `--build` | 运行前先执行 `scons --board=<board>` 编译（默认不编译）。搭配 `-d` 时须传板名（或已存在的 `build_<board>` 目录名），不支持路径。 |
 | `-j, --jobs INTEGER` | 并行编译任务数，仅可配合 `--build` 使用；省略或 `0` 时使用 CPU 核心数。 |
-| `--board-search-path, --board_search_path TEXT` | 配合 `--build` 的自定义板卡搜索路径；也读取 `MENUCONFIG_BOARD_SEARCH_PATH` 或 `.project.toml`。 |
+| `--board-search-path, --board_search_path TEXT` | 配合 `--build` 的自定义板卡搜索路径；优先级：命令行 → `.project.toml` → `.sifli/config.toml` → `MENUCONFIG_BOARD_SEARCH_PATH`。 |
 
 ### 真板烧录与串口监控（仅真板模式）
 
 | 参数 | 含义 |
 | --- | --- |
-| `-t, -u, --transport, --protocol [uart\|jlink]` | 烧录方式，默认 `uart`。推荐 `-t`/`--transport`；保留 `-u`/`--protocol` 兼容。 |
-| `-p, --port TEXT` | 串口号（Windows 下纯数字如 `8` 自动补为 `COM8`）。`uart` 烧录必填；`jlink` 仅在同时传 `-m` 时必填。 |
-| `-b, --baud INTEGER` | UART 烧录和 `--monitor` 使用的波特率（须为正整数），默认 `1000000`。 |
+| `-t, -u, --transport, --protocol [uart\|jlink]` | 烧录方式；未传时按工程/工作区配置 → `lab.yaml`（省略 `flash.method` 时默认 `jlink`）→ `uart` 回退。推荐 `-t`/`--transport`；保留 `-u`/`--protocol` 兼容。 |
+| `-p, --port TEXT` | 串口号（Windows 下纯数字如 `8` 自动补为 `COM8`）；未传时从工程/工作区配置或 `lab.yaml` 读取。`lab.yaml` 中若同时配置 `flash.port` 与 `console.port`，烧录和 `-m` 监控会分别使用各自串口。`uart` 烧录必填；启用 `-m`/`--monitor` 时，无论 `uart` 还是 `jlink` 都必须解析到控制台串口（`console.port`、配置中的 `port` 或显式 `-p`）。 |
+| `-b, --baud INTEGER` | UART 烧录和 `--monitor` 使用的波特率（须为正整数）；未传时按工程/工作区配置 → `lab.yaml` → `1000000` 回退。 |
 | `-m, --monitor` | 烧录完成后在当前终端拉起 `pyserial` `miniterm` 串口监控（自动置 `--dtr 0 --rts 0`，防止 CH343P 等单 USB 板卡被误复位进下载模式）。按 `Ctrl+]` 退出。 |
 
 ### QEMU 选项（仅 `qemu` / `qemu_system` 模式）
@@ -54,7 +54,8 @@ sdk.py [-C <工程目录>] [-B <构建目录>] run [选项]
 | `SIFLI_QEMU_ROOT` | QEMU 安装根目录（如 `E:\Tools\qemu-sifli-windows-x86_64`）。 |
 | `SIFLI_QEMU_DISPLAY` | `qemu_system` 模式默认 `-display` 值，会被 `--display` 覆盖。 |
 | `SIFLI_QEMU_EXTRA_ARGS` | 默认附加给 QEMU 的额外参数（按 shell 规则拆分）。 |
-| `MENUCONFIG_BOARD_SEARCH_PATH` | 自定义板卡搜索路径（配合 `--build` 使用；会被 `--board-search-path` 覆盖）。 |
+| `MENUCONFIG_BOARD` | 目标板名（优先级低于命令行、`.project.toml` 和 `.sifli/config.toml`）。 |
+| `MENUCONFIG_BOARD_SEARCH_PATH` | 自定义板卡搜索路径（配合 `--build` 使用；优先级低于命令行、`.project.toml` 和 `.sifli/config.toml`）。 |
 
 ## 4. 退出方式与退出码
 

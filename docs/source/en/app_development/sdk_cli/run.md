@@ -16,7 +16,7 @@ sdk.py [-C <project_dir>] [-B <build_dir>] run [OPTIONS]
 | Real board without `--qemu` | Real board (`board`) | Flashes locally via `uart` or `jlink` and boots; `-m` opens a serial monitor afterwards. |
 | Real board with `--qemu` | `qemu_system` (full-chip QEMU) | Derives machine, flash/PSRAM, LCD, and touch settings from build outputs and attaches directly to the terminal. |
 
-> **Note**: Passing QEMU-only flags (`--qemu-root`, `--display`, `--qemu-arg`) on a real-board run, or board flags (`-t`, `-p`, `-b`, `-m`) on a QEMU run, fails immediately with a usage error instead of ignoring them silently.
+> **Note**: Passing QEMU-only flags (`--qemu-root`, `--display`, `--qemu-arg`) on a real-board run, or **explicitly passing** board flags (`-t`, `-p`, `-b`, `-m`) on the command line for a QEMU run, fails immediately with a usage error instead of ignoring them silently. Real-board wiring in `.project.toml`, `.sifli/config.toml`, or `lab.yaml` is never fed into QEMU validation, so `run --qemu` and `qemu_*` boards remain unaffected. `lab.yaml` matching and board-switch isolation rules are the same as [sdk.py flash](flash.md).
 
 ## 2. Options
 
@@ -24,19 +24,19 @@ sdk.py [-C <project_dir>] [-B <build_dir>] run [OPTIONS]
 
 | Option | Meaning |
 | --- | --- |
-| `-d, --device, --board TEXT` | Board name (e.g., `sf32lb52-lcd_a128r16`, `qemu_sf32lb52x`) or build directory name/path; defaults to global `-B` or `.project.toml`. Checks `build_<board>` first and falls back to `build_<board>_hcpu` when no core suffix is present. |
+| `-d, --device, --board TEXT` | Board name (e.g., `sf32lb52-lcd_a128r16`, `qemu_sf32lb52x`) or build directory name/path; defaults to global `-B`, or resolves via `.project.toml` → `.sifli/config.toml` → `MENUCONFIG_BOARD` (falling back to `build` when unset; `--build` uses the same order for the board name). Checks `build_<board>` first and falls back to `build_<board>_hcpu` when no core suffix is present. |
 | `--qemu` | Run a real-board build on SiFli full-chip QEMU (`qemu_system`, currently supporting `SF32LB52X`, `SF32LB56X`, `SF32LB57X`, and `SF32LB58X`, not `SF32LB55X`, provided the installed SiFli QEMU includes the matching machine model); ignored for `qemu_*` boards. Interactive runs skip `-qtest` pull-up initialization, so active-low keys may read as pressed. |
 | `--build` | Build with `scons --board=<board>` before running (off by default). With `-d`, pass a board name (or an existing `build_<board>` directory name), not a path. |
 | `-j, --jobs INTEGER` | Parallel build jobs; valid only with `--build`. Omitted or `0` uses the CPU count. |
-| `--board-search-path, --board_search_path TEXT` | Custom board search path for `--build`; also reads `MENUCONFIG_BOARD_SEARCH_PATH` or `.project.toml`. |
+| `--board-search-path, --board_search_path TEXT` | Custom board search path for `--build`. Precedence: CLI → `.project.toml` → `.sifli/config.toml` → `MENUCONFIG_BOARD_SEARCH_PATH`. |
 
 ### Real-Board Flashing and Monitor (board mode only)
 
 | Option | Meaning |
 | --- | --- |
-| `-t, -u, --transport, --protocol [uart\|jlink]` | Flash transport, default `uart`. Prefer `-t`/`--transport`; `-u`/`--protocol` remain for compatibility. |
-| `-p, --port TEXT` | Serial port (on Windows, digits such as `8` expand to `COM8`). Required for `uart`; for `jlink`, required only when combined with `-m`. |
-| `-b, --baud INTEGER` | Baud rate for UART flashing and `--monitor` (positive integer), default `1000000`. |
+| `-t, -u, --transport, --protocol [uart\|jlink]` | Flash transport; falls back to project/workspace config → `lab.yaml` (`jlink` when `flash.method` is omitted) → `uart`. Prefer `-t`/`--transport`; `-u`/`--protocol` remain for compatibility. |
+| `-p, --port TEXT` | Serial port (on Windows, digits such as `8` expand to `COM8`); defaults to project/workspace config or `lab.yaml`. When `lab.yaml` defines separate `flash.port` and `console.port`, flashing and `-m` monitor use their respective ports. Required for `uart` flashing; when `-m`/`--monitor` is enabled, both `uart` and `jlink` require a resolved console port (`console.port`, configured `port`, or explicit `-p`). |
+| `-b, --baud INTEGER` | Baud rate for UART flashing and `--monitor` (positive integer); falls back to project/workspace config → `lab.yaml` → `1000000`. |
 | `-m, --monitor` | Launch `pyserial`'s `miniterm` in the current terminal after flashing (sets `--dtr 0 --rts 0` to keep CH343P single-USB boards from resetting into download mode). Press `Ctrl+]` to exit. |
 
 ### QEMU Options (`qemu` and `qemu_system` modes only)
@@ -54,7 +54,8 @@ sdk.py [-C <project_dir>] [-B <build_dir>] run [OPTIONS]
 | `SIFLI_QEMU_ROOT` | QEMU install root directory (e.g., `E:\Tools\qemu-sifli-windows-x86_64`). |
 | `SIFLI_QEMU_DISPLAY` | Default `-display` value for `qemu_system` mode (overridden by `--display`). |
 | `SIFLI_QEMU_EXTRA_ARGS` | Default extra arguments appended to QEMU invocations (shell-split). |
-| `MENUCONFIG_BOARD_SEARCH_PATH` | Custom board search path for `--build` (overridden by `--board-search-path`). |
+| `MENUCONFIG_BOARD` | Target board name (lower precedence than CLI, `.project.toml`, and `.sifli/config.toml`). |
+| `MENUCONFIG_BOARD_SEARCH_PATH` | Custom board search path for `--build` (lower precedence than CLI, `.project.toml`, and `.sifli/config.toml`). |
 
 ## 4. Exiting and Exit Codes
 

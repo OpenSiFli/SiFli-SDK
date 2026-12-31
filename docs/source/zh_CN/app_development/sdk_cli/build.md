@@ -15,7 +15,7 @@ sdk.py [全局选项] <子命令> [子命令选项]
 | 全局选项 | 含义 |
 | --- | --- |
 | `-C, --project-dir PATH` | 指定工程目录。省略时从当前目录向上逐级查找 `.project.toml`，找不到则使用当前目录。 |
-| `-B, --build-dir PATH` | 显式指定构建目录，覆盖默认构建目录（由 `.project.toml` 推导的 `build_<board>_hcpu`，无 `.project.toml` 时为 `build`；仅对 `_hcpu` 后缀免拼接，`_lcpu`/`_acpu` 请显式传 `-B` 或 `-d`；不能与工程目录相同）。目前仅在 `flash`（未传 `-d` 时）和 `run`（未传 `--build` 且未传 `-d` 时）直接生效；`run --build` 仅在标准构建目录不存在且 `-B` 目录已存在、目录名匹配 `build_<board>` 或 `build_<board>_hcpu` 时才会复用。 |
+| `-B, --build-dir PATH` | 显式指定构建目录，覆盖默认构建目录（按 `.project.toml` → `.sifli/config.toml` → `MENUCONFIG_BOARD` 推导；未带 `_hcpu`/`_lcpu`/`_acpu` 后缀时补 `_hcpu`，均未配置时为 `build`；不能与工程目录相同）。目前仅在 `flash`（未传 `-d` 时）和 `run`（未传 `--build` 且未传 `-d` 时）直接生效；`run --build` 仅在标准构建目录不存在且 `-B` 目录已存在、目录名匹配 `build_<board>` 或 `build_<board>_hcpu` 时才会复用。 |
 | `-v, --verbose` | 开启详细日志输出（预留给后续环境检查与调试输出）。 |
 | `--no-hints` | 关闭出错时的排查提示（当前仅旧工具路径读取，v2 子命令暂无差异）。 |
 | `--strict-extensions` | 外部扩展（`SIFLI_SDK_EXTRA_ACTIONS_PATH` 下的 `*_ext.py`）或工程级 `sdk_ext.py` 加载失败时直接报错退出（默认仅打印警告并跳过）。 |
@@ -35,29 +35,40 @@ sdk.py [全局选项] <子命令> [子命令选项]
 | `5` | 认证错误 |
 | `10` | 其他致命错误 |
 
-## 2. 目标板解析顺序
+## 2. 目标板解析与工作区配置
 
-对于 `menuconfig`、`build`、`build-target` 和 `export-codebase`：
+对于 `menuconfig`、`build`、`build-target` 和 `export-codebase`，按以下**严格优先级**解析（不引入额外环境变量，也不读取 `SIFLI_TEST_BINDING`）：
 
-- **目标板**：按命令行 `--board` → 环境变量 `MENUCONFIG_BOARD` → `.project.toml` 的 `board` 顺序确定。
-- **板卡搜索路径**：按命令行 `--board-search-path` / `--board_search_path` → 环境变量 `MENUCONFIG_BOARD_SEARCH_PATH` → `.project.toml` 的 `board_search_path` 顺序确定。
+- **目标板**：命令行 `--board` → 工程 `.project.toml` → 工作区 `.sifli/config.toml` → 环境变量 `MENUCONFIG_BOARD`。
+- **板卡搜索路径**：命令行 `--board-search-path` / `--board_search_path` → 工程 `.project.toml` → 工作区 `.sifli/config.toml` → 环境变量 `MENUCONFIG_BOARD_SEARCH_PATH`。
+- **Lab 配置文件**（用于按板复用物理连线）：工程 `.project.toml` 的 `lab_config` → 工作区 `.sifli/config.toml` 的 `lab_config` → 默认 `~/.sifli/lab/lab.yaml`。`lab_config` 支持绝对路径、`~/` 路径、目录（自动补 `lab.yaml`）、相对路径（分别相对工程目录或 `.sifli/`）以及纯文件名（基准目录未命中时回退 `~/.sifli/lab/<文件名>`）。
 
 以下三个命令有例外，请注意区分：
 
-- `set-target` 不读取环境变量 `MENUCONFIG_BOARD_SEARCH_PATH`。
+- `set-target` 不读取环境变量 `MENUCONFIG_BOARD_SEARCH_PATH`（`--show` 除外）。
 - `menuconfig` 允许省略目标板（例如在板卡目录下直接修改 `board.conf`）。
-- `fullclean` 只读取 `.project.toml` 中的 `board`，不接受 `--board`，也不读取环境变量。
+- `fullclean` 只读取 `.project.toml` → `.sifli/config.toml` 中的 `board`，不接受 `--board`，也不读取环境变量。
+
+> **工作区 / Worktree 隔离**：`.sifli/` 已加入仓库根 `.gitignore`。在 SDK 仓库内的任意例程目录运行 `sdk.py set-target` 会写入 `<SDK_ROOT>/.sifli/config.toml`；外部无 `.git` 工程在已设置 `SIFLI_SDK_PATH` 时回落写入 `<SDK_ROOT>/.sifli/config.toml`（未设时写入工程下 `.sifli/config.toml`），绝不会写入 `~/.sifli/config.toml`。
 
 ## 3. 各命令详解
 
-### `sdk.py set-target <BOARD>`
+### `sdk.py set-target [BOARD]`
 
-将默认目标板写入工程根目录的 `.project.toml`，后续 `build`、`menuconfig`、`flash`、`run` 均可省略板名。
+默认将目标配置写入工作区 `.sifli/config.toml`（加 `--local` 时写入工程 `.project.toml`），支持只传部分参数做局部更新。切换到不同基板名（去掉核后缀后）且未传 `--testbed` 时会自动清理旧 `testbed`，并提示保留的 `transport`/`port`/`baud` 会覆盖 `lab.yaml`。
 
 | 参数 | 含义 |
 | --- | --- |
-| `BOARD`（必填） | 目标板名，如 `sf32lb52-lcd_a128r16`。 |
-| `--board-search-path, --board_search_path TEXT` | 自定义板卡搜索路径，也会一并写入 `.project.toml`。 |
+| `BOARD`（可选） | 目标板名，如 `sf32lb52-lcd_a128r16`。 |
+| `--board-search-path, --board_search_path TEXT` | 自定义板卡搜索路径。 |
+| `--testbed TEXT` | 当 `lab.yaml` 中同型号有多块板卡时，指定使用的 testbed `id`。 |
+| `--lab-config TEXT` | 覆盖默认 `~/.sifli/lab/lab.yaml` 的路径或文件名。 |
+| `-t, -u, --transport, --protocol [uart\|jlink]` | 默认真板烧录方式。 |
+| `-p, --port TEXT` | 默认串口号（用于 UART 烧录或串口监控）。 |
+| `-b, --baud INTEGER` | 默认波特率（须为正整数）。 |
+| `--local` | 写入或清除工程级 `.project.toml`（不可与 `--show` 合用）。 |
+| `--show` | 查看当前生效的合并配置、来源文件及匹配的 Lab testbed。 |
+| `--clear` | 删除工作区 `.sifli/config.toml`（加 `--local` 时删除 `.project.toml`）。 |
 
 ### `sdk.py menuconfig`
 
@@ -65,8 +76,8 @@ sdk.py [全局选项] <子命令> [子命令选项]
 
 | 参数 | 含义 |
 | --- | --- |
-| `--board TEXT` | 目标板名；也可通过 `MENUCONFIG_BOARD` 或 `.project.toml` 提供（均可省略）。 |
-| `--board-search-path, --board_search_path TEXT` | 自定义板卡搜索路径；也可通过 `MENUCONFIG_BOARD_SEARCH_PATH` 或 `.project.toml` 提供。 |
+| `--board TEXT` | 目标板名；省略时按 `.project.toml` → `.sifli/config.toml` → `MENUCONFIG_BOARD` 回退（均可省略）。 |
+| `--board-search-path, --board_search_path TEXT` | 自定义板卡搜索路径；省略时按 `.project.toml` → `.sifli/config.toml` → `MENUCONFIG_BOARD_SEARCH_PATH` 回退。 |
 
 ### `sdk.py build`
 
@@ -74,8 +85,8 @@ sdk.py [全局选项] <子命令> [子命令选项]
 
 | 参数 | 含义 |
 | --- | --- |
-| `--board TEXT` | 目标板名；也可通过 `MENUCONFIG_BOARD` 或 `.project.toml` 提供。 |
-| `--board-search-path, --board_search_path TEXT` | 自定义板卡搜索路径；也可通过 `MENUCONFIG_BOARD_SEARCH_PATH` 或 `.project.toml` 提供。 |
+| `--board TEXT` | 目标板名；省略时按 `.project.toml` → `.sifli/config.toml` → `MENUCONFIG_BOARD` 回退。 |
+| `--board-search-path, --board_search_path TEXT` | 自定义板卡搜索路径；省略时按 `.project.toml` → `.sifli/config.toml` → `MENUCONFIG_BOARD_SEARCH_PATH` 回退。 |
 | `-j, --jobs INTEGER` | 并行编译任务数；省略或传 `0` 时使用 CPU 核心数。 |
 
 ### `sdk.py build-target <TARGET>`
@@ -91,7 +102,7 @@ sdk.py [全局选项] <子命令> [子命令选项]
 
 ### `sdk.py fullclean`
 
-删除 `.project.toml` 当前所配置板卡对应的 `build_<board>` 和 `build_<board>_*` 目录（仅删除位于工程目录内的目录）。无额外参数，需先执行 `sdk.py set-target <board>`。
+删除 `.project.toml` → `.sifli/config.toml` 当前所配置板卡对应的 `build_<board>` 和 `build_<board>_*` 目录（仅删除位于工程目录内的目录，不读取环境变量 `MENUCONFIG_BOARD`）。无额外参数，需先执行 `sdk.py set-target <board>`。
 
 ### `sdk.py export-codebase`
 
@@ -105,8 +116,9 @@ sdk.py [全局选项] <子命令> [子命令选项]
 ## 4. 示例
 
 ```powershell
-# 1. 绑定默认目标板并配置 Kconfig
+# 1. 在工作区 .sifli/config.toml 保存默认目标板并查看生效配置
 sdk.py set-target sf32lb52-lcd_a128r16
+sdk.py set-target --show
 sdk.py menuconfig
 
 # 2. 全量编译（使用 8 线程）

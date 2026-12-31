@@ -12,8 +12,8 @@ sdk.py [-C <工程目录>] ptab export [选项]
 
 | 参数 | 含义 |
 | --- | --- |
-| `--board TEXT` | 目标板名；省略时回退读取 `.project.toml`（不读取 `MENUCONFIG_BOARD`）。 |
-| `--board-search-path, --board_search_path TEXT` | 额外板卡搜索路径；省略时回退读取 `.project.toml`。 |
+| `--board TEXT` | 目标板名；省略时按 `.project.toml` → `.sifli/config.toml` 回退（不读取 `MENUCONFIG_BOARD`）。 |
+| `--board-search-path, --board_search_path TEXT` | 额外板卡搜索路径；省略时按 `.project.toml` → `.sifli/config.toml` 回退。 |
 | `-o, --output FILE` | 将最终生效的 YAML 写入指定文件；省略时输出到 stdout，overlay 摘要与校验结果始终输出到 stderr。 |
 | `-s, --strict` | 将校验警告视为错误。 |
 
@@ -29,8 +29,8 @@ sdk.py [-C <工程目录>] ptab usage [选项]
 
 | 参数 | 含义 |
 | --- | --- |
-| `--board TEXT` | 目标板名；省略时回退读取 `.project.toml`（不读取 `MENUCONFIG_BOARD`）。 |
-| `--board-search-path, --board_search_path TEXT` | 额外板卡搜索路径；省略时回退读取 `.project.toml`。 |
+| `--board TEXT` | 目标板名；省略时按 `.project.toml` → `.sifli/config.toml` 回退（不读取 `MENUCONFIG_BOARD`）。 |
+| `--board-search-path, --board_search_path TEXT` | 额外板卡搜索路径；省略时按 `.project.toml` → `.sifli/config.toml` 回退。 |
 | `-f, --format [layout\|table\|json]` | 输出格式：`layout`（默认，含字符进度条与明细表）、`table`（仅表格）或 `json`。 |
 | `-s, --strict` | 将校验警告视为错误。 |
 

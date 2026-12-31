@@ -12,8 +12,8 @@ sdk.py [-C <project_dir>] ptab export [OPTIONS]
 
 | Option | Meaning |
 | --- | --- |
-| `--board TEXT` | Target board name; falls back to `.project.toml` when omitted (does **not** read `MENUCONFIG_BOARD`). |
-| `--board-search-path, --board_search_path TEXT` | Additional board search path; falls back to `.project.toml` when omitted. |
+| `--board TEXT` | Target board name; falls back to `.project.toml` → `.sifli/config.toml` when omitted (does **not** read `MENUCONFIG_BOARD`). |
+| `--board-search-path, --board_search_path TEXT` | Additional board search path; falls back to `.project.toml` → `.sifli/config.toml` when omitted. |
 | `-o, --output FILE` | Write the effective YAML to a file; defaults to stdout while the overlay summary and validation counts go to stderr. |
 | `-s, --strict` | Treat validation warnings as errors. |
 
@@ -29,8 +29,8 @@ sdk.py [-C <project_dir>] ptab usage [OPTIONS]
 
 | Option | Meaning |
 | --- | --- |
-| `--board TEXT` | Target board name; falls back to `.project.toml` when omitted (does **not** read `MENUCONFIG_BOARD`). |
-| `--board-search-path, --board_search_path TEXT` | Additional board search path; falls back to `.project.toml` when omitted. |
+| `--board TEXT` | Target board name; falls back to `.project.toml` → `.sifli/config.toml` when omitted (does **not** read `MENUCONFIG_BOARD`). |
+| `--board-search-path, --board_search_path TEXT` | Additional board search path; falls back to `.project.toml` → `.sifli/config.toml` when omitted. |
 | `-f, --format [layout\|table\|json]` | Output format: `layout` (default, with ASCII usage bars and tables), `table` (tables only), or `json`. |
 | `-s, --strict` | Treat validation warnings as errors. |
 
