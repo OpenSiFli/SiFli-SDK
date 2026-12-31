@@ -9,13 +9,11 @@ import multiprocessing
 import os
 import shutil
 import sys
-import tomllib
 from typing import Dict
 from typing import Optional
 from typing import Tuple
 
-import tomli_w
-
+from sdk_py_actions import target_config
 from sdk_py_actions.cli.context import SdkContext
 from sdk_py_actions.cli.registry import CommandRegistry
 from sdk_py_actions.errors import UsageError
@@ -27,38 +25,11 @@ MIN_SDK_VERSION = None
 
 
 def _read_project_config(project_dir: str) -> Dict[str, Optional[str]]:
-    config_path = os.path.join(project_dir, ".project.toml")
-    config = {
-        "board": None,
-        "board_search_path": None,
-    }
-
-    if not os.path.exists(config_path):
-        return config
-
-    with open(config_path, "rb") as f:
-        data = tomllib.load(f)
-
-    config["board"] = data.get("board")
-    config["board_search_path"] = data.get("board_search_path")
-    return config
+    return target_config.read_project_config(project_dir, strict=True)
 
 
 def _write_project_config(project_dir: str, board: Optional[str], board_search_path: Optional[str]) -> None:
-    config_path = os.path.join(project_dir, ".project.toml")
-
-    config: Dict[str, object] = {}
-    if os.path.exists(config_path):
-        with open(config_path, "rb") as f:
-            config = tomllib.load(f)
-
-    if board is not None:
-        config["board"] = board
-    if board_search_path is not None:
-        config["board_search_path"] = board_search_path
-
-    with open(config_path, "wb") as f:
-        tomli_w.dump(config, f)
+    target_config.write_project_config(project_dir, board=board, board_search_path=board_search_path)
 
 
 def resolve_board_options(

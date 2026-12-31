@@ -7,12 +7,12 @@ import json
 import math
 import os
 import sys
-import tomllib
 from typing import Any, Dict, List, Optional, Tuple
 
 import click
 import yaml
 
+from sdk_py_actions import target_config
 from sdk_py_actions.cli.context import SdkContext
 from sdk_py_actions.cli.registry import CommandRegistry
 from sdk_py_actions.errors import FatalError
@@ -26,23 +26,7 @@ _PTAB_USAGE_SCHEMA_VERSION = 1
 
 
 def _read_project_config(project_dir: str) -> Dict[str, Optional[str]]:
-    config_path = os.path.join(project_dir, '.project.toml')
-    config = {
-        'board': None,
-        'board_search_path': None,
-    }
-    if not os.path.exists(config_path):
-        return config
-
-    try:
-        with open(config_path, 'rb') as f:
-            data = tomllib.load(f)
-    except Exception as e:
-        raise FatalError(f'Failed to read .project.toml: {e}')
-
-    config['board'] = data.get('board')
-    config['board_search_path'] = data.get('board_search_path')
-    return config
+    return target_config.read_project_config(project_dir, strict=True)
 
 
 def _resolve_board_options(

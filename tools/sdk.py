@@ -19,7 +19,6 @@ import os.path
 import shlex
 import subprocess
 import sys
-import tomllib
 import traceback
 from dataclasses import dataclass
 from dataclasses import field
@@ -223,25 +222,9 @@ def _discover_project_dir(start_dir: str) -> str:
 
 
 def _infer_default_build_dir(project_dir: str) -> str:
-    config_path = os.path.join(project_dir, ".project.toml")
-    default_build_dir = os.path.join(project_dir, "build")
-    if not os.path.exists(config_path):
-        return default_build_dir
+    from sdk_py_actions import target_config
 
-    try:
-        with open(config_path, "rb") as f:
-            config = tomllib.load(f)
-    except Exception:
-        return default_build_dir
-
-    board = config.get("board")
-    if isinstance(board, str):
-        board = board.strip()
-        if board:
-            board_dir = board if board.endswith("_hcpu") else f"{board}_hcpu"
-            return os.path.join(project_dir, f"build_{board_dir}")
-
-    return default_build_dir
+    return target_config.infer_default_build_dir(project_dir)
 
 
 def _init_environment(project_dir: str) -> None:
