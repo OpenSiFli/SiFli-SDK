@@ -8,25 +8,19 @@ SiFli SDK is an embedded firmware development framework built on RT-Thread RTOS,
 
 ## Environment Setup
 
-`export.ps1` / `export.sh` must be loaded into the current shell. It initializes the build toolchain, selects the SDK Python environment (`tools/locks/default/uv.lock`), and puts its interpreter on `PATH`. Run **any** SDK Python entry point (`sdk.py`, `tools/**/*.py`, the test harness) inside that environment because the system Python lacks `pyyaml`, `pytest`, `pyserial` and `jsonschema`.
+`export.ps1` / `export.sh` must be loaded into the current shell. It initializes the build toolchain, selects the SDK Python environment (`tools/locks/default/uv.lock`), and puts its interpreter on `PATH`. Run **any** SDK Python entry point (`sdk.py`, `tools/**/*.py`, the test harness) inside that environment because the system Python lacks `pyyaml`, `pytest`, `pyserial` and `jsonschema`. To add SDK Python dependencies, use `sdk.py python-deps add` (see `docs/source/en/app_development/sdk_cli/python_deps.md`) rather than editing `tools/locks/*/uv.lock` by hand.
 
 ### Windows PowerShell
 
 ```powershell
-. .\export.ps1        # dot-source, so the environment persists in this shell
+.\export.ps1          # do not dot-source: sets process $Env:* and global:sdk.py; exit in script would close caller shell
 ```
 
-Use PowerShell on Windows even when your shell is Git Bash / MSYS: the generated helper writes `PATH` in Windows form (backslashes, `;`), so `python` and `tail` do not resolve in a POSIX shell. A PowerShell started from Git Bash inherits `MSYSTEM`, which `sdk.py` rejects; clear it with `Remove-Item Env:MSYSTEM` before running it.
-
-### Windows: running from a Bash tool (Git Bash)
-
-When the shell is Git Bash on Windows, start PowerShell from Bash and dot-source `export.ps1` in the same invocation. Do **not** `source ./export.sh` in Git Bash (Windows-form `PATH` breaks `python` and `tail`), and do **not** call `tools/locks/default/.venv/Scripts/python.exe` (it bypasses the profile lock `~/.sifli/envs/<profile>/<hash>`, `SIFLI_SDK`, and toolchain `PATH`).
+From Git Bash / MSYS, invoke PowerShell instead of `source ./export.sh` (Windows-form `PATH` breaks `python` and `tail`) or calling `tools/locks/default/.venv/Scripts/python.exe` (bypasses the profile lock `~/.sifli/envs/<profile>/<hash>`, `SIFLI_SDK`, and toolchain `PATH`). Clear inherited `MSYSTEM` (`Remove-Item Env:MSYSTEM -ErrorAction SilentlyContinue`) before `sdk.py`, keep the SDK path in single quotes, and escape `\$` for outer Bash double quotes:
 
 ```bash
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "cd 'E:\path\to\SiFli-SDK'; . .\export.ps1 > \$null; python -m unittest discover -s tools/lab/agent/tests -p 'test_*.py'"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "cd 'E:\path\to\SiFli-SDK'; .\export.ps1 > \$null; if (-not \$?) { exit 1 }; python -m unittest discover -s tools/lab/agent/tests -p 'test_*.py'"
 ```
-
-Keep the SDK path in single quotes and escape `\$` for the outer Bash double quotes. When running `sdk.py`, clear `MSYSTEM` first (`Remove-Item Env:MSYSTEM -ErrorAction SilentlyContinue`).
 
 ### Linux/macOS
 
@@ -37,6 +31,8 @@ source ./export.sh
 ## Build System
 
 The build system uses **SCons** with **Kconfig** for configuration. All builds must run inside the initialized environment above.
+
+`sdk.py` is the unified CLI for build, flash, run (board/QEMU), debug, instruments (`ppk`/`la`), partition tables (`ptab`/`ftab-dump`), board scaffolding (`new-board`), and crash dumps; see [sdk_cli/index.md](docs/source/en/app_development/sdk_cli/index.md) or `sdk.py --help`. Global options (`-C <project_dir>`, `-B <build_dir>`) must precede the subcommand; pass `--board`/`-d` directly instead of mutating workspace `.sifli/config.toml` via `set-target` unless the user asks.
 
 ### Building and Configuring
 

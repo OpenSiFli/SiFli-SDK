@@ -95,8 +95,8 @@ sdk.py test run  -T example/get-started/hello_world -p <platform>
 
 ### 4. 构建固件
 
-按 `skills/sifli-build-win/SKILL.md`：PowerShell + `export.ps1`，然后
-`scons --board=<board> -j8`。`sdk.py test run` 内部就是这么调的。
+按 `skills/sifli-build-run/SKILL.md`：PowerShell + `export.ps1`，然后
+`sdk.py build --board=<board>`（或 `scons --board=<board> -j8`）。`sdk.py test run` 内部就是这么调的。
 
 ---
 

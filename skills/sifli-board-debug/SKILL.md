@@ -17,10 +17,10 @@ and traps, and does not restate them.
 ## 1. Find the wiring first
 
 - `sdk.py debug ports` lists serial ports on this machine.
-- `sdk.py debug binding --file <runner.yaml>` shows each testbed's console
+- `sdk.py debug binding --file <lab.yaml>` shows each testbed's console
   port and baud (`--open` checks the port can be opened).
-- Local bench config lives in the bench's runner/binding file (on this
-  machine `~/.sifli/lab/runner.yaml`): console port/baud, `flash.method`,
+- Local bench config lives in the lab/binding file (default
+  `~/.sifli/lab/lab.yaml`): console port/baud, `flash.method`,
   `reset.method`, and any `jlink` block.
 - When a Lab Agent owns the bench, prefer `--agent-url`; it owns the port and
   the debug lease. Never hardcode COM port, baud or pin numbers.
@@ -33,7 +33,7 @@ and traps, and does not restate them.
 | --- | --- |
 | Capture a console | `sdk.py debug console <PORT> --baud <baud> --no-dtr --no-rts --timestamp --out <file> --seconds <n>` |
 | Send shell commands | same command with `--send "..."` (`--delay` is time-based, not output-triggered) |
-| Flash | build with `sdk.py build --board=<board>`, then follow the bench's `flash.method`: `sdk.py flash -p <PORT>` (UART) or `sdk.py flash --protocol jlink` (J-Link) |
+| Flash | build with `sdk.py build --board=<board>`, then follow the bench's `flash.method`: `sdk.py flash -t uart -p <PORT>` (UART) or `sdk.py flash -t jlink` (J-Link) |
 | Inspect via J-Link | `sdk.py debug probe` (section 3) |
 | Long capture | run the console command in the background, then filter/summarize its output file |
 
@@ -43,11 +43,14 @@ the binding supplies the baud and those options are refused.
 `sdk.py flash` is also local-only; when a Lab Agent owns the bench, flash
 through the agent's workflow (for example `sdk.py test run`) instead of passing
 a local port.
-Debug console/probe commands keep their lease after exit; release it with
+Debug console/probe commands keep their lease after exit (`sdk.py ppk` and
+`sdk.py la` share the same `~/.sifli/debug-leases.json`; see
+`sifli-instruments`); release it with
 `sdk.py debug release --agent-url <URL> --testbed-id <ID>` before handing the
 bench to a test run.
-Command details: `debug.md` (`debug console`, `debug probe`) and
-`sdk.py flash --help`.
+Command details: `debug.md` (`debug console`, `debug probe`),
+`docs/source/en/app_development/sdk_cli/flash.md`,
+`docs/source/en/app_development/sdk_cli/run.md`, and `sdk.py flash --help`.
 
 ## 3. J-Link probe
 
@@ -77,7 +80,8 @@ Command details: `debug.md` (`debug console`, `debug probe`) and
   `Failed to download stub: Timeout("receiving UART frame")`, UART RX does not
   wake the app, and J-Link (`sdk.py debug probe --connect` / `--reset`) also
   cannot attach to or reset the target. Stop retrying and ask the user to reset
-  or power-cycle the board, then flash or connect the probe.
+  or power-cycle the board (if powered by a PPK2, `sdk.py ppk cycle` can do
+  this; see `sifli-instruments`), then flash or connect the probe.
 - **ROM_LOG is replayed by the app.** Bootloader/ROM log lines only reach the
   console after the app initializes its console. Complete silence after a
   flash usually means the app hangs early (for example in board init), not
@@ -85,7 +89,7 @@ Command details: `debug.md` (`debug console`, `debug probe`) and
 - **DTR/RTS defaults are not neutral.** Pass `--no-dtr --no-rts` (local only)
   to `sdk.py debug console`; some USB-UART bridges hold the target in reset or
   boot mode while the lines are asserted.
-- **Console baud** comes from the binding/runner config; do not guess.
+- **Console baud** comes from the lab/binding config (`lab.yaml`); do not guess.
 - **Port held by `Sifli_Trace` (Windows).** Do not kill `Sifli_Trace.exe` to
   free a local COM port; it supports releasing and reopening a single port over
   its local UDP control socket. See `tools/SifliTrace/doc/SiFli_Trace_UM_EN.md`
