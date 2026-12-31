@@ -55,7 +55,7 @@ Three commands differ:
 
 ### `sdk.py set-target [BOARD]`
 
-Save target configuration to workspace `.sifli/config.toml` by default (or project `.project.toml` with `--local`), supporting partial updates. Switching to a different base board (ignoring core suffix) without `--testbed` clears any stale `testbed` ID and notes any retained `transport`/`port`/`baud` values that override `lab.yaml`.
+Save target configuration to workspace `.sifli/config.toml` by default (or project `.project.toml` with `--local`), supporting partial updates. Switching to a different base board (ignoring core suffix) automatically clears stale `testbed`, `transport`, `port`, and `baud` (unless explicitly provided in the same command), while keeping `board_search_path` and `lab_config`.
 
 | Argument / Option | Meaning |
 | --- | --- |

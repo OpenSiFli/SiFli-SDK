@@ -181,8 +181,7 @@ def set_target_callback(
             "or pass --show / --clear."
         )
 
-    remove_keys = ()
-    retained_hw: list[str] = []
+    remove_keys: tuple[str, ...] = ()
     if board is not None:
         existing = target_config.read_toml_file(config_path, strict=True)
         old_board = existing.get("board")
@@ -192,11 +191,11 @@ def set_target_callback(
             and target_config.normalize_board_base(old_board) != target_config.normalize_board_base(board)
         )
         if board_changed:
-            if testbed is None and "testbed" in existing:
-                remove_keys = ("testbed",)
-            for hw_key in ("transport", "port", "baud"):
-                if hw_key in existing and hw_key not in updates:
-                    retained_hw.append(hw_key)
+            remove_keys = tuple(
+                key
+                for key in ("testbed", "transport", "port", "baud")
+                if key in existing and key not in updates
+            )
 
     target_config.save_target_config(config_path, updates, remove_keys=remove_keys)
     print(f"Saved {scope_label} target config: {config_path}")
@@ -204,10 +203,6 @@ def set_target_callback(
         print(f"  {key} = {value}")
     if remove_keys:
         print(f"  (cleared stale {', '.join(remove_keys)})")
-    if retained_hw:
-        print(
-            f"  (note: retained {', '.join(retained_hw)}, which override lab.yaml until updated or cleared)"
-        )
 
 
 def menuconfig_callback(

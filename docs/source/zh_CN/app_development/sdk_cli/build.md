@@ -55,7 +55,7 @@ sdk.py [全局选项] <子命令> [子命令选项]
 
 ### `sdk.py set-target [BOARD]`
 
-默认将目标配置写入工作区 `.sifli/config.toml`（加 `--local` 时写入工程 `.project.toml`），支持只传部分参数做局部更新。切换到不同基板名（去掉核后缀后）且未传 `--testbed` 时会自动清理旧 `testbed`，并提示保留的 `transport`/`port`/`baud` 会覆盖 `lab.yaml`。
+默认将目标配置写入工作区 `.sifli/config.toml`（加 `--local` 时写入工程 `.project.toml`），支持只传部分参数做局部更新。切换到不同基板名（去掉核后缀后）时，会自动清理旧的 `testbed`、`transport`、`port` 和 `baud`（同条命令显式传入的字段除外），同时保留 `board_search_path` 和 `lab_config`。
 
 | 参数 | 含义 |
 | --- | --- |

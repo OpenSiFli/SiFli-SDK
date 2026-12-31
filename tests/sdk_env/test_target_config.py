@@ -223,34 +223,95 @@ class TargetConfigTests(unittest.TestCase):
             default_dir,
         )
 
-    def test_set_target_workspace_default_partial_update_and_clear_stale_testbed(self) -> None:
+    def test_set_target_workspace_default_partial_update_and_clear_stale_board_settings(self) -> None:
         ctx = _make_ctx(self.project_dir, self.env)
         cli = _build_core_cli(ctx)
         ws_path = os.path.join(self.sdk_root, ".sifli", "config.toml")
 
         res = CliRunner().invoke(
             cli,
-            ["set-target", "board_a", "--testbed", "board_a_01", "-t", "uart", "-p", "COM8", "-b", "921600"],
+            [
+                "set-target",
+                "board_a",
+                "--board-search-path",
+                "custom_boards",
+                "--lab-config",
+                "lab.yaml",
+                "--testbed",
+                "board_a_01",
+                "-t",
+                "uart",
+                "-p",
+                "COM8",
+                "-b",
+                "921600",
+            ],
         )
         self.assertEqual(res.exit_code, 0, res.output)
         self.assertTrue(os.path.isfile(ws_path))
         self.assertFalse(os.path.exists(os.path.join(self.project_dir, ".project.toml")))
 
-        # Partial update keeps board and testbed
+        # Inject a custom unknown key to verify non-board keys are preserved
+        with open(ws_path, "a", encoding="utf-8") as f:
+            f.write('custom_note = "keep-me"\n')
+
+        # Partial update keeps board, testbed, and other settings
         res = CliRunner().invoke(cli, ["set-target", "-p", "COM9"])
         self.assertEqual(res.exit_code, 0, res.output)
         cfg = target_config.load_target_config(self.project_dir, self.env)
         self.assertEqual(cfg.board, "board_a")
         self.assertEqual(cfg.testbed, "board_a_01")
+        self.assertEqual(cfg.transport, "uart")
         self.assertEqual(cfg.port, "COM9")
         self.assertEqual(cfg.baud, 921600)
 
-        # Switching board without --testbed clears stale testbed
+        # Switching core suffix only (same base board) retains board-scoped settings
+        res = CliRunner().invoke(cli, ["set-target", "board_a_lcpu"])
+        self.assertEqual(res.exit_code, 0, res.output)
+        self.assertNotIn("cleared stale", res.output)
+        cfg = target_config.load_target_config(self.project_dir, self.env)
+        self.assertEqual(cfg.board, "board_a_lcpu")
+        self.assertEqual(cfg.testbed, "board_a_01")
+        self.assertEqual(cfg.transport, "uart")
+        self.assertEqual(cfg.port, "COM9")
+        self.assertEqual(cfg.baud, 921600)
+
+        # Switching base board clears all stale board-scoped settings, keeping workspace keys
         res = CliRunner().invoke(cli, ["set-target", "board_b"])
         self.assertEqual(res.exit_code, 0, res.output)
+        self.assertIn("(cleared stale testbed, transport, port, baud)", res.output)
+        self.assertNotIn("retained", res.output)
         cfg = target_config.load_target_config(self.project_dir, self.env)
         self.assertEqual(cfg.board, "board_b")
+        self.assertEqual(cfg.board_search_path, "custom_boards")
+        self.assertEqual(cfg.lab_config, "lab.yaml")
         self.assertIsNone(cfg.testbed)
+        self.assertIsNone(cfg.transport)
+        self.assertIsNone(cfg.port)
+        self.assertIsNone(cfg.baud)
+        raw = target_config.read_toml_file(ws_path, strict=True)
+        self.assertEqual(raw.get("custom_note"), "keep-me")
+        for key in ("testbed", "transport", "port", "baud"):
+            self.assertNotIn(key, raw)
+
+        # Set board-scoped keys again, then switch base board with explicit -t override
+        res = CliRunner().invoke(
+            cli,
+            ["set-target", "--testbed", "board_b_01", "-t", "uart", "-p", "COM10", "-b", "1000000"],
+        )
+        self.assertEqual(res.exit_code, 0, res.output)
+        res = CliRunner().invoke(cli, ["set-target", "board_c", "-t", "jlink"])
+        self.assertEqual(res.exit_code, 0, res.output)
+        self.assertIn("(cleared stale testbed, port, baud)", res.output)
+        cfg = target_config.load_target_config(self.project_dir, self.env)
+        self.assertEqual(cfg.board, "board_c")
+        self.assertEqual(cfg.transport, "jlink")
+        self.assertIsNone(cfg.testbed)
+        self.assertIsNone(cfg.port)
+        self.assertIsNone(cfg.baud)
+        raw = target_config.read_toml_file(ws_path, strict=True)
+        for key in ("testbed", "port", "baud"):
+            self.assertNotIn(key, raw)
 
         # --clear removes workspace config
         res = CliRunner().invoke(cli, ["set-target", "--clear"])
