@@ -130,7 +130,9 @@ def _validate_mode_options(
 ) -> None:
     if mode in ("qemu", "qemu_system"):
         if protocol is not None:
-            raise UsageError(f"--protocol/-u is only valid for real board runs, not {mode}")
+            raise UsageError(
+                f"--transport/-t (--protocol/-u) is only valid for real board runs, not {mode}"
+            )
         if port is not None:
             raise UsageError(f"--port/-p is only valid for real board runs, not {mode}")
         if baud is not None:
@@ -580,8 +582,8 @@ def register(registry: CommandRegistry) -> None:
                 "default": None,
             },
             {
-                "names": ["-u", "--protocol"],
-                "help": "Flash protocol for real board runs (default: uart).",
+                "names": ["-t", "--transport", "-u", "--protocol", "protocol"],
+                "help": "Flash transport for real board runs (default: uart). Aliases: -u, --protocol.",
                 "type": click.Choice(["uart", "jlink"], case_sensitive=False),
                 "default": None,
             },

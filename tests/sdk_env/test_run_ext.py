@@ -118,8 +118,7 @@ class RunExtTests(unittest.TestCase):
             "--jobs",
             "--board-search-path",
             "--board_search_path",
-            "-u",
-            "--protocol",
+            "-t, -u, --transport, --protocol",
             "-p",
             "--port",
             "-b",
@@ -140,6 +139,27 @@ class RunExtTests(unittest.TestCase):
             result = CliRunner().invoke(cli, ["run", "--board", "sf32lb52-lcd_a128r16", "-u", "jlink"])
         self.assertEqual(result.exit_code, 0, result.output)
         flash_jlink.assert_called_once_with(ctx, build_dir=build_dir)
+
+    def test_cli_transport_short_and_long_aliases(self) -> None:
+        build_dir = self._make_build_dir("build_sf32lb52-lcd_a128r16_hcpu")
+        ctx = _make_ctx(self.project_dir, os.path.join(self.project_dir, "build"))
+        cli = _build_cli(ctx)
+        for flag in ("-t", "--transport", "-u", "--protocol"):
+            with (
+                self.subTest(flag=flag),
+                mock.patch("sdk_py_actions.flash_ext.flash_jlink") as flash_jlink,
+            ):
+                result = CliRunner().invoke(
+                    cli, ["run", "--board", "sf32lb52-lcd_a128r16", flag, "jlink"]
+                )
+                self.assertEqual(result.exit_code, 0, result.output)
+                flash_jlink.assert_called_once_with(ctx, build_dir=build_dir)
+        rejected = CliRunner().invoke(
+            cli, ["run", "--board", "sf32lb52-lcd_a128r16", "--qemu", "-t", "jlink"]
+        )
+        self.assertNotEqual(rejected.exit_code, 0)
+        self.assertIsInstance(rejected.exception, UsageError)
+        self.assertIn("--transport/-t", str(rejected.exception))
 
     # -- Target resolution ---------------------------------------------------
 

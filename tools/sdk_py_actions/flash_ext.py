@@ -177,14 +177,14 @@ def register(registry: CommandRegistry) -> None:
         help="Flash firmware to device.",
         options=[
             {
-                "names": ["-u", "--protocol"],
-                "help": "Flash protocol. Default is uart.",
+                "names": ["-t", "--transport", "-u", "--protocol", "protocol"],
+                "help": "Flash transport (default: uart). Aliases: -u, --protocol.",
                 "type": click.Choice(["uart", "jlink"], case_sensitive=False),
                 "default": "uart",
             },
             {
                 "names": ["-p", "--port"],
-                "help": "Serial port for UART flash (e.g. COM3, /dev/ttyUSB0). Required when protocol is uart.",
+                "help": "Serial port for UART flash (e.g. COM3, /dev/ttyUSB0). Required when transport is uart.",
                 "type": str,
                 "default": None,
             },
