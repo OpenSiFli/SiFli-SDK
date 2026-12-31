@@ -46,6 +46,7 @@ from lab.runner.backends.qemu_system import ensure_machine_supported  # noqa: E4
 from lab.runner.errors import BackendError  # noqa: E402
 from sdk_py_actions import core_ext  # noqa: E402
 from sdk_py_actions import flash_ext  # noqa: E402
+from sdk_py_actions import target_config  # noqa: E402
 from sdk_py_actions.cli.context import SdkContext  # noqa: E402
 from sdk_py_actions.cli.registry import CommandRegistry  # noqa: E402
 from sdk_py_actions.errors import CommandExecutionError  # noqa: E402
@@ -57,8 +58,7 @@ EXTENSION_VERSION = "1.0.0"
 EXTENSION_API_VERSION = 2
 MIN_SDK_VERSION = None
 
-DEFAULT_BAUD = 1000000
-_CORE_SUFFIXES = ("_hcpu", "_lcpu", "_acpu")
+_CORE_SUFFIXES = target_config.CORE_SUFFIXES
 _BUILD_PREFIX = "build_"
 
 
@@ -157,13 +157,45 @@ def _validate_mode_options(
     if baud is not None and baud <= 0:
         raise UsageError("--baud/-b must be a positive integer")
 
-    effective_protocol = (protocol or "uart").lower()
-    if effective_protocol not in ("uart", "jlink"):
-        raise UsageError(f"Unsupported protocol: {protocol}")
-    if effective_protocol == "uart" and not port:
+
+def _resolve_board_hardware(
+    sdk_ctx: SdkContext,
+    *,
+    device: Optional[str],
+    board_name: Optional[str],
+    protocol: Optional[str],
+    port: Optional[str],
+    baud: Optional[int],
+    monitor: bool,
+) -> target_config.ResolvedBoardHardware:
+    cfg = target_config.load_target_config(sdk_ctx.project_dir, sdk_ctx.env, strict=True)
+    effective_board = board_name or cfg.board
+    switched_board = (
+        cfg.board is not None
+        and effective_board is not None
+        and target_config.normalize_board_base(effective_board)
+        != target_config.normalize_board_base(cfg.board)
+    )
+    hw = target_config.resolve_hardware(
+        sdk_ctx.project_dir,
+        sdk_ctx.env,
+        board_name=effective_board,
+        switched_board=switched_board,
+        transport=protocol,
+        port=port,
+        baud=baud,
+        cfg=cfg,
+        check_console_port=monitor,
+    )
+    if hw.transport not in ("uart", "jlink"):
+        raise UsageError(f"Unsupported protocol: {hw.transport}")
+    if hw.transport == "uart" and not hw.flash_port:
         raise UsageError("--port/-p is required when protocol is uart")
-    if effective_protocol == "jlink" and monitor and not port:
-        raise UsageError("--port/-p is required when using --monitor/-m with jlink")
+    if monitor and not hw.console_port:
+        raise UsageError(
+            "--port/-p (or console.port in lab.yaml) is required when using --monitor/-m"
+        )
+    return hw
 
 
 def _extra_qemu_args(qemu_arg: Sequence[str]) -> List[str]:
@@ -192,6 +224,8 @@ def _resolve_build_target(
     project_dir: str,
     device: Optional[str],
     board_search_path: Optional[str],
+    *,
+    env: Optional[dict] = None,
 ) -> Tuple[str, Optional[str]]:
     if device is not None:
         cleaned = device.strip()
@@ -217,6 +251,7 @@ def _resolve_build_target(
             board=board_name,
             board_search_path=board_search_path,
             require_board=True,
+            env=env,
         )
         return board_name, resolved_search_path
 
@@ -225,6 +260,7 @@ def _resolve_build_target(
         board=None,
         board_search_path=board_search_path,
         require_board=True,
+        env=env,
     )
     if not board_name:
         raise UsageError(
@@ -270,7 +306,7 @@ def _resolve_existing_target(
         raise SdkEnvironmentError(
             f'Configured build directory does not exist: "{candidate}". '
             "Please run build first, pass --build, use sdk.py set-target to "
-            "update .project.toml board, or pass -B/--build-dir or -d/--board."
+            "update the target board, or pass -B/--build-dir or -d/--board."
         )
 
     board_name = _board_name_from_build_dir(candidate)
@@ -280,6 +316,7 @@ def _resolve_existing_target(
             board=None,
             board_search_path=None,
             require_board=False,
+            env=sdk_ctx.env,
         )
     return board_name, candidate
 
@@ -325,28 +362,29 @@ def _run_board(
     build_dir: str,
     *,
     protocol: Optional[str],
-    port: Optional[str],
-    baud: Optional[int],
+    flash_port: Optional[str],
+    flash_baud: int,
+    console_port: Optional[str],
+    console_baud: int,
     monitor: bool,
 ) -> None:
     effective_protocol = (protocol or "uart").lower()
-    effective_baud = DEFAULT_BAUD if baud is None else baud
     if effective_protocol == "uart":
-        assert port is not None
+        assert flash_port is not None
         flash_ext.flash_uart(
             sdk_ctx,
             build_dir=build_dir,
-            port=port,
-            baud=effective_baud,
+            port=flash_port,
+            baud=flash_baud,
         )
     else:
         flash_ext.flash_jlink(sdk_ctx, build_dir=build_dir)
 
     if monitor:
-        assert port is not None
-        normalized_port = flash_ext.normalize_uart_port(port)
+        assert console_port is not None
+        normalized_port = flash_ext.normalize_uart_port(console_port)
         click.echo(
-            f"Opening serial monitor on {normalized_port} at {effective_baud} baud "
+            f"Opening serial monitor on {normalized_port} at {console_baud} baud "
             "(press Ctrl+] to exit)..."
         )
         # Hold DTR/RTS inactive so CH343P-style single-USB boards do not reset
@@ -357,7 +395,7 @@ def _run_board(
                 "-m",
                 "serial.tools.miniterm",
                 normalized_port,
-                str(effective_baud),
+                str(console_baud),
                 "--dtr",
                 "0",
                 "--rts",
@@ -472,7 +510,7 @@ def run_callback(
 
     if build:
         board_name, resolved_search_path = _resolve_build_target(
-            sdk_ctx.project_dir, device, board_search_path
+            sdk_ctx.project_dir, device, board_search_path, env=sdk_ctx.env
         )
         # Validate mode-specific flags before spending time compiling.
         pre_mode = _determine_mode(board_name, None, qemu)
@@ -486,6 +524,16 @@ def run_callback(
             display=display,
             qemu_arg=qemu_arg,
         )
+        if pre_mode == "board":
+            _resolve_board_hardware(
+                sdk_ctx,
+                device=device,
+                board_name=board_name,
+                protocol=protocol,
+                port=port,
+                baud=baud,
+                monitor=monitor,
+            )
         sdk_ctx.runner.run(
             core_ext.build_command(board_name, resolved_search_path, jobs, target=None),
             cwd=sdk_ctx.project_dir,
@@ -530,12 +578,23 @@ def run_callback(
             qemu_arg=qemu_arg,
         )
     else:
-        _run_board(
+        hw = _resolve_board_hardware(
             sdk_ctx,
-            build_dir,
+            device=device,
+            board_name=board_name,
             protocol=protocol,
             port=port,
             baud=baud,
+            monitor=monitor,
+        )
+        _run_board(
+            sdk_ctx,
+            build_dir,
+            protocol=hw.transport,
+            flash_port=hw.flash_port,
+            flash_baud=hw.flash_baud,
+            console_port=hw.console_port,
+            console_baud=hw.console_baud,
             monitor=monitor,
         )
 
@@ -576,26 +635,25 @@ def register(registry: CommandRegistry) -> None:
             },
             {
                 "names": ["--board-search-path", "--board_search_path"],
-                "help": "Board search path for --build.",
-                "envvar": "MENUCONFIG_BOARD_SEARCH_PATH",
+                "help": "Board search path for --build. Fallback order: .project.toml, .sifli/config.toml, MENUCONFIG_BOARD_SEARCH_PATH.",
                 "type": str,
                 "default": None,
             },
             {
                 "names": ["-t", "--transport", "-u", "--protocol", "protocol"],
-                "help": "Flash transport for real board runs (default: uart). Aliases: -u, --protocol.",
+                "help": "Flash transport for real board runs (default: from target/lab config, else uart). Aliases: -u, --protocol.",
                 "type": click.Choice(["uart", "jlink"], case_sensitive=False),
                 "default": None,
             },
             {
                 "names": ["-p", "--port"],
-                "help": "Serial port for UART flash or --monitor on real boards.",
+                "help": "Serial port for UART flash or --monitor on real boards. Defaults to target/lab config.",
                 "type": str,
                 "default": None,
             },
             {
                 "names": ["-b", "--baud"],
-                "help": "Baud rate for UART flash and --monitor (default: 1000000).",
+                "help": "Baud rate for UART flash and --monitor (default: from target/lab config, else 1000000).",
                 "type": int,
                 "default": None,
             },

@@ -33,13 +33,22 @@ def _resolve_board_options(
     project_dir: str,
     board: Optional[str],
     board_search_path: Optional[str],
+    *,
+    env: Optional[Dict[str, str]] = None,
 ) -> Tuple[str, Optional[str]]:
     if not board or board_search_path is None:
-        config = _read_project_config(project_dir)
+        resolved_board, resolved_search = target_config.resolve_board_options(
+            project_dir,
+            board=board,
+            board_search_path=board_search_path,
+            env=env,
+            require_board=False,
+            allow_env=False,
+        )
         if not board:
-            board = config.get('board')
+            board = resolved_board
         if board_search_path is None:
-            board_search_path = config.get('board_search_path')
+            board_search_path = resolved_search
 
     if not board:
         raise FatalError('Board name is required. Use "--board" or run "sdk.py set-target" first.')
@@ -75,7 +84,12 @@ def _resolve_ptab_context(
 ) -> Dict[str, Any]:
     sdk_root = _get_sdk_root(sdk_ctx)
     project_dir = os.path.realpath(sdk_ctx.project_dir)
-    board, board_search_path = _resolve_board_options(project_dir, board, board_search_path)
+    board, board_search_path = _resolve_board_options(
+        project_dir,
+        board,
+        board_search_path,
+        env=getattr(sdk_ctx, 'env', None),
+    )
 
     ptab_module = _load_ptab_module(sdk_root)
     board = ptab_module.normalize_board_name(board)
@@ -828,7 +842,7 @@ def _board_options() -> List[Dict[str, Any]]:
     return [
         {
             'names': ['--board'],
-            'help': 'Board name. Falls back to .project.toml when omitted.',
+            'help': 'Board name. Falls back to .project.toml, then .sifli/config.toml when omitted.',
             'default': None,
         },
         {

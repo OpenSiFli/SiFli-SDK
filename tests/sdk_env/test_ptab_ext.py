@@ -297,6 +297,35 @@ class PtabExtTests(unittest.TestCase):
         self.assertIn("Region Summary", table_output.getvalue())
         self.assertIn("Partition Usage", table_output.getvalue())
 
+    def test_resolve_board_options_uses_workspace_config_and_ignores_env(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sdk_root = os.path.realpath(os.path.join(tmp, "sdk"))
+            project_dir = os.path.realpath(os.path.join(sdk_root, "example", "demo", "project"))
+            ws_dir = os.path.join(sdk_root, ".sifli")
+            os.makedirs(project_dir, exist_ok=True)
+            os.makedirs(ws_dir, exist_ok=True)
+            with open(os.path.join(ws_dir, "config.toml"), "w", encoding="utf-8") as handle:
+                handle.write('board = "ws_board"\n')
+
+            board, _search = ptab_ext._resolve_board_options(
+                project_dir,
+                None,
+                None,
+                env={"SIFLI_SDK_PATH": sdk_root, "MENUCONFIG_BOARD": "env_board"},
+            )
+            self.assertEqual(board, "ws_board")
+
+            os.unlink(os.path.join(ws_dir, "config.toml"))
+            with self.assertRaises(ptab_ext.FatalError):
+                ptab_ext._resolve_board_options(
+                    project_dir,
+                    None,
+                    None,
+                    env={"SIFLI_SDK_PATH": sdk_root, "MENUCONFIG_BOARD": "env_board"},
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

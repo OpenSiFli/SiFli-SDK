@@ -12,16 +12,25 @@ from typing import Optional
 
 import click
 
+from sdk_py_actions import target_config
 from sdk_py_actions.cli.context import SdkContext
 from sdk_py_actions.cli.registry import CommandRegistry
 from sdk_py_actions.errors import EnvironmentError as SdkEnvironmentError
 from sdk_py_actions.errors import UsageError
 
 EXTENSION_ID = "flash"
-EXTENSION_VERSION = "2.1.0"
+EXTENSION_VERSION = "2.2.0"
 EXTENSION_API_VERSION = 2
 MIN_SDK_VERSION = None
-_CORE_SUFFIXES = ("_hcpu", "_lcpu", "_acpu")
+_CORE_SUFFIXES = target_config.CORE_SUFFIXES
+_BUILD_PREFIX = "build_"
+
+
+def _board_name_from_build_dir(build_dir: str) -> Optional[str]:
+    base = os.path.basename(os.path.normpath(build_dir))
+    if base.startswith(_BUILD_PREFIX) and len(base) > len(_BUILD_PREFIX):
+        return base[len(_BUILD_PREFIX) :]
+    return None
 
 
 def _resolve_build_dir(sdk_ctx: SdkContext, device: Optional[str]) -> str:
@@ -60,7 +69,7 @@ def _resolve_build_dir(sdk_ctx: SdkContext, device: Optional[str]) -> str:
 
     raise SdkEnvironmentError(
         f'Configured build directory does not exist: "{candidate}". '
-        "Please run build first, use sdk.py set-target to update .project.toml board, "
+        "Please run build first, use sdk.py set-target to update the target board, "
         "or pass -B/--build-dir or --device/-d explicitly."
     )
 
@@ -155,25 +164,51 @@ def flash_jlink(sdk_ctx: SdkContext, build_dir: str) -> None:
 
 def flash_callback(
     sdk_ctx: SdkContext,
-    protocol: str = "uart",
+    protocol: Optional[str] = None,
     port: Optional[str] = None,
-    baud: int = 1000000,
+    baud: Optional[int] = None,
     device: Optional[str] = None,
 ) -> None:
-    selected_protocol = protocol.lower()
+    if baud is not None and baud <= 0:
+        raise UsageError("--baud/-b must be a positive integer")
+
+    build_dir = _resolve_build_dir(sdk_ctx, device=device)
+    cfg = target_config.load_target_config(sdk_ctx.project_dir, sdk_ctx.env, strict=True)
+    effective_board = _board_name_from_build_dir(build_dir)
+    if effective_board is None:
+        effective_board = cfg.board
+
+    switched_board = (
+        cfg.board is not None
+        and effective_board is not None
+        and target_config.normalize_board_base(effective_board)
+        != target_config.normalize_board_base(cfg.board)
+    )
+
+    hw = target_config.resolve_hardware(
+        sdk_ctx.project_dir,
+        sdk_ctx.env,
+        board_name=effective_board,
+        switched_board=switched_board,
+        transport=protocol,
+        port=port,
+        baud=baud,
+        cfg=cfg,
+        check_console_port=False,
+    )
+
+    selected_protocol = hw.transport.lower()
     if selected_protocol == "uart":
-        if not port:
+        if not hw.flash_port:
             raise UsageError("--port/-p is required when protocol is uart")
-        build_dir = _resolve_build_dir(sdk_ctx, device=device)
-        flash_uart(sdk_ctx, build_dir=build_dir, port=port, baud=baud)
+        flash_uart(sdk_ctx, build_dir=build_dir, port=hw.flash_port, baud=hw.flash_baud)
         return
 
     if selected_protocol == "jlink":
-        build_dir = _resolve_build_dir(sdk_ctx, device=device)
         flash_jlink(sdk_ctx, build_dir=build_dir)
         return
 
-    raise UsageError(f"Unsupported protocol: {protocol}")
+    raise UsageError(f"Unsupported protocol: {hw.transport}")
 
 
 def register(registry: CommandRegistry) -> None:
@@ -184,21 +219,21 @@ def register(registry: CommandRegistry) -> None:
         options=[
             {
                 "names": ["-t", "--transport", "-u", "--protocol", "protocol"],
-                "help": "Flash transport (default: uart). Aliases: -u, --protocol.",
+                "help": "Flash transport (default: from target/lab config, else uart). Aliases: -u, --protocol.",
                 "type": click.Choice(["uart", "jlink"], case_sensitive=False),
-                "default": "uart",
+                "default": None,
             },
             {
                 "names": ["-p", "--port"],
-                "help": "Serial port for UART flash (e.g. COM3, /dev/ttyUSB0). Required when transport is uart.",
+                "help": "Serial port for UART flash (e.g. COM3, /dev/ttyUSB0). Defaults to target/lab config.",
                 "type": str,
                 "default": None,
             },
             {
                 "names": ["-b", "--baud"],
-                "help": "Baud rate for UART flash.",
+                "help": "Baud rate for UART flash (default: from target/lab config, else 1000000).",
                 "type": int,
-                "default": 1000000,
+                "default": None,
             },
             {
                 "names": ["-d", "--device", "--board"],

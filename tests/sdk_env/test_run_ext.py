@@ -585,6 +585,188 @@ class RunExtTests(unittest.TestCase):
             with self.assertRaises(CommandExecutionError):
                 run_ext._run_interactive(["qemu-system-arm"], cwd=self.root)
 
+    def test_run_board_uses_separate_flash_and_console_ports_from_lab(self) -> None:
+        sdk_root = os.path.realpath(os.path.join(self.root, "sdk"))
+        home_dir = os.path.realpath(os.path.join(self.root, "home"))
+        ws_dir = os.path.join(sdk_root, ".sifli")
+        lab_dir = os.path.join(home_dir, ".sifli", "lab")
+        os.makedirs(ws_dir, exist_ok=True)
+        os.makedirs(lab_dir, exist_ok=True)
+        build_dir = os.path.realpath(os.path.join(self.project_dir, "build_dual_uart_hcpu"))
+        os.makedirs(build_dir, exist_ok=True)
+
+        with open(os.path.join(ws_dir, "config.toml"), "w", encoding="utf-8") as handle:
+            handle.write('board = "dual_uart"\n')
+        with open(os.path.join(lab_dir, "lab.yaml"), "w", encoding="utf-8") as handle:
+            handle.write(
+                "testbed:\n"
+                "  - id: dual_01\n"
+                "    platform: dual_uart\n"
+                "    console: {port: COM8, baud: 1000000}\n"
+                "    flash: {method: sftool, port: COM12, baud: 1500000}\n"
+            )
+
+        ctx = _make_ctx(self.project_dir, build_dir)
+        ctx.env = {"SIFLI_SDK_PATH": sdk_root, "HOME": home_dir, "USERPROFILE": home_dir}
+        cli = _build_cli(ctx)
+        with (
+            mock.patch("sdk_py_actions.flash_ext.flash_uart") as flash_uart,
+            mock.patch("sdk_py_actions.run_ext._run_interactive") as run_interactive,
+        ):
+            result = CliRunner().invoke(cli, ["run", "-m"])
+        self.assertEqual(result.exit_code, 0, result.output)
+        flash_uart.assert_called_once_with(ctx, build_dir=build_dir, port="COM12", baud=1500000)
+        run_interactive.assert_called_once()
+        cmd = run_interactive.call_args.args[0]
+        self.assertIn("COM8", cmd)
+        self.assertIn("1000000", cmd)
+
+    def test_run_uart_monitor_without_console_port_raises_usage_error_before_flash_and_build(self) -> None:
+        sdk_root = os.path.realpath(os.path.join(self.root, "sdk"))
+        home_dir = os.path.realpath(os.path.join(self.root, "home"))
+        ws_dir = os.path.join(sdk_root, ".sifli")
+        lab_dir = os.path.join(home_dir, ".sifli", "lab")
+        os.makedirs(ws_dir, exist_ok=True)
+        os.makedirs(lab_dir, exist_ok=True)
+        build_dir = os.path.realpath(os.path.join(self.project_dir, "build_uart_no_console_hcpu"))
+        os.makedirs(build_dir, exist_ok=True)
+
+        with open(os.path.join(ws_dir, "config.toml"), "w", encoding="utf-8") as handle:
+            handle.write('board = "uart_no_console"\n')
+        with open(os.path.join(lab_dir, "lab.yaml"), "w", encoding="utf-8") as handle:
+            handle.write(
+                "testbed:\n"
+                "  - id: uart_nc_01\n"
+                "    platform: uart_no_console\n"
+                "    flash: {method: sftool, port: COM12, baud: 1500000}\n"
+            )
+
+        ctx = _make_ctx(self.project_dir, build_dir)
+        ctx.env = {"SIFLI_SDK_PATH": sdk_root, "HOME": home_dir, "USERPROFILE": home_dir}
+        cli = _build_cli(ctx)
+
+        with (
+            mock.patch("sdk_py_actions.flash_ext.flash_uart") as flash_uart,
+            mock.patch("sdk_py_actions.run_ext._run_interactive") as run_interactive,
+        ):
+            result = CliRunner().invoke(cli, ["run", "-m"])
+        self.assertNotEqual(result.exit_code, 0)
+        self.assertIsInstance(result.exception, UsageError)
+        self.assertIn("--monitor/-m", str(result.exception))
+        self.assertIn("--port/-p", str(result.exception))
+        flash_uart.assert_not_called()
+        run_interactive.assert_not_called()
+
+        with mock.patch("sdk_py_actions.flash_ext.flash_uart") as flash_uart:
+            with self.assertRaises(UsageError) as caught:
+                run_ext.run_callback(ctx, build=True, monitor=True)
+        self.assertIn("--monitor/-m", str(caught.exception))
+        self.assertIn("--port/-p", str(caught.exception))
+        ctx.runner.run.assert_not_called()
+        flash_uart.assert_not_called()
+
+    def test_run_qemu_ignores_workspace_board_transport_and_port(self) -> None:
+        sdk_root = os.path.realpath(os.path.join(self.root, "sdk"))
+        ws_dir = os.path.join(sdk_root, ".sifli")
+        os.makedirs(ws_dir, exist_ok=True)
+        build_dir = os.path.realpath(os.path.join(self.project_dir, "build_sf32lb52-lcd_a128r16_hcpu"))
+        os.makedirs(build_dir, exist_ok=True)
+        with open(os.path.join(build_dir, "main.elf"), "wb") as handle:
+            handle.write(b"elf")
+        with open(os.path.join(ws_dir, "config.toml"), "w", encoding="utf-8") as handle:
+            handle.write('board = "sf32lb52-lcd_a128r16"\ntransport = "uart"\nport = "COM8"\nbaud = 921600\n')
+
+        ctx = _make_ctx(self.project_dir, build_dir)
+        ctx.env = {"SIFLI_SDK_PATH": sdk_root}
+        cli = _build_cli(ctx)
+        with (
+            mock.patch("sdk_py_actions.run_ext.derive_board_config") as derive_cfg,
+            mock.patch("sdk_py_actions.run_ext.find_qemu", return_value="qemu-system-arm"),
+            mock.patch("sdk_py_actions.run_ext.ensure_machine_supported"),
+            mock.patch("sdk_py_actions.run_ext._run_interactive") as run_interactive,
+        ):
+            derive_cfg.return_value = mock.Mock(
+                machine="sf32lb52x", display_kind="none"
+            )
+            with mock.patch(
+                "sdk_py_actions.run_ext.build_qemu_system_command",
+                return_value=["qemu-system-arm", "-M", "sf32lb52x"],
+            ):
+                result = CliRunner().invoke(cli, ["run", "--qemu"])
+        self.assertEqual(result.exit_code, 0, result.output)
+        run_interactive.assert_called_once()
+
+    def test_run_board_jlink_with_console_monitor_from_lab(self) -> None:
+        sdk_root = os.path.realpath(os.path.join(self.root, "sdk"))
+        home_dir = os.path.realpath(os.path.join(self.root, "home"))
+        ws_dir = os.path.join(sdk_root, ".sifli")
+        lab_dir = os.path.join(home_dir, ".sifli", "lab")
+        os.makedirs(ws_dir, exist_ok=True)
+        os.makedirs(lab_dir, exist_ok=True)
+        build_dir = os.path.realpath(os.path.join(self.project_dir, "build_fpga_hcpu"))
+        os.makedirs(build_dir, exist_ok=True)
+
+        with open(os.path.join(ws_dir, "config.toml"), "w", encoding="utf-8") as handle:
+            handle.write('board = "fpga"\n')
+        with open(os.path.join(lab_dir, "lab.yaml"), "w", encoding="utf-8") as handle:
+            handle.write(
+                "testbed:\n"
+                "  - id: fpga_01\n"
+                "    platform: fpga\n"
+                "    console: {port: COM27, baud: 1000000}\n"
+                "    flash: {method: jlink}\n"
+            )
+
+        ctx = _make_ctx(self.project_dir, build_dir)
+        ctx.env = {"SIFLI_SDK_PATH": sdk_root, "HOME": home_dir, "USERPROFILE": home_dir}
+        cli = _build_cli(ctx)
+        with (
+            mock.patch("sdk_py_actions.flash_ext.flash_jlink") as flash_jlink,
+            mock.patch("sdk_py_actions.run_ext._run_interactive") as run_interactive,
+        ):
+            result = CliRunner().invoke(cli, ["run", "-m"])
+        self.assertEqual(result.exit_code, 0, result.output)
+        flash_jlink.assert_called_once_with(ctx, build_dir=build_dir)
+        run_interactive.assert_called_once()
+        cmd = run_interactive.call_args.args[0]
+        self.assertIn("COM27", cmd)
+        self.assertIn("1000000", cmd)
+
+    def test_run_build_dir_switch_without_d_isolates_old_board_port(self) -> None:
+        sdk_root = os.path.realpath(os.path.join(self.root, "sdk"))
+        home_dir = os.path.realpath(os.path.join(self.root, "home"))
+        ws_dir = os.path.join(sdk_root, ".sifli")
+        lab_dir = os.path.join(home_dir, ".sifli", "lab")
+        os.makedirs(ws_dir, exist_ok=True)
+        os.makedirs(lab_dir, exist_ok=True)
+        other_build = os.path.realpath(os.path.join(self.project_dir, "build_other_board_hcpu"))
+        os.makedirs(other_build, exist_ok=True)
+
+        with open(os.path.join(ws_dir, "config.toml"), "w", encoding="utf-8") as handle:
+            handle.write('board = "board_a"\ntransport = "uart"\nport = "COM8"\nbaud = 921600\n')
+        with open(os.path.join(lab_dir, "lab.yaml"), "w", encoding="utf-8") as handle:
+            handle.write(
+                "testbed:\n"
+                "  - id: other_01\n"
+                "    platform: other_board\n"
+                "    console: {port: COM46, baud: 1000000}\n"
+                "    flash: {method: sftool, port: COM47, baud: 1500000}\n"
+            )
+
+        ctx = _make_ctx(self.project_dir, other_build)
+        ctx.env = {"SIFLI_SDK_PATH": sdk_root, "HOME": home_dir, "USERPROFILE": home_dir}
+        cli = _build_cli(ctx)
+        with (
+            mock.patch("sdk_py_actions.flash_ext.flash_uart") as flash_uart,
+            mock.patch("sdk_py_actions.run_ext._run_interactive") as run_interactive,
+        ):
+            result = CliRunner().invoke(cli, ["run", "-m"])
+        self.assertEqual(result.exit_code, 0, result.output)
+        flash_uart.assert_called_once_with(ctx, build_dir=other_build, port="COM47", baud=1500000)
+        cmd = run_interactive.call_args.args[0]
+        self.assertIn("COM46", cmd)
+        self.assertIn("1000000", cmd)
+
 
 if __name__ == "__main__":
     unittest.main()

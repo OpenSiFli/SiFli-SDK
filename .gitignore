@@ -18,6 +18,7 @@ Kconfig.tmp
 _*/
 **/packages/
 .project.toml
+.sifli/
 # Allow tracking everything under tools/build
 !tools/build/
 !tools/build/**

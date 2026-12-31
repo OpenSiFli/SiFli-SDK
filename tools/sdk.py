@@ -224,7 +224,7 @@ def _discover_project_dir(start_dir: str) -> str:
 def _infer_default_build_dir(project_dir: str) -> str:
     from sdk_py_actions import target_config
 
-    return target_config.infer_default_build_dir(project_dir)
+    return target_config.infer_default_build_dir(project_dir, os.environ)
 
 
 def _init_environment(project_dir: str) -> None:
