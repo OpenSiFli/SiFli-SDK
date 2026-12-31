@@ -56,6 +56,14 @@ def resolve_board_options(
     )
 
 
+def _format_port_baud_source(port_source: Optional[str], baud_source: str) -> str:
+    if port_source and port_source == baud_source:
+        return f"  [{port_source}]"
+    if port_source:
+        return f"  [port: {port_source}; baud: {baud_source}]"
+    return f"  [baud: {baud_source}]"
+
+
 def _print_target_config(sdk_ctx: SdkContext) -> None:
     cfg = target_config.load_target_config(sdk_ctx.project_dir, sdk_ctx.env, strict=True)
     effective_board, effective_search = resolve_board_options(
@@ -101,11 +109,11 @@ def _print_target_config(sdk_ctx: SdkContext) -> None:
             click.echo(f"Transport        : {hw.transport}  [{hw.transport_source}]")
             click.echo(
                 f"Flash port/baud  : {hw.flash_port or '(not set)'} @ {hw.flash_baud}"
-                + (f"  [{hw.flash_port_source}]" if hw.flash_port_source else "")
+                + _format_port_baud_source(hw.flash_port_source, hw.flash_baud_source)
             )
             click.echo(
                 f"Console port/baud: {hw.console_port or '(not set)'} @ {hw.console_baud}"
-                + (f"  [{hw.console_port_source}]" if hw.console_port_source else "")
+                + _format_port_baud_source(hw.console_port_source, hw.console_baud_source)
             )
         except (UsageError, SdkEnvironmentError, FatalError) as exc:
             click.echo(f"Lab/hardware err : {exc}")

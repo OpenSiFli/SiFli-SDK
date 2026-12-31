@@ -334,7 +334,7 @@ class TargetConfigTests(unittest.TestCase):
         self.assertFalse(os.path.exists(proj_path))
 
     def test_set_target_show_displays_sources_and_lab_match(self) -> None:
-        _write_text(
+        lab_path = _write_text(
             os.path.join(self.home_dir, ".sifli", "lab", "lab.yaml"),
             (
                 "testbed:\n"
@@ -344,7 +344,7 @@ class TargetConfigTests(unittest.TestCase):
                 "    flash: {method: sftool, port: COM12, baud: 1500000}\n"
             ),
         )
-        _write_text(
+        ws_path = _write_text(
             os.path.join(self.sdk_root, ".sifli", "config.toml"),
             'board = "board_a"\n',
         )
@@ -352,9 +352,40 @@ class TargetConfigTests(unittest.TestCase):
         cli = _build_core_cli(ctx)
         res = CliRunner().invoke(cli, ["set-target", "--show"])
         self.assertEqual(res.exit_code, 0, res.output)
-        self.assertIn("board_a_01", res.output)
-        self.assertIn("COM12 @ 1500000", res.output)
-        self.assertIn("COM8 @ 1000000", res.output)
+        self.assertIn(f"Board            : board_a  [{ws_path}]", res.output)
+        self.assertIn(f"Lab match        : board_a_01  [{lab_path}]", res.output)
+        self.assertIn(f"Transport        : uart  [{lab_path}]", res.output)
+        self.assertIn(f"Flash port/baud  : COM12 @ 1500000  [{lab_path}]", res.output)
+        self.assertIn(f"Console port/baud: COM8 @ 1000000  [{lab_path}]", res.output)
+
+        # When baud comes from a different layer than port, both sources are displayed
+        _write_text(ws_path, 'board = "board_a"\nbaud = 921600\n')
+        res = CliRunner().invoke(cli, ["set-target", "--show"])
+        self.assertEqual(res.exit_code, 0, res.output)
+        self.assertIn(
+            f"Flash port/baud  : COM12 @ 921600  [port: {lab_path}; baud: {ws_path}]",
+            res.output,
+        )
+        self.assertIn(
+            f"Console port/baud: COM8 @ 921600  [port: {lab_path}; baud: {ws_path}]",
+            res.output,
+        )
+
+        # When port is unset (e.g. jlink with no flash port), baud source is still shown
+        _write_text(
+            lab_path,
+            (
+                "testbed:\n"
+                "  - id: board_a_01\n"
+                "    platform: board_a\n"
+                "    flash: {method: jlink}\n"
+            ),
+        )
+        _write_text(ws_path, 'board = "board_a"\n')
+        res = CliRunner().invoke(cli, ["set-target", "--show"])
+        self.assertEqual(res.exit_code, 0, res.output)
+        self.assertIn("Flash port/baud  : (not set) @ 1000000  [baud: default]", res.output)
+        self.assertIn("Console port/baud: (not set) @ 1000000  [baud: default]", res.output)
 
     def test_fullclean_uses_workspace_config_and_ignores_env(self) -> None:
         ws_build = os.path.join(self.project_dir, "build_ws_board_hcpu")
