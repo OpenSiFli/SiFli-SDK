@@ -245,6 +245,31 @@ class TestStreamingStats(unittest.TestCase):
         self.assertTrue(len(seen_sizes) >= 3)
         self.assertLessEqual(max(seen_sizes), 250_000)
 
+    def test_first_chunk_exceeding_exact_limit_switches_cleanly(self):
+        rng = np.random.default_rng(123)
+        data = rng.uniform(50.0, 5000.0, size=1000).astype(np.float32)
+
+        stats = StreamingStats(SAMPLE_RATE_HZ, exact_limit=200)
+        stats.update(data)
+        res = stats.finalize(percentiles=(50, 99), voltage_mv=3300)
+        self.assertEqual(res["quantile_mode"], "streaming_histogram")
+        self.assertIsNone(stats._exact_parts)
+        self.assertEqual(res["samples"], 1000)
+
+        res_core = summarize_samples_core(
+            data,
+            SAMPLE_RATE_HZ,
+            percentiles=(50, 99),
+            voltage_mv=3300,
+            exact_limit=200,
+        )
+        self.assertEqual(res_core["quantile_mode"], "streaming_histogram")
+        self.assertAlmostEqual(
+            res_core["percentiles"][50.0],
+            float(np.percentile(data.astype(np.float64), 50)),
+            delta=max(1.0, abs(res_core["mean_ua"]) * 0.005),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

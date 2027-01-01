@@ -604,7 +604,7 @@ class StreamingStats:
         if self._exact_parts:
             for part in self._exact_parts:
                 self._hist += _bin_values(part.astype(np.float64, copy=False), np)
-            self._exact_parts = None
+        self._exact_parts = None
 
     def update(self, samples_ua: Any) -> None:
         import numpy as np
