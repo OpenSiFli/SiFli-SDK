@@ -35,9 +35,6 @@ from typing import Set
 from typing import Tuple
 
 from .base import DIGITAL_CHANNELS
-from .base import MAX_SAMPLE_RATIO
-from .base import MAX_TAIL_S
-from .base import MIN_SAMPLE_RATIO
 from .base import PPK2_FIXTURE
 from .base import SAMPLE_BYTES
 from .base import SAMPLE_RATE_HZ
@@ -64,6 +61,7 @@ from .registry import arbitration
 from .registry import normalize_port
 from .registry import open_ports
 from .registry import reserve
+from .spool import summarize_samples_core
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     import numpy as np
@@ -1336,62 +1334,66 @@ def summarize(
     voltage_mv: int,
 ) -> Dict[str, Any]:
     """Every number a suite asserts on, from one float32 series."""
-    import numpy as np
-
-    samples = np.asarray(capture.samples, dtype=np.float32)
-    count = int(samples.size)
     elapsed = max(0.0, float(capture.elapsed_s))
     expected = int(round(elapsed * capture.sample_rate_hz))
-    if count <= 0:
-        raise Ppk2CaptureFailed(
-            "the PPK2 returned no samples",
-            details={"samples": count, "expected_samples": expected},
+    try:
+        core = summarize_samples_core(
+            capture.samples,
+            capture.sample_rate_hz,
+            voltage_mv=int(voltage_mv),
+            elapsed_s=elapsed,
+            check_ratio=True,
+            percentiles=(50, 99),
         )
-    if expected > 0 and not (
-        MIN_SAMPLE_RATIO * expected <= count
-        <= MAX_SAMPLE_RATIO * expected + MAX_TAIL_S * capture.sample_rate_hz
-    ):
-        raise Ppk2CaptureFailed(
-            f"the PPK2 returned {count} samples in {elapsed:.2f} s, expected "
-            f"about {expected}: samples were dropped or duplicated",
-            details={
-                "samples": count,
-                "expected_samples": expected,
-                "elapsed_s": elapsed,
-            },
-        )
-    values = samples.astype(np.float64, copy=False)
-    if not np.isfinite(values).all():
-        raise Ppk2CaptureFailed(
-            "the decoded samples are not finite; the calibration reported by "
-            "the device is unusable",
-            details={"samples": count},
-        )
-    mean = float(values.mean())
-    duration = count / float(capture.sample_rate_hz)
-    p50, p99 = (float(value) for value in np.percentile(values, [50, 99]))
-    charge_uah = mean * duration / 3600.0
+    except ValueError as exc:
+        msg = str(exc)
+        if "zero samples" in msg:
+            raise Ppk2CaptureFailed(
+                "the PPK2 returned no samples",
+                details={"samples": 0, "expected_samples": expected},
+            ) from exc
+        if "ratio mismatch" in msg:
+            count = int(getattr(capture.samples, "size", len(capture.samples)))
+            raise Ppk2CaptureFailed(
+                f"the PPK2 returned {count} samples in {elapsed:.2f} s, expected "
+                f"about {expected}: samples were dropped or duplicated",
+                details={
+                    "samples": count,
+                    "expected_samples": expected,
+                    "elapsed_s": elapsed,
+                },
+            ) from exc
+        if "non-finite" in msg:
+            count = int(getattr(capture.samples, "size", len(capture.samples)))
+            raise Ppk2CaptureFailed(
+                "the decoded samples are not finite; the calibration reported by "
+                "the device is unusable",
+                details={"samples": count},
+            ) from exc
+        raise Ppk2CaptureFailed(msg) from exc
+
+    pct = core["percentiles"]
     dropped = capture.dropped
     return {
         "name": name,
         "voltage_mv": int(voltage_mv),
         "sample_rate_hz": int(capture.sample_rate_hz),
-        "samples": count,
+        "samples": core["samples"],
         "expected_samples": expected,
-        "elapsed_s": elapsed,
-        "duration_s": duration,
+        "elapsed_s": core["elapsed_s"],
+        "duration_s": core["duration_s"],
         # Tri-state: False/True from the device's frame counter, None when the
         # firmware carries none. A backend value of numpy type is normalised
         # so the JSON layer sees a plain bool or null.
         "dropped": None if dropped is None else bool(dropped),
-        "mean_ua": mean,
-        "min_ua": float(values.min()),
-        "max_ua": float(values.max()),
-        "p50_ua": p50,
-        "p99_ua": p99,
-        "rms_ua": float(np.sqrt(np.mean(values * values))),
-        "charge_uah": charge_uah,
-        "energy_uwh": charge_uah * float(voltage_mv) / 1000.0,
+        "mean_ua": core["mean_ua"],
+        "min_ua": core["min_ua"],
+        "max_ua": core["max_ua"],
+        "p50_ua": pct[50.0],
+        "p99_ua": pct[99.0],
+        "rms_ua": core["rms_ua"],
+        "charge_uah": core["charge_uah"],
+        "energy_uwh": core["energy_uwh"],
     }
 
 

@@ -337,73 +337,52 @@ def summarize_samples(
     logic: Any = None,
 ) -> Dict[str, Any]:
     """Compute summary metrics from a calibrated microamp sample series."""
-    import numpy as np
+    from lab.instruments.ppk2.spool import summarize_samples_core
 
-    arr = np.asarray(samples_ua, dtype=np.float64)
-    count = int(arr.size)
     rate = int(sample_rate_hz)
-    duration_s = count / float(rate) if rate > 0 else 0.0
-    if count == 0:
-        raise InstrumentCliError("PPK2 returned zero samples")
-    if elapsed_s is not None:
-        from lab.instruments.ppk2.base import MAX_SAMPLE_RATIO
-        from lab.instruments.ppk2.base import MAX_TAIL_S
-        from lab.instruments.ppk2.base import MIN_SAMPLE_RATIO
+    try:
+        core = summarize_samples_core(
+            samples_ua,
+            rate,
+            voltage_mv=voltage_mv,
+            elapsed_s=elapsed_s,
+            check_ratio=(elapsed_s is not None),
+            percentiles=(50, 95, 99),
+        )
+    except ValueError as exc:
+        msg = str(exc)
+        if "zero samples" in msg:
+            raise InstrumentCliError("PPK2 returned zero samples") from exc
+        if "ratio mismatch" in msg:
+            detail = msg.split(": ", 1)[1] if ": " in msg else msg
+            raise InstrumentCliError(
+                f"PPK2 returned {detail}: samples were dropped or duplicated"
+            ) from exc
+        if "non-finite" in msg:
+            raise InstrumentCliError("PPK2 returned non-finite sample values") from exc
+        raise InstrumentCliError(msg) from exc
 
-        elapsed = max(0.0, float(elapsed_s))
-        if math.isfinite(elapsed):
-            expected = int(round(elapsed * rate))
-            if expected > 0 and not (
-                MIN_SAMPLE_RATIO * expected
-                <= count
-                <= MAX_SAMPLE_RATIO * expected + MAX_TAIL_S * rate
-            ):
-                raise InstrumentCliError(
-                    f"PPK2 returned {count} samples in {elapsed:.2f} s, expected "
-                    f"about {expected}: samples were dropped or duplicated"
-                )
-    if not np.isfinite(arr).all():
-        raise InstrumentCliError("PPK2 returned non-finite sample values")
-
-    mean_ua = float(arr.mean())
-    min_ua = float(arr.min())
-    max_ua = float(arr.max())
-    p50_ua = float(np.percentile(arr, 50))
-    p95_ua = float(np.percentile(arr, 95))
-    p99_ua = float(np.percentile(arr, 99))
-    rms_ua = float(np.sqrt(np.mean(arr * arr)))
-    charge_uc = float(arr.sum()) / float(rate) if rate > 0 else 0.0
-    charge_uah = mean_ua * duration_s / 3600.0
-    energy_uj = (
-        charge_uc * (float(voltage_mv) / 1000.0)
-        if voltage_mv is not None
-        else None
-    )
-    energy_uwh = (
-        charge_uah * (float(voltage_mv) / 1000.0)
-        if voltage_mv is not None
-        else None
-    )
+    pct = core["percentiles"]
     return {
         "name": name,
         "voltage_mv": voltage_mv,
         "voltage_known": voltage_mv is not None,
         "sample_rate_hz": rate,
-        "samples": count,
-        "duration_s": duration_s,
-        "elapsed_s": float(elapsed_s) if elapsed_s is not None else duration_s,
+        "samples": core["samples"],
+        "duration_s": core["duration_s"],
+        "elapsed_s": core["elapsed_s"],
         "dropped": dropped,
-        "mean_ua": mean_ua,
-        "min_ua": min_ua,
-        "max_ua": max_ua,
-        "p50_ua": p50_ua,
-        "p95_ua": p95_ua,
-        "p99_ua": p99_ua,
-        "rms_ua": rms_ua,
-        "charge_uc": charge_uc,
-        "charge_uah": charge_uah,
-        "energy_uj": energy_uj,
-        "energy_uwh": energy_uwh,
+        "mean_ua": core["mean_ua"],
+        "min_ua": core["min_ua"],
+        "max_ua": core["max_ua"],
+        "p50_ua": pct[50.0],
+        "p95_ua": pct[95.0],
+        "p99_ua": pct[99.0],
+        "rms_ua": core["rms_ua"],
+        "charge_uc": core["charge_uc"],
+        "charge_uah": core["charge_uah"],
+        "energy_uj": core["energy_uj"],
+        "energy_uwh": core["energy_uwh"],
         "digital_channels": 8 if logic is not None else 0,
     }
 

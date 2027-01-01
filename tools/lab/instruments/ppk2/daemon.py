@@ -24,13 +24,10 @@ import ipaddress
 import json
 import math
 import os
-import queue
 import re
 import secrets
-import shutil
 import socket
 import socketserver
-import stat
 import subprocess
 import sys
 import tempfile
@@ -56,6 +53,17 @@ from .base import SOURCE_MIN_MV
 from .errors import Ppk2Error
 from .file import save_ppk2
 from .registry import normalize_port
+from .spool import ChunkSpooler
+from .spool import MAX_SPOOL_BYTES
+from .spool import SpoolError
+from .spool import check_no_redirect_chain as _spool_check_no_redirect_chain
+from .spool import ensure_safe_dir as _spool_ensure_safe_dir
+from .spool import is_macos_system_alias as _is_macos_system_alias
+from .spool import is_redirect as _spool_is_redirect
+from .spool import is_win_drive_extended as _is_win_drive_extended
+from .spool import open_no_redirect as _spool_open_no_redirect
+from .spool import reject_windows_unc_or_device as _reject_windows_unc_or_device
+from .spool import summarize_samples_core
 
 SESSION_VERSION = 1
 DEFAULT_IDLE_TIMEOUT_S = 1800.0
@@ -63,7 +71,6 @@ DEFAULT_MAX_RECORD_S = 600.0
 MAX_RECORD_S = 3600.0
 MAX_MEASURE_S = 600.0
 MAX_SETTLE_S = 300.0
-MAX_SPOOL_BYTES = 512 * 1024 * 1024
 MAX_PRE_TRIGGER_MS = 10_000.0
 MAX_POST_TRIGGER_MS = 60_000.0
 MAX_TRIGGER_TIMEOUT_S = 600.0
@@ -181,132 +188,40 @@ def _is_loopback_host(host: str) -> bool:
 
 def _is_redirect(path: str) -> bool:
     """Fail-closed symlink/reparse-point check (False only when missing)."""
-    try:
-        if os.path.islink(path):
-            return True
-        st = os.lstat(path)
-    except FileNotFoundError:
-        return False
-    except OSError as exc:
-        raise PpkDaemonError(f"cannot inspect path {path}: {exc}") from exc
-    try:
-        attrs = st.st_file_attributes
-    except AttributeError:
-        return False
-    return bool(attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
-
-
-def _is_macos_system_alias(cur: str) -> bool:
-    return (
-        sys.platform == "darwin"
-        and cur in ("/tmp", "/var", "/etc")
-        and os.path.realpath(cur) == "/private" + cur
-    )
+    return _spool_is_redirect(path, error_cls=PpkDaemonError)
 
 
 def _check_no_redirect_chain(path: str, *, base: Optional[str] = None) -> None:
-    """Reject symlinks/reparse points along ``path`` and all existing ancestors.
-
-    Only macOS top-level system aliases (``/tmp``, ``/var``, ``/etc`` pointing
-    to ``/private/*``) are exempted.
-    """
-    norm = os.path.normpath(os.path.abspath(path))
-    if base is None:
-        drive, tail = os.path.splitdrive(norm)
-        cur = drive + os.sep if tail.startswith(os.sep) else (drive or os.curdir)
-        if os.path.lexists(cur) and _is_redirect(cur) and not _is_macos_system_alias(cur):
-            raise PpkDaemonError(
-                f"refusing to use redirected path (symlink/reparse point): {cur}"
-            )
-        for part in tail.split(os.sep):
-            if not part or part == os.curdir:
-                continue
-            cur = os.path.join(cur, part)
-            if not os.path.lexists(cur):
-                break
-            if _is_redirect(cur) and not _is_macos_system_alias(cur):
-                raise PpkDaemonError(
-                    f"refusing to use redirected path (symlink/reparse point): {cur}"
-                )
-        return
-    base_norm = os.path.normpath(os.path.abspath(base))
-    _check_no_redirect_chain(base_norm, base=None)
-    try:
-        rel = os.path.relpath(norm, base_norm)
-    except ValueError:
-        _check_no_redirect_chain(norm, base=None)
-        return
-    if rel == ".":
-        return
-    if rel == ".." or rel.startswith(".." + os.sep):
-        _check_no_redirect_chain(norm, base=None)
-        return
-    cur = base_norm
-    for part in rel.split(os.sep):
-        if not part or part == os.curdir:
-            continue
-        cur = os.path.join(cur, part)
-        if not os.path.lexists(cur):
-            break
-        if _is_redirect(cur):
-            raise PpkDaemonError(
-                f"refusing to use redirected path (symlink/reparse point): {cur}"
-            )
-
-
-def _is_win_drive_extended(s: str) -> bool:
-    return (
-        s.startswith("\\\\?\\")
-        and len(s) >= 6
-        and s[4].isascii()
-        and s[4].isalpha()
-        and s[5] == ":"
+    """Reject symlinks/reparse points along ``path`` and all existing ancestors."""
+    _spool_check_no_redirect_chain(
+        path,
+        base=base,
+        error_cls=PpkDaemonError,
+        is_redirect_fn=_is_redirect,
     )
-
-
-def _reject_windows_unc_or_device(path: str) -> None:
-    if os.name == "nt":
-        raw = str(path).replace("/", "\\")
-        # Allow local extended-length paths (\\?\C:\...) while rejecting UNC/device shares.
-        if _is_win_drive_extended(raw):
-            return
-        if raw.startswith("\\\\"):
-            raise ValueError(f"UNC or device paths are not allowed: {path!r}")
-        drive = os.path.splitdrive(os.path.abspath(path))[0]
-        if drive.startswith("\\\\") and not _is_win_drive_extended(drive):
-            raise ValueError(f"UNC or device paths are not allowed: {path!r}")
 
 
 def _ensure_safe_dir(
     path: str, *, mode: int = 0o700, base: Optional[str] = None
 ) -> str:
-    _reject_windows_unc_or_device(path)
-    norm = os.path.normpath(os.path.abspath(path))
-    _check_no_redirect_chain(norm, base=base)
-    os.makedirs(norm, mode=mode, exist_ok=True)
-    _check_no_redirect_chain(norm, base=base)
-    if os.name != "nt" and mode == 0o700:
-        st = os.lstat(norm)
-        if st.st_uid != os.getuid():
-            raise PpkDaemonError(
-                f"private directory {norm} is not owned by current user"
-            )
-        if stat.S_IMODE(st.st_mode) & 0o077:
-            try:
-                os.chmod(norm, 0o700)
-            except OSError as exc:
-                raise PpkDaemonError(
-                    f"cannot restrict permissions on {norm} to 0700: {exc}"
-                ) from exc
-    return norm
+    return _spool_ensure_safe_dir(
+        path,
+        mode=mode,
+        base=base,
+        error_cls=PpkDaemonError,
+        is_redirect_fn=_is_redirect,
+    )
 
 
 def _open_no_redirect(path: str, flags: int, *, mode: int = 0o600) -> Any:
     """Open a file without following symlinks or reparse points."""
-    if os.path.lexists(path) and _is_redirect(path):
-        raise PpkDaemonError(f"refusing to open redirected file: {path}")
-    nofollow = getattr(os, "O_NOFOLLOW", 0)
-    return os.open(path, flags | nofollow, mode)
+    return _spool_open_no_redirect(
+        path,
+        flags,
+        mode=mode,
+        error_cls=PpkDaemonError,
+        is_redirect_fn=_is_redirect,
+    )
 
 
 def default_session_dir() -> str:
@@ -711,8 +626,8 @@ def export_capture_bundle(
 # -- chunked async disk spooling ---------------------------------------------
 
 
-class _ChunkSpooler:
-    """Spool raw PPK2 bytes to disk chunks via a background writer thread."""
+class _ChunkSpooler(ChunkSpooler):
+    """Daemon wrapper translating :class:`SpoolError` into :class:`PpkDaemonError`."""
 
     def __init__(
         self,
@@ -721,237 +636,44 @@ class _ChunkSpooler:
         *,
         flush_bytes: int = DEFAULT_CHUNK_FLUSH_BYTES,
         max_total_bytes: int = MAX_SPOOL_BYTES,
+        queue_max: int = _SPOOL_QUEUE_MAX,
     ) -> None:
-        self.spool_root = _ensure_safe_dir(spool_root, mode=0o700)
-        self.spool_dir = _ensure_safe_dir(spool_dir, mode=0o700, base=self.spool_root)
-        self.flush_bytes = max(1, int(flush_bytes))
-        self.max_total_bytes = max(1, int(max_total_bytes))
-        self._lock = threading.Lock()
-        self._buf = bytearray()
-        self._buf_started_at: Optional[float] = None
-        self._write_q: "queue.Queue[Optional[Tuple[int, bytes, Optional[float], float]]]" = (
-            queue.Queue(maxsize=_SPOOL_QUEUE_MAX)
-        )
-        self._write_error: Optional[BaseException] = None
-        self._next_idx = 0
-        self.chunks: List[Dict[str, Any]] = []
-        self.total_bytes = 0
-        self.first_at: Optional[float] = None
-        self._writer = threading.Thread(
-            target=self._writer_loop, name="ppk2-spool-writer", daemon=True
-        )
-        self._writer.start()
-
-    def _writer_loop(self) -> None:
-        while True:
-            item = self._write_q.get()
-            if item is None:
-                return
-            idx, raw, started_at, ended_at = item
-            try:
-                path = os.path.join(self.spool_dir, f"chunk_{idx:06d}.bin")
-                fd = _open_no_redirect(
-                    path,
-                    os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0),
-                    mode=0o600,
-                )
-                with os.fdopen(fd, "wb") as handle:
-                    handle.write(raw)
-                with self._lock:
-                    self.chunks.append(
-                        {
-                            "index": idx,
-                            "path": path,
-                            "raw_bytes": len(raw),
-                            "started_at": started_at,
-                            "ended_at": ended_at,
-                        }
-                    )
-            except BaseException as exc:  # noqa: BLE001
-                with self._lock:
-                    if self._write_error is None:
-                        self._write_error = exc
-
-    def chunk_count(self) -> int:
-        with self._lock:
-            return len(self.chunks)
-
-    def _take_buf_locked(
-        self, ended_at: float
-    ) -> Optional[Tuple[int, bytes, Optional[float], float]]:
-        if not self._buf:
-            return None
-        idx = self._next_idx
-        self._next_idx += 1
-        raw = bytes(self._buf)
-        started_at = self._buf_started_at
-        self._buf.clear()
-        self._buf_started_at = None
-        return (idx, raw, started_at, ended_at)
+        try:
+            super().__init__(
+                spool_root,
+                spool_dir,
+                flush_bytes=flush_bytes,
+                max_total_bytes=max_total_bytes,
+                queue_max=queue_max,
+            )
+        except SpoolError as exc:
+            raise PpkDaemonError(str(exc)) from exc
 
     def on_chunk(self, data: bytes) -> bool:
-        # Assumes a single producer thread (SampleReader) delivers chunks in order.
-        if not data:
-            return True
-        now = time.monotonic()
-        pending: Optional[Tuple[int, bytes, Optional[float], float]] = None
-        with self._lock:
-            if self._write_error is not None:
-                raise PpkDaemonError(f"spool write failed: {self._write_error}")
-            if self.total_bytes + len(data) > self.max_total_bytes:
-                raise PpkDaemonError(
-                    f"recording exceeded spool byte limit ({self.max_total_bytes} bytes)"
-                )
-            if self.first_at is None:
-                self.first_at = now
-            if self._buf_started_at is None:
-                self._buf_started_at = now
-            self._buf.extend(data)
-            self.total_bytes += len(data)
-            if len(self._buf) >= self.flush_bytes:
-                pending = self._take_buf_locked(now)
-        # Put outside self._lock so _writer_loop can acquire self._lock to drain.
-        if pending is not None:
-            self._write_q.put(pending, timeout=5.0)
-        return True
+        try:
+            return super().on_chunk(data)
+        except SpoolError as exc:
+            raise PpkDaemonError(str(exc)) from exc
 
-    def _drain(self) -> None:
-        with self._lock:
-            pending = self._take_buf_locked(time.monotonic())
-        if pending is not None:
-            self._write_q.put(pending, timeout=5.0)
-        if self._writer.is_alive():
-            self._write_q.put(None, timeout=5.0)
-            self._writer.join(timeout=15.0)
-            if self._writer.is_alive():
-                raise PpkDaemonError(
-                    "spool writer thread did not finish within 15 s"
-                )
-        with self._lock:
-            if self._write_error is not None:
-                raise PpkDaemonError(f"spool write failed: {self._write_error}")
+    def drain(self) -> None:
+        try:
+            super().drain()
+        except SpoolError as exc:
+            raise PpkDaemonError(str(exc)) from exc
+
+    def iter_decoded_chunks(self, calibration: protocol.Calibration):
+        try:
+            yield from super().iter_decoded_chunks(calibration)
+        except SpoolError as exc:
+            raise PpkDaemonError(str(exc)) from exc
 
     def finalize_and_decode(
         self, calibration: protocol.Calibration
     ) -> Tuple[Any, Any, Dict[str, Any]]:
-        """Flush tail chunk, stream-decode chunk by chunk, track counter gaps."""
-        import numpy as np
-
-        self._drain()
-        with self._lock:
-            chunk_records = sorted(self.chunks, key=lambda c: c["index"])
-
-        if not chunk_records:
-            return (
-                np.zeros(0, dtype=np.float32),
-                np.zeros(0, dtype=np.uint8),
-                {
-                    "chunk_count": 0,
-                    "raw_bytes": 0,
-                    "dropped": None,
-                    "gap_count": 0,
-                    "chunks": [],
-                },
-            )
-
-        # Determine initial alignment from the first chunk (read at most 4096 B).
-        fd0 = _open_no_redirect(chunk_records[0]["path"], os.O_RDONLY | getattr(os, "O_BINARY", 0))
-        with os.fdopen(fd0, "rb") as handle:
-            probe = handle.read(4096)
-        alignment = protocol.align(probe)
-        align_offset = int(alignment.offset)
-        use_counter = bool(alignment.counter)
-
-        smoother = protocol._Smoother()
-        remainder = bytearray()
-        samples_parts: List[Any] = []
-        logic_parts: List[Any] = []
-        manifest_out: List[Dict[str, Any]] = []
-        prev_ctr: Optional[int] = None
-        total_gaps = 0
-        total_raw = 0
-        first_chunk = True
-
-        for rec in chunk_records:
-            fdi = _open_no_redirect(rec["path"], os.O_RDONLY | getattr(os, "O_BINARY", 0))
-            with os.fdopen(fdi, "rb") as handle:
-                blob = handle.read()
-            total_raw += len(blob)
-            if first_chunk:
-                blob = blob[align_offset:]
-                first_chunk = False
-            remainder.extend(blob)
-            usable = (len(remainder) // SAMPLE_BYTES) * SAMPLE_BYTES
-            chunk_gaps = 0
-            if usable > 0:
-                frame_bytes = bytes(remainder[:usable])
-                del remainder[:usable]
-                words = np.frombuffer(frame_bytes, dtype="<u4")
-                ranges, raw_ua = protocol._decode_chunk(words, calibration)
-                cur_s = smoother.apply(raw_ua, ranges)
-                cur_l = ((words >> 24) & 0xFF).astype(np.uint8)
-                samples_parts.append(cur_s)
-                logic_parts.append(cur_l)
-                if use_counter and words.size > 0:
-                    ctrs = (words >> 18) & 0x3F
-                    if prev_ctr is not None:
-                        if int((int(ctrs[0]) - prev_ctr) & 0x3F) != 1:
-                            chunk_gaps += 1
-                    if ctrs.size >= 2:
-                        chunk_gaps += int(
-                            np.sum(((ctrs[1:] - ctrs[:-1]) & 0x3F) != 1)
-                        )
-                    prev_ctr = int(ctrs[-1])
-            total_gaps += chunk_gaps
-            manifest_out.append(
-                {
-                    "index": rec["index"],
-                    "raw_bytes": rec["raw_bytes"],
-                    "started_at": rec["started_at"],
-                    "ended_at": rec["ended_at"],
-                    "gap_count": chunk_gaps,
-                }
-            )
-
-        if samples_parts:
-            samples = np.concatenate(samples_parts)
-            logic = np.concatenate(logic_parts)
-        else:
-            samples = np.zeros(0, dtype=np.float32)
-            logic = np.zeros(0, dtype=np.uint8)
-        dropped: Optional[bool] = (total_gaps > 0) if use_counter else None
-        return (
-            samples,
-            logic,
-            {
-                "chunk_count": len(manifest_out),
-                "raw_bytes": total_raw,
-                "dropped": dropped,
-                "gap_count": total_gaps,
-                "align_offset": align_offset,
-                "counter": use_counter,
-                "chunks": manifest_out,
-            },
-        )
-
-    def cleanup(self) -> None:
         try:
-            self._drain()
-        except Exception:  # noqa: BLE001 - best effort drain on abort
-            pass
-        if self._writer.is_alive():
-            return
-        try:
-            real_root = os.path.realpath(self.spool_root)
-            real_dir = os.path.realpath(self.spool_dir)
-            if (
-                not _is_redirect(self.spool_dir)
-                and os.path.commonpath([real_root, real_dir]) == real_root
-                and real_dir != real_root
-            ):
-                shutil.rmtree(self.spool_dir)
-        except (OSError, ValueError, PpkDaemonError):
-            pass
+            return super().finalize_and_decode(calibration)
+        except SpoolError as exc:
+            raise PpkDaemonError(str(exc)) from exc
 
 
 # -- host-side streaming ring-buffer trigger ---------------------------------
@@ -1256,52 +978,51 @@ def _summarize_array(
     gap_count_override: Optional[int] = None,
     logic: Any = None,
 ) -> Dict[str, Any]:
-    import numpy as np
-
-    arr = np.asarray(samples_ua, dtype=np.float64)
-    count = int(arr.size)
     rate = int(sample_rate_hz)
-    if count == 0:
-        raise PpkDaemonError("PPK2 returned zero samples")
-    if not np.isfinite(arr).all():
-        raise PpkDaemonError("PPK2 returned non-finite sample values")
-    duration_s = count / float(rate) if rate > 0 else 0.0
-    mean_ua = float(arr.mean())
-    p50, p95, p99 = (float(v) for v in np.percentile(arr, [50, 95, 99]))
-    charge_uc = float(arr.sum()) / float(rate) if rate > 0 else 0.0
-    charge_uah = charge_uc / 3600.0
-    energy_uj = (
-        charge_uc * (float(voltage_mv) / 1000.0)
-        if voltage_mv is not None
-        else None
-    )
-    energy_uwh = (energy_uj / 3600.0) if energy_uj is not None else None
+    try:
+        core = summarize_samples_core(
+            samples_ua,
+            rate,
+            voltage_mv=voltage_mv,
+            elapsed_s=elapsed_s,
+            check_ratio=False,
+            percentiles=(50, 95, 99),
+        )
+    except ValueError as exc:
+        msg = str(exc)
+        if "zero samples" in msg:
+            raise PpkDaemonError("PPK2 returned zero samples") from exc
+        if "non-finite" in msg:
+            raise PpkDaemonError("PPK2 returned non-finite sample values") from exc
+        raise PpkDaemonError(msg) from exc
+
     quality = evaluate_quality(
-        arr, rate, elapsed_s=elapsed_s, dropped=dropped, gaps=gaps
+        samples_ua, rate, elapsed_s=elapsed_s, dropped=dropped, gaps=gaps
     )
     if gap_count_override is not None and gap_count_override > quality["gap_count"]:
         quality["gap_count"] = int(gap_count_override)
         quality["quality_ok"] = False
+    pct = core["percentiles"]
     return {
         "name": name,
         "voltage_mv": voltage_mv,
         "voltage_known": voltage_mv is not None,
         "sample_rate_hz": rate,
-        "samples": count,
-        "duration_s": duration_s,
-        "elapsed_s": float(elapsed_s) if elapsed_s is not None else duration_s,
+        "samples": core["samples"],
+        "duration_s": core["duration_s"],
+        "elapsed_s": core["elapsed_s"],
         "dropped": dropped,
-        "mean_ua": mean_ua,
-        "min_ua": float(arr.min()),
-        "max_ua": float(arr.max()),
-        "p50_ua": p50,
-        "p95_ua": p95,
-        "p99_ua": p99,
-        "rms_ua": float(np.sqrt(np.mean(arr * arr))),
-        "charge_uc": charge_uc,
-        "charge_uah": charge_uah,
-        "energy_uj": energy_uj,
-        "energy_uwh": energy_uwh,
+        "mean_ua": core["mean_ua"],
+        "min_ua": core["min_ua"],
+        "max_ua": core["max_ua"],
+        "p50_ua": pct[50.0],
+        "p95_ua": pct[95.0],
+        "p99_ua": pct[99.0],
+        "rms_ua": core["rms_ua"],
+        "charge_uc": core["charge_uc"],
+        "charge_uah": core["charge_uah"],
+        "energy_uj": core["energy_uj"],
+        "energy_uwh": core["energy_uwh"],
         "digital_channels": 8 if logic is not None else 0,
         "quality": quality,
     }
