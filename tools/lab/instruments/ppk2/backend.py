@@ -100,6 +100,7 @@ class SerialPpk2Backend:
             "backend": self.name,
             "port": None,
             "ports": [],
+            "serial_number": None,
             "calibrated": None,
             "powered": self._powered,
             "digital_channels": DIGITAL_CHANNELS,
@@ -114,6 +115,7 @@ class SerialPpk2Backend:
             # An open link is the authoritative answer, even if the port
             # enumeration hiccups while the answer is being built.
             payload["port"] = link.device
+            payload["serial_number"] = link.info.serial_number
             payload["calibrated"] = link.calibration.calibrated_flag()
             payload["powered"] = self._powered
 
@@ -129,9 +131,14 @@ class SerialPpk2Backend:
             for port in self._device_ports(ports, link)
         ]
         if link is not None:
+            if payload["serial_number"] is None:
+                matched = _same_port(ports, link.device)
+                if matched is not None:
+                    payload["serial_number"] = matched.serial_number
             return payload
 
         payload["port"] = self._unopened_port(ports)
+        payload["serial_number"] = self._unopened_serial_number(ports)
         if payload["port"] is None and self._is_auto():
             payload["supported"] = False
             payload["reason"] = "no matching PPK2 port"
@@ -182,6 +189,29 @@ class SerialPpk2Backend:
         if len(groups) == 1 and groups[0]:
             return groups[0][0].device
         return None
+
+    def _unopened_serial_number(self, ports: Sequence[PortInfo]) -> Optional[str]:
+        if not ports:
+            return None
+        if not self._is_auto():
+            matched = _same_port(ports, self.options.port.strip())
+            return matched.serial_number if matched is not None else None
+        groups = group_devices(ports)
+        if len(groups) == 1:
+            for port in groups[0]:
+                if port.serial_number:
+                    return port.serial_number
+        return None
+
+    def current_calibration(self) -> Optional[protocol.Calibration]:
+        """Return active calibration adjusted to the current rail voltage."""
+        with self._lock:
+            link = self._link
+            if link is None:
+                return None
+            if self._voltage_mv is not None:
+                return link.calibration.at_voltage(self._voltage_mv)
+            return link.calibration
 
     # -- lifecycle -----------------------------------------------------------
 
@@ -287,7 +317,13 @@ class SerialPpk2Backend:
 
     # -- capture -------------------------------------------------------------
 
-    def start_capture(self, limit_s: Optional[float] = None) -> None:
+    def start_capture(
+        self,
+        limit_s: Optional[float] = None,
+        *,
+        on_chunk: Optional[Callable[[bytes], Optional[bool]]] = None,
+        retain_chunks: bool = True,
+    ) -> None:
         with self._lock:
             link = self._require_link()
             if self._armed:
@@ -302,7 +338,11 @@ class SerialPpk2Backend:
                 else None
             )
             try:
-                self._reader = link.start_reader(max_bytes=budget)
+                self._reader = link.start_reader(
+                    max_bytes=budget,
+                    on_chunk=on_chunk,
+                    retain_chunks=retain_chunks,
+                )
             except Exception:  # noqa: BLE001 - re-raised after the stop
                 self._reader = None
                 self._armed = False

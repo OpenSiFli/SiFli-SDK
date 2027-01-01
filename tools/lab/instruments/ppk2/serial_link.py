@@ -406,12 +406,21 @@ class SampleReader:
     it would not keep up -- so the reader only appends bytes.
     """
 
-    def __init__(self, handle: Any, *, max_bytes: Optional[int] = None) -> None:
+    def __init__(
+        self,
+        handle: Any,
+        *,
+        max_bytes: Optional[int] = None,
+        on_chunk: Optional[Callable[[bytes], Optional[bool]]] = None,
+        retain_chunks: bool = True,
+    ) -> None:
         self.handle = handle
         self.chunks: List[bytes] = []
         self.error: Optional[BaseException] = None
         #: The byte budget this reader refuses to exceed, if any.
         self.max_bytes = max_bytes
+        self._on_chunk = on_chunk
+        self._retain_chunks = bool(retain_chunks)
         #: Set when the budget, rather than the handle, ended the capture.
         self.overflowed = False
         #: When the first byte arrived. The capture's sampling window is
@@ -464,7 +473,8 @@ class SampleReader:
                 if self.first_at is None:
                     self.first_at = time.monotonic()
                     self.first_sample.set()
-                self.chunks.append(data)
+                if self._retain_chunks:
+                    self.chunks.append(data)
                 self.received += len(data)
                 if (
                     self.max_bytes is not None
@@ -479,6 +489,14 @@ class SampleReader:
                         "past this capture's hard limit"
                     )
                     return
+                if self._on_chunk is not None:
+                    try:
+                        keep_going = self._on_chunk(data)
+                    except Exception as exc:  # noqa: BLE001 - surfaced by stop_capture
+                        self.error = exc
+                        return
+                    if keep_going is False:
+                        return
 
 
 class SerialLink:
@@ -543,13 +561,24 @@ class SerialLink:
                 "blocking read; reopen the port"
             )
 
-    def start_reader(self, *, max_bytes: Optional[int] = None) -> SampleReader:
+    def start_reader(
+        self,
+        *,
+        max_bytes: Optional[int] = None,
+        on_chunk: Optional[Callable[[bytes], Optional[bool]]] = None,
+        retain_chunks: bool = True,
+    ) -> SampleReader:
         self.ensure_reader_ready()
         if self._reader is not None and self._reader.alive:
             raise Ppk2CaptureFailed(
                 f"PPK2 port {self.device} already has a reader running"
             )
-        reader = SampleReader(self.handle, max_bytes=max_bytes)
+        reader = SampleReader(
+            self.handle,
+            max_bytes=max_bytes,
+            on_chunk=on_chunk,
+            retain_chunks=retain_chunks,
+        )
         reader.start()
         self._reader = reader
         return reader
