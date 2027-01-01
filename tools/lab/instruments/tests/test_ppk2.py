@@ -28,7 +28,9 @@ from _support import LabTestCase
 from lab.instruments.ppk2 import protocol
 from lab.instruments.ppk2 import serial_link
 from lab.instruments.ppk2.backend import SerialPpk2Backend
+from lab.instruments.ppk2.base import DIGITAL_CHANNELS
 from lab.instruments.ppk2.base import Ppk2Options
+from lab.instruments.ppk2.base import SAMPLE_RATE_HZ
 from lab.instruments.ppk2.errors import Ppk2Capability
 from lab.instruments.ppk2.errors import Ppk2CaptureFailed
 from lab.instruments.ppk2.errors import Ppk2Unavailable
@@ -919,6 +921,71 @@ class TestCapture(Ppk2TestCase):
         backend, _ = self.make_backend()
         with self.assertRaises(Ppk2Unavailable):
             backend.start_capture()
+
+    def test_on_chunk_callback_error_keeps_link_open(self):
+        from lab.instruments.ppk2.spool import SpoolError
+
+        handle = FakePpk2Port(samples=a_stream([a_frame(1000)] * 10))
+        backend, _ = self.open_backend(handles={"COM7": handle})
+        called = threading.Event()
+
+        def _fail_chunk(_data):
+            called.set()
+            raise SpoolError("disk quota exceeded")
+
+        backend.start_capture(on_chunk=_fail_chunk, retain_chunks=False)
+        self.assertTrue(called.wait(2.0))
+        with self.assertRaises(Ppk2CaptureFailed) as ctx:
+            backend.stop_capture()
+        self.assertFalse(ctx.exception.link_lost)
+        self.assertIn("disk quota exceeded", str(ctx.exception))
+        self.assertIsNotNone(backend._link)
+
+    def test_retain_chunks_false_skips_empty_decode(self):
+        raw = a_stream([a_frame(1000)] * 8)
+        handle = FakePpk2Port(samples=raw)
+        backend, _ = self.open_backend(handles={"COM7": handle})
+        got = []
+        done = threading.Event()
+
+        def _collect(data):
+            got.append(data)
+            if sum(len(x) for x in got) >= len(raw):
+                done.set()
+            return True
+
+        with mock.patch.object(protocol, "align", side_effect=AssertionError("must not align")):
+            backend.start_capture(on_chunk=_collect, retain_chunks=False)
+            self.assertTrue(done.wait(2.0))
+            capture = backend.stop_capture()
+        self.assertTrue(capture.meta["spooled"])
+        self.assertEqual(capture.meta["raw_bytes"], len(raw))
+        self.assertEqual(capture.samples.size, 0)
+        self.assertEqual(capture.samples.dtype, np.float32)
+        self.assertEqual(capture.sample_rate_hz, SAMPLE_RATE_HZ)
+        self.assertEqual(capture.meta["logic_channels"], DIGITAL_CHANNELS)
+        self.assertIsNone(capture.logic)
+        self.assertIsNone(capture.dropped)
+        self.assertGreaterEqual(capture.elapsed_s, 0.0)
+
+    def test_on_chunk_callback_error_with_write_failure_loses_link(self):
+        from lab.instruments.ppk2.spool import SpoolError
+
+        handle = FakePpk2Port(samples=a_stream([a_frame(1000)] * 10))
+        backend, _ = self.open_backend(handles={"COM7": handle})
+        called = threading.Event()
+
+        def _fail_chunk(_data):
+            handle.fail_writes = True
+            called.set()
+            raise SpoolError("disk quota exceeded")
+
+        backend.start_capture(on_chunk=_fail_chunk, retain_chunks=False)
+        self.assertTrue(called.wait(2.0))
+        with self.assertRaises(Ppk2CaptureFailed) as ctx:
+            backend.stop_capture()
+        self.assertTrue(ctx.exception.link_lost)
+        self.assertIn("disk quota exceeded", str(ctx.exception))
 
 
 class TestReaderStartFailure(Ppk2TestCase):

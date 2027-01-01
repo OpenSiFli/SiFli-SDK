@@ -446,7 +446,23 @@ class SerialPpk2Backend:
                     f"reading from PPK2 port {link.device} failed: "
                     f"{reader_error}",
                     link_lost=link_lost
-                    or not (reader is not None and reader.overflowed),
+                    or not (
+                        reader is not None
+                        and (reader.overflowed or reader.callback_failed)
+                    ),
+                )
+            if reader is not None and not reader.retain_chunks and reader.has_on_chunk:
+                return Capture(
+                    samples=np.zeros(0, dtype=np.float32),
+                    elapsed_s=elapsed,
+                    sample_rate_hz=SAMPLE_RATE_HZ,
+                    meta={
+                        "spooled": True,
+                        "raw_bytes": reader.received,
+                        "logic_channels": DIGITAL_CHANNELS,
+                    },
+                    logic=None,
+                    dropped=None,
                 )
 
             calibration = link.calibration

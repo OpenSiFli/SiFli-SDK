@@ -420,9 +420,14 @@ class SampleReader:
         #: The byte budget this reader refuses to exceed, if any.
         self.max_bytes = max_bytes
         self._on_chunk = on_chunk
-        self._retain_chunks = bool(retain_chunks)
+        #: Whether the reader keeps received chunks in memory for ``payload()``.
+        self.retain_chunks = bool(retain_chunks)
+        #: Whether a host-side ``on_chunk`` callback was registered.
+        self.has_on_chunk = on_chunk is not None
         #: Set when the budget, rather than the handle, ended the capture.
         self.overflowed = False
+        #: Set when the host-side ``on_chunk`` callback raised an exception.
+        self.callback_failed = False
         #: When the first byte arrived. The capture's sampling window is
         #: measured from here, not from the START command: the first write
         #: after power-on can take a few hundred milliseconds before the
@@ -473,7 +478,7 @@ class SampleReader:
                 if self.first_at is None:
                     self.first_at = time.monotonic()
                     self.first_sample.set()
-                if self._retain_chunks:
+                if self.retain_chunks:
                     self.chunks.append(data)
                 self.received += len(data)
                 if (
@@ -493,6 +498,7 @@ class SampleReader:
                     try:
                         keep_going = self._on_chunk(data)
                     except Exception as exc:  # noqa: BLE001 - surfaced by stop_capture
+                        self.callback_failed = True
                         self.error = exc
                         return
                     if keep_going is False:
