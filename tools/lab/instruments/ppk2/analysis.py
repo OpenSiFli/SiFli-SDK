@@ -1152,7 +1152,11 @@ def _extract_condition(item: Mapping[str, Any], key: str) -> Any:
 
 
 def _is_real_number(val: Any) -> bool:
-    return isinstance(val, (int, float)) and not isinstance(val, bool)
+    return (
+        isinstance(val, (int, float))
+        and not isinstance(val, bool)
+        and (not isinstance(val, float) or math.isfinite(val))
+    )
 
 
 def _norm_condition_value(val: Any) -> Any:
@@ -1224,6 +1228,14 @@ def compare_results(
             and float(v_mv) > 0
         ):
             equiv_ua = float(mean_ua) * float(v_mv) / float(ref_mv)
+        charge_uc = item.get("charge_uc")
+        if charge_uc is None and _is_real_number(item.get("charge_uah")):
+            # Convert microamp-hours to microcoulombs (1 uAh = 3600 uC).
+            charge_uc = float(item["charge_uah"]) * 3600.0
+        energy_uj = item.get("energy_uj")
+        if energy_uj is None and _is_real_number(item.get("energy_uwh")):
+            # Convert microwatt-hours to microjoules (1 uWh = 3600 uJ).
+            energy_uj = float(item["energy_uwh"]) * 3600.0
         rows.append(
             {
                 "label": str(
@@ -1238,8 +1250,8 @@ def compare_results(
                 "base_mean_ua": item.get("base_mean_ua"),
                 "p99_ua": item.get("p99_ua"),
                 "max_ua": item.get("max_ua"),
-                "charge_uc": item.get("charge_uc"),
-                "energy_uj": item.get("energy_uj"),
+                "charge_uc": charge_uc,
+                "energy_uj": energy_uj,
                 "equiv_current_ua_at_ref": equiv_ua,
                 "delta_ua_vs_first": delta_ua,
                 "delta_pct_vs_first": delta_pct,

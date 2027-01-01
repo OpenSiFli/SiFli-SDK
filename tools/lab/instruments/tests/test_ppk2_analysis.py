@@ -356,6 +356,66 @@ class TestProbeAndCompare(InstrumentTestCase):
             {"effective_threshold_ua"},
         )
 
+    def test_compare_converts_live_charge_uah_and_energy_uwh(self):
+        live = {
+            "name": "live_measure",
+            "voltage_mv": 3300,
+            "mean_ua": 100.0,
+            "charge_uah": 0.5,
+            "energy_uwh": 1.65,
+        }
+        offline = {
+            "name": "offline_analysis",
+            "voltage_mv": 3300,
+            "mean_ua": 100.0,
+            "charge_uc": 1800.0,
+            "energy_uj": 5940.0,
+            "charge_uah": 99.0,  # charge_uc takes precedence
+            "energy_uwh": 99.0,  # energy_uj takes precedence
+        }
+        no_voltage = {
+            "name": "no_v",
+            "mean_ua": 50.0,
+            "charge_uah": None,
+            "energy_uwh": None,
+        }
+        zero_offline = {
+            "name": "zero_offline",
+            "voltage_mv": 3300,
+            "mean_ua": 0.0,
+            "charge_uc": 0.0,
+            "energy_uj": 0.0,
+            "charge_uah": 99.0,
+            "energy_uwh": 99.0,
+        }
+        invalid_live = {
+            "name": "invalid_live",
+            "mean_ua": 10.0,
+            "charge_uah": float("nan"),
+            "energy_uwh": float("inf"),
+        }
+        bool_live = {
+            "name": "bool_live",
+            "mean_ua": 10.0,
+            "charge_uah": True,
+            "energy_uwh": False,
+        }
+        comp = compare_results(
+            [live, offline, no_voltage, zero_offline, invalid_live, bool_live]
+        )
+        self.assertAlmostEqual(comp["rows"][0]["charge_uc"], 1800.0)
+        self.assertAlmostEqual(comp["rows"][0]["energy_uj"], 5940.0)
+        self.assertAlmostEqual(comp["rows"][1]["charge_uc"], 1800.0)
+        self.assertAlmostEqual(comp["rows"][1]["energy_uj"], 5940.0)
+        self.assertIsNone(comp["rows"][2]["charge_uc"])
+        self.assertIsNone(comp["rows"][2]["energy_uj"])
+        self.assertEqual(comp["rows"][3]["charge_uc"], 0.0)
+        self.assertEqual(comp["rows"][3]["energy_uj"], 0.0)
+        self.assertIsNone(comp["rows"][4]["charge_uc"])
+        self.assertIsNone(comp["rows"][4]["energy_uj"])
+        self.assertIsNone(comp["rows"][5]["charge_uc"])
+        self.assertIsNone(comp["rows"][5]["energy_uj"])
+
 
 if __name__ == "__main__":
     unittest.main()
