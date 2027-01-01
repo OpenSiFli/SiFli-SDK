@@ -24,8 +24,12 @@ from _support import SdkTestCase
 
 from lab.instruments.ppk2.file import LOST_SAMPLE_UA
 from lab.instruments.ppk2.file import PPK2_MINIMAP_POINTS
+from lab.instruments.ppk2.file import LoadedTrace
 from lab.instruments.ppk2.file import _SessionWriter
 from lab.instruments.ppk2.file import convert_csv_to_ppk2
+from lab.instruments.ppk2.file import load_csv
+from lab.instruments.ppk2.file import load_ppk2
+from lab.instruments.ppk2.file import load_raw
 from lab.instruments.ppk2.file import save_ppk2
 
 #: The float limits the minimap starts from, for a point with no value.
@@ -413,6 +417,282 @@ class TestConvertCsv(_FileTestCase):
             convert_csv_to_ppk2(src, self.path)
 
         self.assertEqual(_read(self.path), earlier)
+
+
+class TestLoadTraces(_FileTestCase):
+    def _write_custom_ppk2(self, metadata, raw_bytes):
+        with zipfile.ZipFile(self.path, "w") as archive:
+            archive.writestr("metadata.json", json.dumps(metadata))
+            archive.writestr("session.raw", raw_bytes)
+            archive.writestr("minimap.raw", "{}")
+
+    def test_load_ppk2_roundtrip_with_logic(self):
+        expected_samples = [0.0, 12.5, 250.25, 0.2]
+        expected_logic = [0x00, 0x01, 0x80, 0xFF]
+        save_ppk2(
+            self.path,
+            expected_samples,
+            100_000,
+            logic=expected_logic,
+        )
+        trace = load_ppk2(self.path)
+        self.assertIsInstance(trace, LoadedTrace)
+        self.assertEqual(trace.source_format, "ppk2")
+        self.assertEqual(trace.sample_rate_hz, 100_000)
+        self.assertFalse(trace.is_binned)
+        self.assertIsNone(trace.bin_period_s)
+        self.assertAlmostEqual(trace.duration_s, 4 / 100_000.0)
+        self.assertEqual(
+            [round(float(v), 3) for v in trace.samples_ua], expected_samples
+        )
+        self.assertIsNotNone(trace.logic)
+        self.assertEqual([int(v) for v in trace.logic], expected_logic)
+        self.assertTrue(
+            any("0.2 uA" in note for note in trace.provenance_notes)
+        )
+
+    def test_load_ppk2_all_zero_pairs_returns_none_logic(self):
+        raw = struct.pack("<fH", 5.0, 0x0000) + struct.pack("<fH", 6.0, 0x0000)
+        self._write_custom_ppk2(
+            {"formatVersion": 2, "metadata": {"samplesPerSecond": 1_000}}, raw
+        )
+        trace = load_ppk2(self.path)
+        self.assertIsNone(trace.logic)
+        self.assertTrue(trace.is_binned)
+        self.assertAlmostEqual(trace.bin_period_s, 0.001)
+
+    def test_load_ppk2_refuses_corrupt_or_invalid_archives(self):
+        with open(self.path, "wb") as handle:
+            handle.write(b"not-a-zip")
+        with self.assertRaisesRegex(ValueError, "invalid .ppk2 ZIP"):
+            load_ppk2(self.path)
+
+        with zipfile.ZipFile(self.path, "w") as archive:
+            archive.writestr("metadata.json", json.dumps({"formatVersion": 2}))
+        with self.assertRaisesRegex(ValueError, "missing session.raw"):
+            load_ppk2(self.path)
+
+        self._write_custom_ppk2(
+            {"formatVersion": 1, "metadata": {"samplesPerSecond": 100_000}},
+            struct.pack("<fH", 1.0, 0x5555),
+        )
+        with self.assertRaisesRegex(ValueError, "formatVersion"):
+            load_ppk2(self.path)
+
+        self._write_custom_ppk2(
+            {"formatVersion": 2, "metadata": {"samplesPerSecond": 1234}},
+            struct.pack("<fH", 1.0, 0x5555),
+        )
+        with self.assertRaisesRegex(ValueError, "1234"):
+            load_ppk2(self.path)
+
+        self._write_custom_ppk2(
+            {"formatVersion": 2, "metadata": {"samplesPerSecond": 100_000}},
+            b"",
+        )
+        with self.assertRaisesRegex(ValueError, "empty"):
+            load_ppk2(self.path)
+
+        self._write_custom_ppk2(
+            {"formatVersion": 2, "metadata": {"samplesPerSecond": 100_000}},
+            b"\x00\x01\x02\x03\x04",
+        )
+        with self.assertRaisesRegex(ValueError, "multiple of 6"):
+            load_ppk2(self.path)
+
+        # Corrupt a byte inside a ZIP_STORED session.raw payload to trigger Bad CRC-32.
+        with zipfile.ZipFile(self.path, "w", compression=zipfile.ZIP_STORED) as archive:
+            archive.writestr(
+                "metadata.json",
+                json.dumps(
+                    {"formatVersion": 2, "metadata": {"samplesPerSecond": 100_000}}
+                ),
+            )
+            archive.writestr("session.raw", struct.pack("<fH", 10.0, 0x5555))
+        blob = bytearray(_read(self.path))
+        with zipfile.ZipFile(self.path, "r") as archive:
+            info = archive.getinfo("session.raw")
+            data_offset = info.header_offset + 30 + len(info.filename) + len(info.extra)
+        blob[data_offset] ^= 0xFF
+        with open(self.path, "wb") as handle:
+            handle.write(blob)
+        with self.assertRaisesRegex(ValueError, "invalid .ppk2 ZIP"):
+            load_ppk2(self.path)
+
+        # Corrupt a byte inside a ZIP_DEFLATED session.raw payload to trigger zlib.error.
+        save_ppk2(self.path, [10.0, 20.0, 30.0, 40.0], 100_000)
+        blob = bytearray(_read(self.path))
+        with zipfile.ZipFile(self.path, "r") as archive:
+            info = archive.getinfo("session.raw")
+            data_offset = info.header_offset + 30 + len(info.filename) + len(info.extra)
+        blob[data_offset] ^= 0xFF
+        with open(self.path, "wb") as handle:
+            handle.write(blob)
+        with self.assertRaisesRegex(ValueError, "invalid .ppk2 ZIP"):
+            load_ppk2(self.path)
+
+    def test_load_raw_dtypes_and_units(self):
+        raw_path = os.path.join(self.root, "trace.raw")
+        with open(raw_path, "wb") as handle:
+            handle.write(struct.pack("<2f", 1.5, 2.5))
+        trace = load_raw(raw_path, sample_rate_hz=100_000, dtype="<f4", unit="ma")
+        self.assertEqual(trace.source_format, "raw")
+        self.assertIsNone(trace.logic)
+        self.assertFalse(trace.is_binned)
+        self.assertEqual(
+            [round(float(v), 3) for v in trace.samples_ua], [1500.0, 2500.0]
+        )
+        self.assertTrue(any("ma" in n for n in trace.provenance_notes))
+
+        with open(raw_path, "wb") as handle:
+            handle.write(struct.pack(">2f", 500.0, 1000.0))
+        trace_be = load_raw(raw_path, sample_rate_hz=1_000, dtype=">f4", unit="na")
+        self.assertTrue(trace_be.is_binned)
+        self.assertEqual(
+            [round(float(v), 3) for v in trace_be.samples_ua], [0.5, 1.0]
+        )
+
+        with open(raw_path, "wb") as handle:
+            handle.write(struct.pack("<2d", 0.001, 0.002))
+        trace_f64 = load_raw(raw_path, sample_rate_hz=10_000, dtype="f64", unit="a")
+        self.assertEqual(
+            [round(float(v), 3) for v in trace_f64.samples_ua], [1000.0, 2000.0]
+        )
+
+    def test_load_raw_refusals(self):
+        raw_path = os.path.join(self.root, "bad.raw")
+        with open(raw_path, "wb") as handle:
+            handle.write(b"")
+        with self.assertRaisesRegex(ValueError, "empty"):
+            load_raw(raw_path, sample_rate_hz=100_000)
+
+        with open(raw_path, "wb") as handle:
+            handle.write(b"\x01\x02\x03")
+        with self.assertRaisesRegex(ValueError, "multiple of 4"):
+            load_raw(raw_path, sample_rate_hz=100_000)
+
+        with self.assertRaisesRegex(ValueError, "positive"):
+            load_raw(raw_path, sample_rate_hz=0)
+        with self.assertRaisesRegex(ValueError, "dtype"):
+            load_raw(raw_path, sample_rate_hz=100_000, dtype="u16")
+        with self.assertRaisesRegex(ValueError, "unit"):
+            load_raw(raw_path, sample_rate_hz=100_000, unit="ka")
+
+    def test_load_csv_preserves_gaps_as_nan_and_decodes_logic(self):
+        src = os.path.join(self.root, "binned.csv")
+        with open(src, "w", encoding="utf-8", newline="") as handle:
+            handle.write(
+                "time_s,current_ua,D0,D1,D2,D3,D4,D5,D6,D7\n"
+                "0.000000,10.0,1,0,0,0,0,0,0,0\n"
+                "0.001000,20.0,0,0,0,0,0,0,0,0\n"
+                "0.004000,50.0,0,0,0,0,0,0,0,1\n"
+            )
+        trace = load_csv(src)
+        self.assertEqual(trace.source_format, "csv")
+        self.assertEqual(trace.sample_rate_hz, 1_000)
+        self.assertTrue(trace.is_binned)
+        self.assertAlmostEqual(trace.bin_period_s, 0.001)
+        self.assertEqual(len(trace.samples_ua), 5)
+        self.assertAlmostEqual(float(trace.samples_ua[0]), 10.0)
+        self.assertAlmostEqual(float(trace.samples_ua[1]), 20.0)
+        self.assertTrue(math.isnan(float(trace.samples_ua[2])))
+        self.assertTrue(math.isnan(float(trace.samples_ua[3])))
+        self.assertAlmostEqual(float(trace.samples_ua[4]), 50.0)
+        self.assertEqual(len(trace.gaps), 1)
+        self.assertAlmostEqual(trace.gaps[0][0], 0.002)
+        self.assertAlmostEqual(trace.gaps[0][1], 0.002)
+        self.assertEqual([int(v) for v in trace.logic], [0x01, 0x00, 0x00, 0x00, 0x80])
+        self.assertTrue(any("NaN" in n for n in trace.provenance_notes))
+
+    def test_load_csv_refusals(self):
+        src = os.path.join(self.root, "back.csv")
+        with open(src, "w", encoding="utf-8", newline="") as handle:
+            handle.write("time_s,current_ua\n0.000,1.0\n0.001,2.0\n0.0005,3.0\n")
+        with self.assertRaisesRegex(ValueError, "advance by a full sample"):
+            load_csv(src)
+
+        single = os.path.join(self.root, "one.csv")
+        with open(single, "w", encoding="utf-8", newline="") as handle:
+            handle.write("time_s,current_ua\n0.000,1.0\n")
+        with self.assertRaisesRegex(ValueError, "at least two samples"):
+            load_csv(single)
+
+        huge = os.path.join(self.root, "huge.csv")
+        with open(huge, "w", encoding="utf-8", newline="") as handle:
+            handle.write("time_s,current_ua\n0.000,1.0\n0.001,2.0\n20000.0,3.0\n")
+        with self.assertRaisesRegex(ValueError, "exceed"):
+            load_csv(huge)
+
+        # Cumulative gaps exceeding _MAX_CSV_GAP_SLOTS across multiple jumps.
+        cum = os.path.join(self.root, "cum.csv")
+        with open(cum, "w", encoding="utf-8", newline="") as handle:
+            handle.write(
+                "time_s,current_ua\n"
+                "0.000,1.0\n"
+                "0.001,2.0\n"
+                "6000.001,3.0\n"
+                "12000.001,4.0\n"
+            )
+        with self.assertRaisesRegex(ValueError, "cumulative"):
+            load_csv(cum)
+
+        # High-rate non-uniform CSV must be rejected rather than bypassing grid checks.
+        high_rate = os.path.join(self.root, "high_rate.csv")
+        with open(high_rate, "w", encoding="utf-8", newline="") as handle:
+            handle.write(
+                "time_s,current_ua\n"
+                "0.000000,1.0\n"
+                "0.000002,2.0\n"
+                "0.000005,3.0\n"
+            )
+        with self.assertRaisesRegex(ValueError, "outside"):
+            load_csv(high_rate)
+
+    def test_load_csv_full_rate_sets_bin_period_none_and_logic_none(self):
+        src = os.path.join(self.root, "full.csv")
+        with open(src, "w", encoding="utf-8", newline="") as handle:
+            handle.write(
+                "time_s,current_ua\n"
+                "0.000000,10.0\n"
+                "0.000010,20.0\n"
+                "0.000020,30.0\n"
+            )
+        trace = load_csv(src)
+        self.assertEqual(trace.sample_rate_hz, 100_000)
+        self.assertFalse(trace.is_binned)
+        self.assertIsNone(trace.bin_period_s)
+        self.assertIsNone(trace.logic)
+
+    def test_file_module_imports_without_numpy(self):
+        import subprocess
+        import sys
+        from _support import TOOLS_DIR
+
+        probe = f"""
+import sys
+sys.path.insert(0, {TOOLS_DIR!r})
+class Blocker:
+    def find_spec(self, name, path=None, target=None):
+        if name.split(".", 1)[0] == "numpy":
+            raise ModuleNotFoundError("blocked numpy", name="numpy")
+        return None
+sys.meta_path.insert(0, Blocker())
+import lab.instruments.ppk2.file as mod
+assert hasattr(mod, "load_ppk2")
+assert hasattr(mod, "load_raw")
+assert hasattr(mod, "load_csv")
+assert "numpy" not in sys.modules
+print("ok")
+"""
+        completed = subprocess.run(
+            [sys.executable, "-I", "-c", probe],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=30,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(completed.stdout.strip(), "ok")
 
 
 if __name__ == "__main__":
