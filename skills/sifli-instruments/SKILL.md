@@ -21,7 +21,7 @@ Workflow, safety constraints, and traps for driving PPK2 and logic analyzers wit
 1. **Discover first**: run `sdk.py ppk info` (no remote lease) to confirm ports and capabilities.
 2. **Voltage safety**: confirm the board's rated supply voltage before running `on --voltage <MV>`, `voltage <MV>`, `cycle --voltage <MV>`, or `session open --voltage <MV>` (`800`–`5000` mV). Never guess a voltage.
 3. **Persistent local sessions (explicit session + implicit on/off daemon)**:
-   - `sdk.py ppk on` without an active session starts an **implicit** background daemon (`origin="implicit"`), keeping the serial port and tracked power state alive.
+   - `sdk.py ppk on` without an active session starts an **implicit** background daemon (`origin="implicit"`), keeping the serial port and tracked power state alive. It always uses `on_exit="power-off"` and automatically closes and powers off the DUT after `1800` s idle with no active recording; use `sdk.py ppk session open --voltage <MV> --power-on --on-exit keep` (with the board's confirmed rated voltage) for sustained unattended power.
    - `sdk.py ppk off` powers down **and closes** an implicit session automatically; an **explicit** session from `sdk.py ppk session open` stays open on `ppk off` unless you pass `--close` (or run `sdk.py ppk session close`).
    - Use `session list` and `session status` to inspect active local daemons. Without an active session, local `info` and `status` report `powered` as `unknown` (`null` in `--json`). Do not assume `unknown` means off.
    - Keep `SIFLI_PPK_SESSION_DIR` and `SIFLI_PPK_REMOTE_STATE` in a private user directory (never a shared multi-user directory on Windows).

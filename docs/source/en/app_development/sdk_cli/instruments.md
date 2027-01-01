@@ -33,7 +33,7 @@ options):
 Remote-only options are rejected locally, and local-only options (`--port`,
 `--session`, `--driver`, `--conn`, `--sigrok-cli`, `--firmware-dir`,
 `--allow-kingstvis`) are rejected with `--agent-url` (`off --close` is also
-local-only and has no effect remotely).
+local-only and is rejected with `--agent-url`).
 
 ## 2. `sdk.py ppk`
 

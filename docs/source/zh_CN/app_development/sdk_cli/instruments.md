@@ -28,8 +28,8 @@
 
 远程专属选项在本地模式下会被拒绝，本地专属选项（`--port`、`--session`、
 `--driver`、`--conn`、`--sigrok-cli`、`--firmware-dir`、`--allow-kingstvis`）
-在使用 `--agent-url` 时同样会被拒绝（`off --close` 亦仅适用于本地，远程下不
-生效）。
+在使用 `--agent-url` 时同样会被拒绝（`off --close` 亦仅适用于本地，与
+`--agent-url` 同用会被拒绝）。
 
 ## 2. `sdk.py ppk`
 
