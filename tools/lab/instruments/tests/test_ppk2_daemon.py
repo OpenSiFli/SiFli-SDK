@@ -210,6 +210,177 @@ class TestValidationAndLock(InstrumentTestCase):
             with self.assertRaises(ValueError):
                 daemon_mod._reject_windows_unc_or_device(r"\\.\pipe\ppk")
 
+    def test_spawn_daemon_accepts_windows_shim_pid_with_valid_nonce(self):
+        import hashlib
+        import io
+
+        captured_nonce = {}
+
+        class _FakeStdin(io.BytesIO):
+            def write(self, b):
+                captured_nonce["raw"] = bytes(b).decode("ascii").strip()
+                return super().write(b)
+
+        class _FakeProc:
+            def __init__(self, cmd, **_kw):
+                self.pid = os.getpid() + 50000  # simulates launcher shim PID != child PID
+                self.returncode = None
+                self.killed = False
+                self.stdin = _FakeStdin()
+                self._sid = next(
+                    a.split("=", 1)[1] for a in cmd if a.startswith("--session-id=")
+                )
+
+            def poll(self):
+                return self.returncode
+
+            def kill(self):
+                self.killed = True
+                self.returncode = -9
+
+        def _fake_popen(cmd, **kw):
+            proc = _FakeProc(cmd, **kw)
+            orig_close = proc.stdin.close
+
+            def _write_record_on_close():
+                orig_close()
+                digest = hashlib.sha256(
+                    captured_nonce["raw"].encode("ascii")
+                ).hexdigest()
+                rec = {
+                    "version": 1,
+                    "session_id": proc._sid,
+                    "pid": os.getpid(),  # distinct live child PID
+                    "host": "127.0.0.1",
+                    "tcp_port": 12345,
+                    "token": "tok_shim",
+                    "spawn_digest": digest,
+                }
+                with open(
+                    os.path.join(self.root, f"{proc._sid}.json"), "w", encoding="utf-8"
+                ) as handle:
+                    json.dump(rec, handle)
+
+            proc.stdin.close = _write_record_on_close
+            return proc
+
+        t0 = time.monotonic()
+        with mock.patch.object(daemon_mod.os, "name", "nt"), \
+             mock.patch.object(daemon_mod, "_pid_alive", return_value=True) as mock_alive, \
+             mock.patch.object(daemon_mod.subprocess, "Popen", side_effect=_fake_popen), \
+             mock.patch.object(daemon_mod.PpkDaemonClient, "request", return_value={"session_id": "ok"}):
+            res = daemon_mod.spawn_daemon(session_dir=self.root)
+        mock_alive.assert_called_with(os.getpid())
+        self.assertLess(time.monotonic() - t0, 2.0)
+        self.assertEqual(res["session_id"], "ok")
+        # _strip_secret must drop spawn_digest alongside token.
+        stripped = daemon_mod._strip_secret({"session_id": "x", "token": "t", "spawn_digest": "d"})
+        self.assertNotIn("spawn_digest", stripped)
+        self.assertNotIn("token", stripped)
+
+    def test_spawn_daemon_timeout_keeps_record_when_close_fails_and_pid_alive(self):
+        import hashlib
+        import io
+
+        sid_holder = {}
+        captured_nonce = {}
+        root = self.root
+
+        class _CaptureStdin(io.BytesIO):
+            def write(self, b):
+                captured_nonce["raw"] = b.decode("ascii").strip()
+                return super().write(b)
+
+        class _FakeProc:
+            def __init__(self, cmd, **_kw):
+                self.pid = 999999  # launcher shim
+                self.returncode = None
+                self.stdin = _CaptureStdin()
+                self._sid = next(
+                    a.split("=", 1)[1] for a in cmd if a.startswith("--session-id=")
+                )
+                sid_holder["sid"] = self._sid
+
+            def poll(self):
+                return self.returncode
+
+            def kill(self):
+                self.returncode = -9
+
+        def _fake_popen(cmd, **kw):
+            proc = _FakeProc(cmd, **kw)
+            orig_close = proc.stdin.close
+
+            def _write_record_on_close():
+                orig_close()
+                digest = hashlib.sha256(captured_nonce["raw"].encode("ascii")).hexdigest()
+                rec = {
+                    "version": 1,
+                    "session_id": proc._sid,
+                    "pid": os.getpid(),
+                    "host": "127.0.0.1",
+                    "tcp_port": 12345,
+                    "token": "tok_alive",
+                    "spawn_digest": digest,
+                }
+                with open(os.path.join(root, f"{proc._sid}.json"), "w", encoding="utf-8") as fh:
+                    json.dump(rec, fh)
+
+            proc.stdin.close = _write_record_on_close
+            return proc
+
+        with mock.patch.object(daemon_mod.os, "name", "nt"), \
+             mock.patch.object(daemon_mod, "START_TIMEOUT_S", 0.05), \
+             mock.patch.object(daemon_mod, "_POLL_S", 0.01), \
+             mock.patch.object(daemon_mod, "_pid_alive", return_value=True), \
+             mock.patch.object(daemon_mod.subprocess, "Popen", side_effect=_fake_popen), \
+             mock.patch.object(daemon_mod.PpkDaemonClient, "request", side_effect=PpkSessionLostError("timeout")):
+            with self.assertRaisesRegex(PpkDaemonError, "did not start"):
+                daemon_mod.spawn_daemon(session_dir=self.root)
+        self.assertTrue(os.path.isfile(os.path.join(self.root, f"{sid_holder['sid']}.json")))
+
+    def test_spawn_daemon_rejects_mismatched_nonce_fast(self):
+        import io
+
+        killed_holder = []
+        root = self.root
+
+        class _FakeProc:
+            def __init__(self, cmd, **_kw):
+                self.pid = os.getpid()
+                self.returncode = None
+                self.stdin = io.BytesIO()
+                self._sid = next(
+                    a.split("=", 1)[1] for a in cmd if a.startswith("--session-id=")
+                )
+                rec = {
+                    "version": 1,
+                    "session_id": self._sid,
+                    "pid": os.getpid(),
+                    "host": "127.0.0.1",
+                    "tcp_port": 12345,
+                    "token": "tok_bad",
+                    "spawn_digest": "0" * 64,
+                }
+                with open(
+                    os.path.join(root, f"{self._sid}.json"), "w", encoding="utf-8"
+                ) as handle:
+                    json.dump(rec, handle)
+
+            def poll(self):
+                return self.returncode
+
+            def kill(self):
+                killed_holder.append(True)
+                self.returncode = -9
+
+        t0 = time.monotonic()
+        with mock.patch.object(daemon_mod.subprocess, "Popen", side_effect=_FakeProc):
+            with self.assertRaisesRegex(PpkDaemonError, "does not match spawned daemon"):
+                daemon_mod.spawn_daemon(session_dir=self.root)
+        self.assertLess(time.monotonic() - t0, 2.0)
+        self.assertTrue(killed_holder)
+
 
 class TestDaemonServer(InstrumentTestCase):
     def _start_server(self, backend, *, on_exit="power-off", chunk_flush_bytes=512, sleeper=None):

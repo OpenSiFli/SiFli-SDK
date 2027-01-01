@@ -458,7 +458,7 @@ class DeviceLock:
 
 
 def _strip_secret(record: Mapping[str, Any]) -> Dict[str, Any]:
-    return {k: v for k, v in record.items() if k != "token"}
+    return {k: v for k, v in record.items() if k not in ("token", "spawn_digest")}
 
 
 def load_session(session_id: str, session_dir: Optional[str] = None) -> Dict[str, Any]:
@@ -2142,6 +2142,8 @@ def spawn_daemon(
     tools_dir = os.path.dirname(
         os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     )
+    spawn_nonce = secrets.token_hex(16)
+    expected_digest = hashlib.sha256(spawn_nonce.encode("ascii")).hexdigest()
     cmd = [
         sys.executable,
         "-m",
@@ -2153,6 +2155,7 @@ def spawn_daemon(
         f"--on-exit={on_exit}",
         f"--idle-timeout={float(idle_timeout_s)}",
         f"--session-dir={root}",
+        "--expect-spawn-nonce",
     ]
     if voltage_mv is not None:
         cmd.append(f"--voltage={_strict_int(voltage_mv, 'voltage_mv')}")
@@ -2166,7 +2169,7 @@ def spawn_daemon(
     )
 
     kwargs: Dict[str, Any] = {
-        "stdin": subprocess.DEVNULL,
+        "stdin": subprocess.PIPE,
         "stderr": subprocess.STDOUT,
         "env": env,
     }
@@ -2183,6 +2186,17 @@ def spawn_daemon(
     )
     with os.fdopen(log_fd, "w", encoding="utf-8") as log_handle:
         proc = subprocess.Popen(cmd, stdout=log_handle, **kwargs)
+    if proc.stdin is not None:
+        try:
+            proc.stdin.write(f"{spawn_nonce}\n".encode("ascii"))
+            proc.stdin.flush()
+        except (BrokenPipeError, OSError):
+            pass
+        finally:
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
 
     deadline = time.monotonic() + START_TIMEOUT_S
     sess_file = _session_path(session_id, root)
@@ -2190,12 +2204,35 @@ def spawn_daemon(
         if os.path.isfile(sess_file):
             try:
                 rec = load_session(session_id, root)
-                if rec.get("pid") != proc.pid:
-                    raise PpkDaemonError("session record pid does not match spawned daemon")
+            except (FileNotFoundError, json.JSONDecodeError, PermissionError):
+                rec = None
+            if rec is not None:
+                rec_digest = rec.get("spawn_digest")
+                if not isinstance(rec_digest, str) or not hmac.compare_digest(
+                    rec_digest.encode("utf-8"), expected_digest.encode("utf-8")
+                ):
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+                    raise PpkDaemonError("session record does not match spawned daemon")
+                rec_pid = rec.get("pid")
+                if os.name != "nt":
+                    if rec_pid != proc.pid:
+                        try:
+                            proc.kill()
+                        except OSError:
+                            pass
+                        raise PpkDaemonError(
+                            "session record pid does not match spawned daemon"
+                        )
+                elif not isinstance(rec_pid, int) or isinstance(rec_pid, bool) or not _pid_alive(rec_pid):
+                    raise PpkDaemonError("spawned daemon pid is not alive")
                 client = PpkDaemonClient(rec)
-                return client.request("status", timeout=5.0)
-            except (OSError, ValueError, PpkDaemonError):
-                pass
+                try:
+                    return client.request("status", timeout=5.0)
+                except (OSError, PpkSessionLostError):
+                    pass
         if proc.poll() is not None:
             detail = ""
             try:
@@ -2210,6 +2247,28 @@ def spawn_daemon(
             )
         time.sleep(_POLL_S)
 
+    if os.path.isfile(sess_file):
+        try:
+            rec = load_session(session_id, root)
+            rec_digest = rec.get("spawn_digest")
+            if isinstance(rec_digest, str) and hmac.compare_digest(
+                rec_digest.encode("utf-8"), expected_digest.encode("utf-8")
+            ):
+                closed_ok = False
+                try:
+                    PpkDaemonClient(rec).request("close", timeout=2.0)
+                    closed_ok = True
+                except (OSError, ValueError, PpkDaemonError):
+                    pass
+                rec_pid = rec.get("pid")
+                if closed_ok or not (
+                    isinstance(rec_pid, int)
+                    and not isinstance(rec_pid, bool)
+                    and _pid_alive(rec_pid)
+                ):
+                    remove_session(session_id, root)
+        except (OSError, ValueError, PpkDaemonError):
+            pass
     try:
         proc.kill()
     except OSError:
@@ -2232,6 +2291,7 @@ def serve_daemon(
     *,
     session_dir: Optional[str] = None,
     write_session_file: bool = True,
+    spawn_digest: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Start loopback TCP server, optionally publish session JSON, run until stop."""
     root = _ensure_safe_dir(session_dir or daemon.session_dir)
@@ -2255,6 +2315,8 @@ def serve_daemon(
         "idle_timeout_s": daemon.idle_timeout_s,
         "started_at": daemon.started_at,
     }
+    if spawn_digest is not None:
+        record["spawn_digest"] = spawn_digest
     if write_session_file:
         _atomic_write_json(_session_path(daemon.session_id, root), record)
 
@@ -2291,10 +2353,23 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--on-exit", choices=("power-off", "keep"), default="power-off")
     parser.add_argument("--idle-timeout", type=float, default=DEFAULT_IDLE_TIMEOUT_S)
     parser.add_argument("--session-dir", default=None)
+    parser.add_argument("--expect-spawn-nonce", action="store_true")
     args = parser.parse_args(argv)
 
     from .backend import SerialPpk2Backend
     from .base import Ppk2Options
+
+    spawn_digest: Optional[str] = None
+    if args.expect_spawn_nonce:
+        try:
+            raw_nonce = sys.stdin.readline().strip()
+            if not raw_nonce:
+                print("error: missing spawn nonce on stdin", flush=True)
+                return 1
+            spawn_digest = hashlib.sha256(raw_nonce.encode("ascii")).hexdigest()
+        except (OSError, UnicodeEncodeError) as exc:
+            print(f"error: invalid spawn nonce: {exc}", flush=True)
+            return 1
 
     try:
         root = _ensure_safe_dir(args.session_dir or default_session_dir())
@@ -2345,7 +2420,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     daemon._powered = True
                     daemon._last_power_cmd = "on"
                     daemon._last_power_cmd_at = _utc_now()
-                serve_daemon(daemon, session_dir=root, write_session_file=True)
+                serve_daemon(
+                    daemon,
+                    session_dir=root,
+                    write_session_file=True,
+                    spawn_digest=spawn_digest,
+                )
             finally:
                 if extra_lock is not None:
                     extra_lock.release()
