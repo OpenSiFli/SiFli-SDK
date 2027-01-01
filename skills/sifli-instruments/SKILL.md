@@ -11,19 +11,26 @@ Workflow, safety constraints, and traps for driving PPK2 and logic analyzers wit
 
 ## 1. Local vs Remote Mode (Shared Lease Model)
 
-- **Local mode (default)**: talks directly to hardware attached to this machine (`--port`, `--driver`, `--conn`, `--sigrok-cli`, `--firmware-dir`, `--allow-kingstvis`).
+- **Local mode (default)**: talks directly to hardware attached to this machine (`--port`, `--session`, `--driver`, `--conn`, `--sigrok-cli`, `--firmware-dir`, `--allow-kingstvis`; `off --close` is also local-only).
 - **Remote mode (`--agent-url`)**: routes through a Lab Agent with `-p/--platform` or `--testbed-id` (mutually exclusive). It shares `~/.sifli/debug-leases.json` and the non-loopback `--allow-remote-debug` guard with `sdk.py debug`.
 - **Release leases explicitly**: remote commands keep the debug lease on exit (except `info`, which takes no lease). Release with `sdk.py debug release --agent-url <URL> --testbed-id <ID>` before handing the board back to `sdk.py test run`.
-- **No option mixing**: remote-only options are rejected locally, and local-only options are rejected with `--agent-url`. Offline commands (`ppk convert`, `la analyze`) accept no remote options.
+- **No option mixing**: remote-only options are rejected locally, and local-only options are rejected with `--agent-url`. Offline commands (`ppk convert`, `ppk analyze`, `ppk plot`, `ppk compare`, `la analyze`) accept no remote options.
 
 ## 2. Nordic PPK2 (`sdk.py ppk`)
 
 1. **Discover first**: run `sdk.py ppk info` (no remote lease) to confirm ports and capabilities.
-2. **Voltage safety**: confirm the board's rated supply voltage before running `on --voltage <MV>`, `voltage <MV>`, or `cycle --voltage <MV>` (`800`–`5000` mV). Never guess a voltage.
-3. **Local power persists on exit**: local `on`, `voltage`, `cycle`, and `measure` close only the serial handle and **never** call `power_off()`. Run `sdk.py ppk off` explicitly when you want the DUT powered down.
-4. **Local state is unknown across invocations**: PPK2 serial metadata does not report the live switch state, so local `info` and `status` report `powered` as `unknown` (`null` in `--json`). Do not assume `unknown` means off.
+2. **Voltage safety**: confirm the board's rated supply voltage before running `on --voltage <MV>`, `voltage <MV>`, `cycle --voltage <MV>`, or `session open --voltage <MV>` (`800`–`5000` mV). Never guess a voltage.
+3. **Persistent local sessions (explicit session + implicit on/off daemon)**:
+   - `sdk.py ppk on` without an active session starts an **implicit** background daemon (`origin="implicit"`), keeping the serial port and tracked power state alive.
+   - `sdk.py ppk off` powers down **and closes** an implicit session automatically; an **explicit** session from `sdk.py ppk session open` stays open on `ppk off` unless you pass `--close` (or run `sdk.py ppk session close`).
+   - Use `session list` and `session status` to inspect active local daemons. Without an active session, local `info` and `status` report `powered` as `unknown` (`null` in `--json`). Do not assume `unknown` means off.
+   - Keep `SIFLI_PPK_SESSION_DIR` and `SIFLI_PPK_REMOTE_STATE` in a private user directory (never a shared multi-user directory on Windows).
+4. **Sanity-check load before long captures**: run `sdk.py ppk probe --seconds 3 --min-ua 2 --strict` to catch disconnected/unpowered DUTs (`suspect_no_load`).
 5. **Recovering deep-sleeping boards**: when a board powered by PPK2 stops responding to UART/J-Link due to PM sleep, `sdk.py ppk cycle` (default `--off 1.0`, max `30` s) can power-cycle it before flashing or attaching the probe.
-6. **Capture & offline conversion**: use `ppk measure` for live current/logic statistics and CSV/RAW/`.ppk2` export; use `ppk convert CSV OUT_PPK2` to convert an existing `time_s,current_ua[,D0..D7]` CSV offline.
+6. **Live & segmented captures**:
+   - `ppk measure` supports `--settle`, `--skip-first` (mutually exclusive with triggers), `--save DIR` (`<name>.ppk2`/`.json`/`.csv`, add `--raw-export` for `.raw`), explicit `--csv`/`--ppk2`/`--raw PATH` (works with active sessions too), and host-side triggers (`--trigger D0..D7` or `--trigger-current-ua`). Local reports `trigger_mode: "host_streaming"`; remote reports `trigger_mode: "offline_window"` (hysteresis `> 0` is local only).
+   - For manual multi-step flows: `ppk start --name <STEM>` -> user action -> `ppk mark --name <LABEL>` -> `ppk stop --save <DIR>` (add `--raw` flag for `.raw`). `stop` uses the name from `start` and **never** toggles DUT power. Locally, `start` requires an active session (`session open` or `ppk on`).
+7. **Offline tools**: `ppk convert`, `ppk analyze` (stats, event clustering, spike detection/filtering, channel labels; never fabricates energy when voltage is unknown), `ppk plot` (Pillow + numpy PNG/bundle), and `ppk compare` (`.json`, `.ppk2`, `.csv`; `.raw` rejected).
 
 ## 3. Logic Analyzer (`sdk.py la`)
 
