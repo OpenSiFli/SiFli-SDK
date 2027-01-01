@@ -52,8 +52,19 @@ from lab.instruments.ppk2 import create_service
 from lab.instruments.ppk2 import parse_ppk2_options
 from lab.instruments.ppk2 import service as service_module
 from lab.instruments.ppk2 import summarize
+from lab.instruments.ppk2.base import DEFAULT_MAX_ARTIFACT_MB
+from lab.instruments.ppk2.base import DEFAULT_MAX_SPOOL_MB
 from lab.instruments.ppk2.base import MAX_CAPTURE_S
+from lab.instruments.ppk2.base import MAX_MAX_ARTIFACT_MB
+from lab.instruments.ppk2.base import MAX_MAX_SPOOL_MB
+from lab.instruments.ppk2.base import MIN_MAX_ARTIFACT_MB
+from lab.instruments.ppk2.base import MIN_MAX_SPOOL_MB
 from lab.instruments.ppk2.base import PPK2_FIXTURE
+from lab.instruments.ppk2.base import SAMPLE_BYTES
+from lab.instruments.ppk2.base import SAMPLE_RATE_HZ
+from lab.instruments.ppk2.protocol import Calibration
+from lab.instruments.ppk2.spool import SpoolError
+from lab.instruments.ppk2.spool import StreamingStats
 from lab.agent.server import _redact_tokens
 from lab.agent.usb_host.base import ComPort
 from lab.agent.usb_host.base import UsbDevice
@@ -230,6 +241,8 @@ class TestClaim(ServiceTestCase):
         self.assertTrue(payload["supported"])
         self.assertEqual(payload["backend"], "fake")
         self.assertEqual(payload["max_capture_s"], 30)
+        self.assertEqual(payload["max_spool_mb"], DEFAULT_MAX_SPOOL_MB)
+        self.assertEqual(payload["max_artifact_mb"], DEFAULT_MAX_ARTIFACT_MB)
         self.assertEqual(payload["voltage_range_mv"], [800, 5000])
 
 
@@ -1806,9 +1819,17 @@ testbed:
             "max_capture_s: 0",
             "max_capture_s: -1",
             "max_capture_s: 1.5",
-            "max_capture_s: 121",
+            f"max_capture_s: {MAX_CAPTURE_S + 1}",
             "retention_days: 0",
             "retention_days: -2",
+            f"max_spool_mb: {MIN_MAX_SPOOL_MB - 1}",
+            f"max_spool_mb: {MAX_MAX_SPOOL_MB + 1}",
+            "max_spool_mb: true",
+            "max_spool_mb: 16.5",
+            f"max_artifact_mb: {MIN_MAX_ARTIFACT_MB - 1}",
+            f"max_artifact_mb: {MAX_MAX_ARTIFACT_MB + 1}",
+            "max_artifact_mb: false",
+            "max_artifact_mb: 32.5",
         ):
             with self.subTest(extra=extra):
                 with self.assertRaises(ConfigError):
@@ -1820,6 +1841,7 @@ testbed:
                     )
 
     def test_max_capture_s_accepts_its_ceiling(self):
+        self.assertEqual(MAX_CAPTURE_S, 3600)
         options = parse_ppk2_options(
             {
                 "port": "COM7",
@@ -2058,6 +2080,519 @@ class TestRuntimeWiring(LabTestCase):
         self.assertIsNone(runtime.holder)
         self.assertFalse(runtime.busy)
         self.assertEqual(runtime._requested_fixtures, [])
+
+
+class StreamingFakeBackend(FakeBackend):
+    """Fake backend exposing ``current_calibration`` and chunked ``on_chunk``."""
+
+    def __init__(
+        self,
+        *,
+        raw_chunks=None,
+        elapsed_s: float = 0.01,
+        calibration: Optional[Calibration] = None,
+        chunk_error: Optional[Exception] = None,
+    ) -> None:
+        super().__init__(elapsed_s=elapsed_s)
+        self._calibration = calibration or Calibration(vdd_mv=3300, calibrated="True")
+        if raw_chunks is None:
+            frames = [
+                (((i & 0xFF) << 24) | ((i & 0x3F) << 18) | 1000).to_bytes(4, "little")
+                for i in range(1000)
+            ]
+            blob = b"".join(frames)
+            raw_chunks = [blob[:1500], blob[1500:]]
+        self.raw_chunks = list(raw_chunks)
+        self.chunk_error = chunk_error
+        self.seen_on_chunk = None
+        self.seen_retain_chunks = None
+        self._stop_error: Optional[Exception] = None
+
+    def current_calibration(self):
+        return self._calibration
+
+    def start_capture(self, limit_s=None, *, on_chunk=None, retain_chunks=True):
+        self.calls.append("start")
+        self.limit_s = limit_s
+        self.seen_on_chunk = on_chunk
+        self.seen_retain_chunks = retain_chunks
+        self._stop_error = None
+        self.first_at = time.monotonic()
+        if on_chunk is not None:
+            for chunk in self.raw_chunks:
+                try:
+                    if self.chunk_error is not None:
+                        raise self.chunk_error
+                    on_chunk(chunk)
+                except Exception as exc:  # noqa: BLE001 - mirror SampleReader
+                    self._stop_error = Ppk2CaptureFailed(
+                        f"reading from PPK2 failed: {exc}", link_lost=False
+                    )
+                    break
+
+    def stop_capture(self):
+        self.calls.append("stop")
+        if self._stop_error is not None:
+            err, self._stop_error = self._stop_error, None
+            raise err
+        if self.seen_on_chunk is not None and not self.seen_retain_chunks:
+            return Capture(
+                samples=np.zeros(0, dtype=np.float32),
+                elapsed_s=self.elapsed_s,
+                sample_rate_hz=SAMPLE_RATE_HZ,
+                meta={"spooled": True, "raw_bytes": sum(len(c) for c in self.raw_chunks)},
+                logic=None,
+                dropped=None,
+            )
+        return super().stop_capture()
+
+
+class TestSpooledCaptureAndQuotas(ServiceTestCase):
+    def _make_file(self, path: str, size: int, mtime: float) -> None:
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        with open(path, "wb") as handle:
+            handle.write(b"\x00" * size)
+        os.utime(os.path.dirname(path), (mtime, mtime))
+
+    def test_spooled_capture_retain_samples_writes_artifacts_and_cleans_spool(self):
+        backend = StreamingFakeBackend(elapsed_s=0.01)
+        service = self.make_service(backend)
+        service.claim()
+        seen_max_bytes = []
+        orig_spooler = service_module.ChunkSpooler
+
+        def _spy_spooler(*args, **kwargs):
+            seen_max_bytes.append(kwargs.get("max_total_bytes"))
+            return orig_spooler(*args, **kwargs)
+
+        with mock.patch.object(service_module, "ChunkSpooler", side_effect=_spy_spooler):
+            started = service.start_capture("streamed", seconds=1.0, retain_samples=True)
+        token = started["token"]
+        self.assertEqual(seen_max_bytes, [service.options.max_spool_mb * 1024 * 1024])
+        self.assertIsNotNone(backend.seen_on_chunk)
+        self.assertFalse(backend.seen_retain_chunks)
+        service.stop_capture(token)
+        result = service.wait_capture(token, timeout=5.0)
+
+        self.assertEqual(result["state"], "done")
+        self.assertEqual(result["summary"]["samples"], 1000)
+        self.assertEqual(result["summary"]["dropped"], False)
+        self.assertEqual(result["artifacts"]["raw"]["size"], 1000 * SAMPLE_BYTES)
+        self.assertEqual(result["artifacts"]["logic"]["size"], 1000)
+
+        cap_dir = os.path.join(self.artifact_root(), token)
+        self.assertTrue(os.path.isfile(os.path.join(cap_dir, "raw.f32")))
+        self.assertTrue(os.path.isfile(os.path.join(cap_dir, "logic.u8")))
+        self.assertTrue(os.path.isfile(os.path.join(cap_dir, "meta.json")))
+        self.assertFalse(os.path.exists(os.path.join(cap_dir, "spool")))
+        with open(os.path.join(cap_dir, "meta.json"), "r", encoding="utf-8") as fh:
+            meta = json.load(fh)
+        self.assertTrue(meta["capture"]["spooled"])
+        self.assertEqual(meta["capture"]["quantile_mode"], "exact")
+        self.assertEqual(meta["capture"]["raw_bytes"], 4000)
+        raw_blob = service.read_artifact(token, "raw", offset=0, length=4000)
+        self.assertEqual(raw_blob["length"], 4000)
+
+    def test_spooled_capture_without_retain_samples_skips_raw_and_logic(self):
+        backend = StreamingFakeBackend(elapsed_s=0.01)
+        service = self.make_service(backend)
+        service.claim()
+        started = service.start_capture("summary-only", retain_samples=False)
+        token = started["token"]
+        service.stop_capture(token)
+        result = service.wait_capture(token, timeout=5.0)
+
+        self.assertEqual(result["state"], "done")
+        self.assertEqual(result["artifacts"], {})
+        self.assertEqual(result["summary"]["samples"], 1000)
+        cap_dir = os.path.join(self.artifact_root(), token)
+        self.assertFalse(os.path.exists(os.path.join(cap_dir, "raw.f32")))
+        self.assertFalse(os.path.exists(os.path.join(cap_dir, "logic.u8")))
+        self.assertTrue(os.path.isfile(os.path.join(cap_dir, "meta.json")))
+        self.assertFalse(os.path.exists(os.path.join(cap_dir, "spool")))
+
+    def test_spool_quota_error_keeps_link_open_and_cleans_spool(self):
+        class OneChunkThenQuotaErrorBackend(StreamingFakeBackend):
+            def __init__(self) -> None:
+                super().__init__(elapsed_s=0.01)
+                self.chunk_files_before_error = 0
+
+            def start_capture(self, limit_s=None, *, on_chunk=None, retain_chunks=True):
+                self.calls.append("start")
+                self.limit_s = limit_s
+                self.seen_on_chunk = on_chunk
+                self.seen_retain_chunks = retain_chunks
+                self._stop_error = None
+                self.first_at = time.monotonic()
+                if on_chunk is not None:
+                    try:
+                        on_chunk(self.raw_chunks[0])
+                        raise SpoolError("recording exceeded spool byte limit (1024 bytes)")
+                    except Exception as exc:  # noqa: BLE001 - mirror SampleReader
+                        self._stop_error = Ppk2CaptureFailed(
+                            f"reading from PPK2 failed: {exc}", link_lost=False
+                        )
+
+        backend = OneChunkThenQuotaErrorBackend()
+        service = self.make_service(backend)
+        service.claim()
+        started = service.start_capture("quota-hit", retain_samples=True)
+        token = started["token"]
+        spool_dir = os.path.join(self.artifact_root(), token, "spool")
+        # Force the first chunk onto disk before stopping so error cleanup drains real files.
+        measurement = service._measurements[token]
+        measurement.spooler.drain()
+        self.assertGreaterEqual(measurement.spooler.chunk_count(), 1)
+        self.assertTrue(os.path.isdir(spool_dir))
+        service.stop_capture(token)
+        with self.assertRaises(Ppk2CaptureFailed) as ctx:
+            service.wait_capture(token, timeout=5.0)
+        self.assertFalse(ctx.exception.link_lost)
+        self.assertIn("spool byte limit", str(ctx.exception))
+        self.assertTrue(service._open)
+        cap_dir = os.path.join(self.artifact_root(), token)
+        self.assertFalse(os.path.exists(cap_dir))
+
+    def test_spooled_capture_ratio_mismatch_deletes_partial_artifacts(self):
+        backend = StreamingFakeBackend(elapsed_s=1.0)
+        service = self.make_service(backend)
+        service.claim()
+        started = service.start_capture("short", retain_samples=True)
+        token = started["token"]
+        service.stop_capture(token)
+        with self.assertRaises(Ppk2CaptureFailed) as ctx:
+            service.wait_capture(token, timeout=5.0)
+        self.assertEqual(ctx.exception.details["samples"], 1000)
+        self.assertEqual(ctx.exception.details["expected_samples"], 100_000)
+        cap_dir = os.path.join(self.artifact_root(), token)
+        self.assertFalse(os.path.exists(cap_dir))
+
+    def test_spooled_capture_switches_to_streaming_histogram_quantiles(self):
+        backend = StreamingFakeBackend(elapsed_s=0.01)
+        service = self.make_service(backend)
+        service.claim()
+        orig_stats = StreamingStats
+
+        def _low_limit_stats(rate, **kwargs):
+            return orig_stats(rate, exact_limit=200)
+
+        with mock.patch.object(service_module, "StreamingStats", side_effect=_low_limit_stats):
+            started = service.start_capture("hist", retain_samples=True)
+            token = started["token"]
+            service.stop_capture(token)
+            result = service.wait_capture(token, timeout=5.0)
+        self.assertEqual(result["state"], "done")
+        cap_dir = os.path.join(self.artifact_root(), token)
+        with open(os.path.join(cap_dir, "meta.json"), "r", encoding="utf-8") as fh:
+            meta = json.load(fh)
+        self.assertEqual(meta["capture"]["quantile_mode"], "streaming_histogram")
+        self.assertAlmostEqual(
+            result["summary"]["p50_ua"],
+            result["summary"]["mean_ua"],
+            delta=max(1.0, abs(result["summary"]["mean_ua"]) * 0.005),
+        )
+
+    def test_lru_eviction_removes_oldest_and_keeps_active_tokens(self):
+        options = Ppk2Options(
+            port="COM7",
+            voltage_mv=3300,
+            max_artifact_mb=MIN_MAX_ARTIFACT_MB,
+        )
+        backend = FakeBackend()
+        service = self.make_service(backend, options=options)
+        service.claim()
+        started = service.start_capture("active")
+        active_tok = started["token"]
+        service.stop_capture(active_tok)
+        service.wait_capture(active_tok, timeout=5.0)
+
+        root = self.artifact_root()
+        now = time.time()
+        chunk = 14 * 1024 * 1024
+        oldest = os.path.join(root, "tok_oldest")
+        middle = os.path.join(root, "tok_middle")
+        newest = os.path.join(root, "tok_newest")
+        self._make_file(os.path.join(oldest, "raw.f32"), chunk, now - 300)
+        self._make_file(os.path.join(middle, "raw.f32"), chunk, now - 200)
+        self._make_file(os.path.join(newest, "raw.f32"), chunk, now - 100)
+
+        service._cleanup_artifacts()
+        self.assertFalse(os.path.exists(oldest))
+        self.assertTrue(os.path.exists(middle))
+        self.assertTrue(os.path.exists(newest))
+        self.assertTrue(os.path.exists(os.path.join(root, active_tok)))
+
+    def test_start_capture_refused_when_active_artifacts_fill_quota(self):
+        options = Ppk2Options(
+            port="COM7",
+            voltage_mv=3300,
+            max_artifact_mb=MIN_MAX_ARTIFACT_MB,
+        )
+        backend = FakeBackend()
+        service = self.make_service(backend, options=options)
+        service.claim()
+        started = service.start_capture("active")
+        active_tok = started["token"]
+        service.stop_capture(active_tok)
+        service.wait_capture(active_tok, timeout=5.0)
+
+        # Fill the active token's directory past max_artifact_mb so LRU cannot evict it.
+        active_blob = os.path.join(self.artifact_root(), active_tok, "huge.bin")
+        with open(active_blob, "wb") as handle:
+            handle.seek(MIN_MAX_ARTIFACT_MB * 1024 * 1024)
+            handle.write(b"\x01")
+
+        with self.assertRaises(Ppk2TooLarge) as ctx:
+            service.start_capture("blocked")
+        self.assertIn("artifact storage", str(ctx.exception))
+        self.assertTrue(service._open)
+        self.assertIsNone(service._active_token)
+
+    def test_spooled_capture_non_finite_chunk_deletes_partial_artifacts(self):
+        backend = StreamingFakeBackend(elapsed_s=0.01)
+        service = self.make_service(backend)
+        service.claim()
+        orig_update = StreamingStats.update
+
+        def _nan_update(stats_self, samples_ua):
+            arr = np.asarray(samples_ua, dtype=np.float32).copy()
+            if arr.size > 0:
+                arr[0] = float("nan")
+            return orig_update(stats_self, arr)
+
+        with mock.patch.object(StreamingStats, "update", _nan_update):
+            started = service.start_capture("nan-chunk", retain_samples=True)
+            token = started["token"]
+            service.stop_capture(token)
+            with self.assertRaises(Ppk2CaptureFailed) as ctx:
+                service.wait_capture(token, timeout=5.0)
+        self.assertIn("not finite", str(ctx.exception))
+        self.assertEqual(ctx.exception.details["samples"], 1000)
+        self.assertFalse(os.path.exists(os.path.join(self.artifact_root(), token)))
+
+    def test_spooled_start_capture_failure_cleans_spool_and_token_dir(self):
+        class StartFailingStreamingBackend(StreamingFakeBackend):
+            def start_capture(self, limit_s=None, *, on_chunk=None, retain_chunks=True):
+                self.calls.append("start")
+                raise Ppk2CaptureFailed("start refused", link_lost=False)
+
+        backend = StartFailingStreamingBackend(elapsed_s=0.01)
+        service = self.make_service(backend)
+        service.claim()
+        with self.assertRaises(Ppk2CaptureFailed):
+            service.start_capture("fail-start", retain_samples=True)
+        self.assertIsNone(service._active_token)
+        self.assertTrue(service._open)
+        root = self.artifact_root()
+        if os.path.isdir(root):
+            self.assertEqual(os.listdir(root), [])
+
+    def test_spool_limit_clamped_to_remaining_artifact_quota(self):
+        options = Ppk2Options(
+            port="COM7",
+            voltage_mv=3300,
+            max_spool_mb=64,
+            max_artifact_mb=MIN_MAX_ARTIFACT_MB,
+        )
+        backend = StreamingFakeBackend(elapsed_s=0.01)
+        service = self.make_service(backend, options=options)
+        service.claim()
+        seen_max_bytes = []
+        orig_spooler = service_module.ChunkSpooler
+
+        def _spy_spooler(*args, **kwargs):
+            seen_max_bytes.append(kwargs.get("max_total_bytes"))
+            return orig_spooler(*args, **kwargs)
+
+        with mock.patch.object(service_module, "ChunkSpooler", side_effect=_spy_spooler):
+            started = service.start_capture("clamped", retain_samples=True)
+        token = started["token"]
+        expected_cap = int((MIN_MAX_ARTIFACT_MB * 1024 * 1024) / 1.25)
+        self.assertEqual(seen_max_bytes, [expected_cap])
+        service.stop_capture(token)
+        result = service.wait_capture(token, timeout=5.0)
+        self.assertEqual(result["state"], "done")
+
+    def test_finish_capture_cleans_spool_before_clearing_active_token(self):
+        backend = StreamingFakeBackend(elapsed_s=0.01)
+        service = self.make_service(backend)
+        service.claim()
+        started = service.start_capture("order", retain_samples=True)
+        token = started["token"]
+        spool_dir = os.path.join(self.artifact_root(), token, "spool")
+        spool_exists_at_settle = []
+        orig_settle = service._settle_locked
+
+        def _spy_settle(measurement):
+            spool_exists_at_settle.append(os.path.exists(spool_dir))
+            return orig_settle(measurement)
+
+        with mock.patch.object(service, "_settle_locked", side_effect=_spy_settle):
+            service.stop_capture(token)
+            result = service.wait_capture(token, timeout=5.0)
+        self.assertEqual(result["state"], "done")
+        self.assertEqual(spool_exists_at_settle, [False])
+
+    def test_safe_remove_rechecks_active_measurements(self):
+        options = Ppk2Options(
+            port="COM7",
+            voltage_mv=3300,
+            retention_days=1,
+            max_artifact_mb=MIN_MAX_ARTIFACT_MB,
+        )
+        service = self.make_service(FakeBackend(), options=options)
+        service.claim()
+        started = service.start_capture("active-race")
+        active_tok = started["token"]
+        service.stop_capture(active_tok)
+        service.wait_capture(active_tok, timeout=5.0)
+
+        root = self.artifact_root()
+        cap_dir = os.path.join(root, active_tok)
+        removed = service._safe_remove_artifact_dir(
+            testbed_dir=service_module._testbed_dir_name("tb_01"),
+            root=root,
+            entry_name=active_tok,
+            raw_path=cap_dir,
+        )
+        self.assertFalse(removed)
+        self.assertTrue(os.path.isdir(cap_dir))
+
+    def test_write_time_artifact_quota_rolls_back_partial_files(self):
+        backend = StreamingFakeBackend(elapsed_s=0.01)
+        service = self.make_service(backend)
+        service.claim()
+        started = service.start_capture("over-write-quota", retain_samples=True)
+        token = started["token"]
+        service._measurements[token].artifact_quota_bytes = 100
+        service.stop_capture(token)
+        with self.assertRaises(Ppk2TooLarge):
+            service.wait_capture(token, timeout=5.0)
+        self.assertFalse(os.path.exists(os.path.join(self.artifact_root(), token)))
+
+    def test_token_redacted_in_errors_and_cleanup_warnings(self):
+        backend = StreamingFakeBackend(elapsed_s=0.01)
+        service = self.make_service(backend)
+        service.claim()
+        started = service.start_capture("redact", retain_samples=True)
+        token = started["token"]
+        with mock.patch.object(
+            service_module.StreamingStats,
+            "update",
+            side_effect=OSError(f"disk error on {os.path.join(self.artifact_root(), token, 'raw.f32')}"),
+        ):
+            service.stop_capture(token)
+            with self.assertRaises(Ppk2CaptureFailed) as ctx:
+                service.wait_capture(token, timeout=5.0)
+        self.assertNotIn(token, str(ctx.exception))
+        self.assertIn("<token>", str(ctx.exception))
+
+        secret_tok = "tok_secret_value_123"
+        root = self.artifact_root()
+        bad_dir = os.path.join(root, secret_tok)
+        os.makedirs(bad_dir, exist_ok=True)
+        os.utime(bad_dir, (time.time() - 86400 * 30, time.time() - 86400 * 30))
+        with mock.patch.object(
+            service_module.shutil, "rmtree", side_effect=OSError(f"locked {bad_dir}")
+        ):
+            with self.assertLogs(
+                "lab.instruments.ppk2.service", level="WARNING"
+            ) as logs:
+                service._cleanup_artifacts()
+        joined = "\n".join(logs.output)
+        self.assertNotIn(secret_tok, joined)
+        self.assertIn("<token>", joined)
+
+    def test_spooled_capture_allows_linked_ancestor_above_artifact_dir(self):
+        real = os.path.join(self.root, "real-spool-parent")
+        os.makedirs(real)
+        alias = os.path.join(self.root, "linked-spool-parent")
+        try:
+            os.symlink(real, alias, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            if os.name != "nt":
+                raise
+            result = subprocess.run(
+                ["cmd", "/c", "mklink", "/J", alias, real],
+                capture_output=True,
+                text=True,
+            )
+            if result.returncode != 0:
+                self.skipTest(f"cannot create directory redirect: {result.stderr}")
+        artifacts = os.path.join(alias, "artifacts")
+        os.makedirs(artifacts)
+        service = Ppk2Service(
+            StreamingFakeBackend(elapsed_s=0.01),
+            OPTIONS,
+            testbed_id="tb_01",
+            artifact_dir=artifacts,
+        )
+        self.addCleanup(service.shutdown)
+        service.claim()
+        token = service.start_capture("linked-spool", retain_samples=True)["token"]
+        service.stop_capture(token)
+        result = service.wait_capture(token, timeout=5.0)
+        self.assertEqual(result["state"], "done")
+        self.assertFalse(
+            os.path.exists(
+                os.path.join(
+                    real,
+                    "artifacts",
+                    "ppk2",
+                    service_module._testbed_dir_name("tb_01"),
+                    token,
+                    "spool",
+                )
+            )
+        )
+
+    def test_non_spool_fallback_caps_capture_duration(self):
+        options = Ppk2Options(port="COM7", voltage_mv=3300, max_capture_s=600)
+        backend = FakeBackend()
+        service = self.make_service(backend, options=options)
+        service.claim()
+        with self.assertRaises(Ppk2Capability):
+            service.start_capture("too-long", seconds=121)
+        started = service.start_capture("capped")
+        self.assertEqual(started["limit_s"], 120.0)
+        service.stop_capture(started["token"])
+        service.wait_capture(started["token"], timeout=5.0)
+
+    def test_closed_dirs_filling_exact_quota_evict_to_allow_new_capture(self):
+        options = Ppk2Options(
+            port="COM7",
+            voltage_mv=3300,
+            max_artifact_mb=MIN_MAX_ARTIFACT_MB,
+        )
+        service = self.make_service(FakeBackend(), options=options)
+        service.claim()
+        root = self.artifact_root()
+        now = time.time()
+        half = (MIN_MAX_ARTIFACT_MB // 2) * 1024 * 1024
+        d1 = os.path.join(root, "closed_1")
+        d2 = os.path.join(root, "closed_2")
+        self._make_file(os.path.join(d1, "raw.f32"), half, now - 200)
+        self._make_file(os.path.join(d2, "raw.f32"), half, now - 100)
+        started = service.start_capture("after-exact-quota")
+        self.assertFalse(os.path.exists(d1))
+        self.assertTrue(os.path.exists(d2))
+        service.stop_capture(started["token"])
+        res = service.wait_capture(started["token"], timeout=5.0)
+        self.assertEqual(res["state"], "done")
+
+    def test_non_spool_write_artifacts_enforces_quota(self):
+        service = self.make_service(FakeBackend())
+        service.claim()
+        started = service.start_capture("mem-quota", retain_samples=True)
+        tok = started["token"]
+        service._measurements[tok].artifact_quota_bytes = 100
+        service.stop_capture(tok)
+        with self.assertRaises(Ppk2TooLarge):
+            service.wait_capture(tok, timeout=5.0)
+        self.assertIsNone(service._measurements[tok].directory)
+        self.assertFalse(os.path.exists(os.path.join(self.artifact_root(), tok)))
+        self.assertFalse(os.path.exists(os.path.join(self.artifact_root(), tok, "raw.f32")))
+        self.assertFalse(os.path.exists(os.path.join(self.artifact_root(), tok, "meta.json")))
 
 
 if __name__ == "__main__":

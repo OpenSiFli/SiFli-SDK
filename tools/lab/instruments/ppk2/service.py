@@ -12,6 +12,7 @@ samples, never the definition of the summary.
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import logging
 import math
@@ -61,6 +62,12 @@ from .registry import arbitration
 from .registry import normalize_port
 from .registry import open_ports
 from .registry import reserve
+from .spool import ChunkSpooler
+from .spool import SpoolError
+from .spool import StreamingStats
+from .spool import ensure_safe_dir
+from .spool import is_redirect as _spool_is_redirect
+from .spool import open_no_redirect
 from .spool import summarize_samples_core
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -82,8 +89,40 @@ MAX_WAIT_S = 60.0
 #: the device is not streaming and the capture is failed rather than left
 #: armed forever.
 FIRST_SAMPLE_TIMEOUT_S = 2.0
+#: Safety ceiling when a backend falls back to in-memory capture (no spooling).
+_IN_MEMORY_MAX_CAPTURE_S = 120
 
 logger = logging.getLogger(__name__)
+
+
+def _redact_token_text(text: str, token: str) -> str:
+    """Replace any occurrence of ``token`` in ``text`` with ``<token>``."""
+    if not token:
+        return text
+    return str(text).replace(token, "<token>")
+
+
+def _redact_entry_path(root: str, entry_name: str) -> str:
+    """Format a per-token directory path for logs without exposing the token."""
+    return os.path.join(root, "<token>" if entry_name else "")
+
+
+def _fdopen_safe(fd: int, mode: str, **kwargs: Any):
+    """Wrap ``os.fdopen`` and close ``fd`` if wrapping fails."""
+    try:
+        return os.fdopen(fd, mode, **kwargs)
+    except BaseException:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        raise
+
+
+def _same_path(left: str, right: str) -> bool:
+    return os.path.normcase(os.path.normpath(left)) == os.path.normcase(
+        os.path.normpath(right)
+    )
 
 
 def _wait_for_cancel(cancel: threading.Event, timeout: float) -> bool:
@@ -112,6 +151,47 @@ def _testbed_dir_name(testbed_id: str) -> str:
     return "t_" + digest
 
 
+def _supports_spool(backend: Any) -> bool:
+    """Whether ``backend`` exposes chunked spooling and active calibration."""
+    if not callable(getattr(backend, "current_calibration", None)):
+        return False
+    start_fn = getattr(backend, "start_capture", None)
+    if not callable(start_fn):
+        return False
+    try:
+        sig = inspect.signature(start_fn)
+    except (TypeError, ValueError):
+        return False
+    params = sig.parameters
+    if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return True
+    return "on_chunk" in params and "retain_chunks" in params
+
+
+def _dir_size_bytes(path: str) -> int:
+    """Total size of regular files under ``path``, ignoring redirects."""
+    total = 0
+    stack = [path]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as scan:
+                entries = list(scan)
+        except OSError:
+            continue
+        for entry in entries:
+            try:
+                if _is_redirect(entry.path):
+                    continue
+                if entry.is_dir(follow_symlinks=False):
+                    stack.append(entry.path)
+                elif entry.is_file(follow_symlinks=False):
+                    total += int(entry.stat(follow_symlinks=False).st_size)
+            except OSError:
+                continue
+    return total
+
+
 def _is_within(root: str, path: str) -> bool:
     """Whether ``path`` is properly inside ``root`` after realpath."""
     try:
@@ -121,20 +201,11 @@ def _is_within(root: str, path: str) -> bool:
 
 
 def _is_redirect(path: str) -> bool:
-    """Whether ``path`` is a symlink, or a Windows reparse point (a junction).
-
-    ``os.path.islink`` covers POSIX and Windows symlinks; a directory junction
-    is a reparse point that it reports as a plain directory, so the attribute
-    is checked too. Either kind would send a write or a delete outside the
-    artifact root.
-    """
+    """Whether ``path`` is a symlink or Windows reparse point (fail-closed)."""
     try:
-        if os.path.islink(path):
-            return True
-        attributes = os.lstat(path).st_file_attributes
-    except (OSError, AttributeError):
-        return False
-    return bool(attributes & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
+        return _spool_is_redirect(path, error_cls=Ppk2CaptureFailed)
+    except Ppk2CaptureFailed:
+        return True
 
 
 def _redirected_chain(root: str, components: Iterable[str] = ()) -> Optional[str]:
@@ -236,6 +307,12 @@ class Ppk2Measurement:
     limit_cancel: threading.Event = field(default_factory=threading.Event)
     #: The watchdog thread; kept so its owner can tell that it has left.
     limit_thread: Optional[threading.Thread] = None
+    #: Disk spooler when the backend supports chunked streaming captures.
+    spooler: Optional[ChunkSpooler] = None
+    #: Calibration snapshot taken when a spooled capture started.
+    calibration: Any = None
+    #: Remaining testbed artifact budget reserved for this capture's files.
+    artifact_quota_bytes: Optional[int] = None
 
 
 class Ppk2Service:
@@ -287,6 +364,8 @@ class Ppk2Service:
         if self.options is not None:
             payload["max_capture_s"] = self.options.max_capture_s
             payload["artifact_retention_days"] = self.options.retention_days
+            payload["max_spool_mb"] = self.options.max_spool_mb
+            payload["max_artifact_mb"] = self.options.max_artifact_mb
         payload["powered"] = self._powered
         return payload
 
@@ -568,48 +647,166 @@ class Ppk2Service:
                     f"seconds exceeds this bench's max_capture_s "
                     f"({self.options.max_capture_s:g})"
                 )
-        self._cleanup_artifacts()
-        with self._lock:
-            self._ensure_idle_locked("start_capture")
-            # An omitted duration is still bounded: the bench's max_capture_s
-            # is the hard cap of every manual capture, so a suite that forgets
-            # to stop one does not stream until someone notices.
-            limit_s = (
-                duration
-                if duration is not None
-                else float(self.options.max_capture_s)
-            )
-            self._ensure_supply_voltage_locked()
-            self._call(self.backend.start_capture, limit_s)
-            token = secrets.token_urlsafe(16)
-            measurement = Ppk2Measurement(
-                token=token,
-                name=label,
-                voltage_mv=int(self._voltage_mv or self.options.voltage_mv),
-                sample_rate_hz=SAMPLE_RATE_HZ,
-                started_at=_now(),
-                retain_samples=bool(retain_samples),
-                seconds=duration,
-                limit_s=limit_s,
-            )
-            self._measurements[token] = measurement
-            self._active_token = token
-            watchdog = threading.Thread(
-                target=self._limit_watch,
-                args=(measurement,),
-                name=f"ppk2-limit-{token[:8]}",
-                daemon=True,
-            )
-            measurement.limit_thread = watchdog
-            watchdog.start()
-            return {
-                "token": token,
-                "name": label,
-                "sample_rate_hz": SAMPLE_RATE_HZ,
-                "voltage_mv": measurement.voltage_mv,
-                "started_at": measurement.started_at,
-                "limit_s": limit_s,
-            }
+        self._cleanup_artifacts(reserve_bytes=1)
+        cleanup_spooler: Optional[ChunkSpooler] = None
+        cleanup_dir: Optional[str] = None
+        try:
+            with self._lock:
+                self._ensure_idle_locked("start_capture")
+                # An omitted duration is still bounded: the bench's max_capture_s
+                # is the hard cap of every manual capture, so a suite that forgets
+                # to stop one does not stream until someone notices.
+                limit_s = (
+                    duration
+                    if duration is not None
+                    else float(self.options.max_capture_s)
+                )
+                max_artifact_bytes = self.options.max_artifact_mb * 1024 * 1024
+                usage = self._artifact_usage_bytes_locked()
+                remaining = max_artifact_bytes - usage
+                if remaining <= 0:
+                    raise Ppk2TooLarge(
+                        f'PPK2 artifact storage for testbed "{self.testbed_id}" '
+                        f"is full ({self.options.max_artifact_mb} MB limit); "
+                        "close or remove existing captures before starting a "
+                        "new one"
+                    )
+                self._ensure_supply_voltage_locked()
+                token = secrets.token_urlsafe(16)
+                spooler: Optional[ChunkSpooler] = None
+                calibration = None
+                capture_dir: Optional[str] = None
+                if _supports_spool(self.backend):
+                    calibration = self._call(self.backend.current_calibration)
+                if calibration is not None:
+                    testbed_dir = _testbed_dir_name(self.testbed_id)
+                    redirect = _redirected_chain(
+                        self._chain_base,
+                        self._chain_prefix + ("ppk2", testbed_dir, token),
+                    )
+                    if redirect is not None:
+                        raise Ppk2CaptureFailed(
+                            _redact_token_text(
+                                f"artifact path {redirect} is a symbolic link "
+                                "or reparse point; refusing to spool outside "
+                                "the artifact root",
+                                token,
+                            )
+                        )
+                    ppk2_dir = os.path.join(self._root, "ppk2")
+                    spool_root = os.path.join(ppk2_dir, testbed_dir)
+                    capture_dir = os.path.join(spool_root, token)
+                    try:
+                        ensure_safe_dir(
+                            self._root,
+                            mode=0o700,
+                            base=self._chain_base,
+                            check_ancestors=False,
+                        )
+                        ensure_safe_dir(
+                            ppk2_dir,
+                            mode=0o700,
+                            base=self._chain_base,
+                            check_ancestors=False,
+                        )
+                        ensure_safe_dir(
+                            spool_root,
+                            mode=0o700,
+                            base=self._chain_base,
+                            check_ancestors=False,
+                        )
+                        ensure_safe_dir(
+                            capture_dir,
+                            mode=0o700,
+                            base=self._chain_base,
+                            check_ancestors=False,
+                        )
+                        max_spool_bytes = self.options.max_spool_mb * 1024 * 1024
+                        if retain_samples:
+                            spool_limit_bytes = min(
+                                max_spool_bytes, max(1, int(remaining / 1.25))
+                            )
+                        else:
+                            spool_limit_bytes = max_spool_bytes
+                        spooler = ChunkSpooler(
+                            spool_root,
+                            os.path.join(capture_dir, "spool"),
+                            max_total_bytes=spool_limit_bytes,
+                            base=self._chain_base,
+                            check_ancestors=False,
+                        )
+                    except Ppk2Error as exc:
+                        cleanup_dir = capture_dir
+                        raise Ppk2CaptureFailed(
+                            _redact_token_text(str(exc), token),
+                            details=getattr(exc, "details", None),
+                            link_lost=False,
+                        ) from exc
+                    except OSError as exc:
+                        cleanup_dir = capture_dir
+                        raise Ppk2CaptureFailed(
+                            _redact_token_text(
+                                f"creating spool directory failed: {exc}", token
+                            ),
+                            link_lost=False,
+                        ) from exc
+                    try:
+                        self._call(
+                            self.backend.start_capture,
+                            limit_s,
+                            on_chunk=spooler.on_chunk,
+                            retain_chunks=False,
+                        )
+                    except BaseException:
+                        cleanup_spooler = spooler
+                        cleanup_dir = capture_dir
+                        raise
+                else:
+                    if duration is not None and duration > _IN_MEMORY_MAX_CAPTURE_S:
+                        raise Ppk2Capability(
+                            f"seconds exceeds the non-streaming fallback limit "
+                            f"({_IN_MEMORY_MAX_CAPTURE_S} s)"
+                        )
+                    limit_s = min(limit_s, float(_IN_MEMORY_MAX_CAPTURE_S))
+                    self._call(self.backend.start_capture, limit_s)
+                measurement = Ppk2Measurement(
+                    token=token,
+                    name=label,
+                    voltage_mv=int(self._voltage_mv or self.options.voltage_mv),
+                    sample_rate_hz=SAMPLE_RATE_HZ,
+                    started_at=_now(),
+                    retain_samples=bool(retain_samples),
+                    seconds=duration,
+                    limit_s=limit_s,
+                    directory=capture_dir,
+                    spooler=spooler,
+                    calibration=calibration,
+                    artifact_quota_bytes=remaining,
+                )
+                self._measurements[token] = measurement
+                self._active_token = token
+                watchdog = threading.Thread(
+                    target=self._limit_watch,
+                    args=(measurement,),
+                    name=f"ppk2-limit-{token[:8]}",
+                    daemon=True,
+                )
+                measurement.limit_thread = watchdog
+                watchdog.start()
+                return {
+                    "token": token,
+                    "name": label,
+                    "sample_rate_hz": SAMPLE_RATE_HZ,
+                    "voltage_mv": measurement.voltage_mv,
+                    "started_at": measurement.started_at,
+                    "limit_s": limit_s,
+                }
+        except BaseException:
+            if cleanup_spooler is not None:
+                cleanup_spooler.cleanup()
+            if cleanup_dir is not None:
+                self._remove_empty_capture_dir(cleanup_dir)
+            raise
 
     def stop_capture(self, token: str) -> Dict[str, Any]:
         with self._lock:
@@ -996,7 +1193,259 @@ class Ppk2Service:
             self._hidden_tokens.discard(measurement.token)
             self._measurements.pop(measurement.token, None)
 
+    def _remove_empty_capture_dir(self, capture_dir: Optional[str]) -> None:
+        """Remove an empty per-capture directory if it stays inside testbed root."""
+        if not capture_dir:
+            return
+        try:
+            entry_name = os.path.basename(os.path.normpath(capture_dir))
+            testbed_dir = _testbed_dir_name(self.testbed_id)
+            redirect = _redirected_chain(
+                self._chain_base,
+                self._chain_prefix + ("ppk2", testbed_dir, entry_name),
+            )
+            if redirect is not None or _is_redirect(capture_dir):
+                return
+            real_base_root = os.path.realpath(self._root)
+            ppk2_path = os.path.join(self._root, "ppk2")
+            ppk2_root = os.path.realpath(ppk2_path)
+            if not _same_path(ppk2_root, os.path.join(real_base_root, "ppk2")):
+                return
+            root = os.path.realpath(os.path.join(ppk2_path, testbed_dir))
+            if not _same_path(root, os.path.join(ppk2_root, testbed_dir)):
+                return
+            real_dir = os.path.realpath(capture_dir)
+            if (
+                _is_within(root, real_dir)
+                and _same_path(real_dir, os.path.join(root, entry_name))
+                and os.path.isdir(capture_dir)
+                and not _is_redirect(capture_dir)
+            ):
+                os.rmdir(capture_dir)
+        except OSError:
+            pass
+
+    def _finish_spooled_capture(
+        self,
+        measurement: Ppk2Measurement,
+        capture: Capture,
+        spooler: ChunkSpooler,
+    ) -> Tuple[Dict[str, Any], Dict[str, Dict[str, Any]], Dict[str, Any]]:
+        import numpy as np
+
+        testbed_dir = _testbed_dir_name(self.testbed_id)
+        ppk2_dir = os.path.join(self._root, "ppk2")
+        spool_root = os.path.join(ppk2_dir, testbed_dir)
+        directory = os.path.join(spool_root, measurement.token)
+        redirect = _redirected_chain(
+            self._chain_base,
+            self._chain_prefix + ("ppk2", testbed_dir, measurement.token),
+        )
+        if redirect is not None:
+            raise Ppk2CaptureFailed(
+                _redact_token_text(
+                    f"artifact path {redirect} is a symbolic link or reparse "
+                    "point; refusing to write outside the artifact root",
+                    measurement.token,
+                )
+            )
+        ensure_safe_dir(
+            self._root, mode=0o700, base=self._chain_base, check_ancestors=False
+        )
+        ensure_safe_dir(
+            ppk2_dir, mode=0o700, base=self._chain_base, check_ancestors=False
+        )
+        ensure_safe_dir(
+            spool_root, mode=0o700, base=self._chain_base, check_ancestors=False
+        )
+        ensure_safe_dir(
+            directory, mode=0o700, base=self._chain_base, check_ancestors=False
+        )
+        measurement.directory = directory
+
+        sample_rate_hz = int(capture.sample_rate_hz)
+        elapsed = max(0.0, float(capture.elapsed_s))
+        expected = _expected_samples(elapsed, sample_rate_hz)
+        stats = StreamingStats(sample_rate_hz)
+        raw_path = os.path.join(directory, "raw.f32")
+        logic_path = os.path.join(directory, "logic.u8")
+        meta_path = os.path.join(directory, "meta.json")
+        created_paths: List[str] = []
+        raw_fh = None
+        logic_fh = None
+        raw_bytes_written = 0
+        logic_bytes_written = 0
+        total_raw_bytes = 0
+        total_gaps = 0
+        align_offset = 0
+        use_counter = False
+        chunk_count = 0
+        open_flags = (
+            os.O_WRONLY
+            | os.O_CREAT
+            | os.O_EXCL
+            | getattr(os, "O_BINARY", 0)
+        )
+        try:
+            if measurement.retain_samples:
+                raw_fd = open_no_redirect(raw_path, open_flags, mode=0o600)
+                created_paths.append(raw_path)
+                raw_fh = _fdopen_safe(raw_fd, "wb")
+                logic_fd = open_no_redirect(logic_path, open_flags, mode=0o600)
+                created_paths.append(logic_path)
+                logic_fh = _fdopen_safe(logic_fd, "wb")
+            for chunk in spooler.iter_decoded_chunks(measurement.calibration):
+                chunk_count += 1
+                align_offset = chunk.align_offset
+                use_counter = chunk.use_counter
+                total_raw_bytes += chunk.raw_bytes
+                total_gaps += chunk.gap_count
+                if chunk.samples_ua.size > 0:
+                    try:
+                        stats.update(chunk.samples_ua)
+                    except ValueError as exc:
+                        _raise_summarize_value_error(
+                            exc,
+                            sample_count=stats.count + int(chunk.samples_ua.size),
+                            expected=expected,
+                            elapsed=elapsed,
+                        )
+                    if raw_fh is not None and logic_fh is not None:
+                        s_bytes = np.asarray(
+                            chunk.samples_ua, dtype="<f4"
+                        ).tobytes()
+                        l_bytes = np.asarray(
+                            chunk.logic, dtype=np.uint8
+                        ).tobytes()
+                        next_total = (
+                            raw_bytes_written
+                            + logic_bytes_written
+                            + len(s_bytes)
+                            + len(l_bytes)
+                        )
+                        if (
+                            measurement.artifact_quota_bytes is not None
+                            and next_total > measurement.artifact_quota_bytes
+                        ):
+                            raise Ppk2TooLarge(
+                                f'PPK2 artifact storage for testbed '
+                                f'"{self.testbed_id}" exceeded its quota '
+                                "while writing capture artifacts"
+                            )
+                        raw_fh.write(s_bytes)
+                        raw_bytes_written += len(s_bytes)
+                        logic_fh.write(l_bytes)
+                        logic_bytes_written += len(l_bytes)
+            if raw_fh is not None:
+                raw_fh.close()
+                raw_fh = None
+            if logic_fh is not None:
+                logic_fh.close()
+                logic_fh = None
+            try:
+                core = stats.finalize(
+                    percentiles=(50, 99),
+                    voltage_mv=int(measurement.voltage_mv),
+                    elapsed_s=elapsed,
+                    check_ratio=True,
+                )
+            except ValueError as exc:
+                _raise_summarize_value_error(
+                    exc,
+                    sample_count=stats.count,
+                    expected=expected,
+                    elapsed=elapsed,
+                )
+            dropped: Optional[bool] = (total_gaps > 0) if use_counter else None
+            summary = _build_summary(
+                core,
+                name=measurement.name,
+                voltage_mv=measurement.voltage_mv,
+                expected=expected,
+                dropped=dropped,
+            )
+            artifacts: Dict[str, Dict[str, Any]] = {}
+            artifact_paths: Dict[str, str] = {}
+            if measurement.retain_samples:
+                artifact_paths["raw"] = raw_path
+                artifacts["raw"] = {
+                    "name": "raw",
+                    "size": raw_bytes_written,
+                    "dtype": "float32",
+                    "order": "little",
+                }
+                artifact_paths["logic"] = logic_path
+                artifacts["logic"] = {
+                    "name": "logic",
+                    "size": logic_bytes_written,
+                    "dtype": "uint8",
+                    "order": "irrelevant",
+                    "channels": DIGITAL_CHANNELS,
+                }
+            capture_meta = dict(capture.meta)
+            capture_meta.update(
+                {
+                    "spooled": True,
+                    "align_offset": align_offset,
+                    "counter": use_counter,
+                    "raw_bytes": total_raw_bytes,
+                    "chunk_count": chunk_count,
+                    "gap_count": total_gaps,
+                    "quantile_mode": core["quantile_mode"],
+                }
+            )
+            measurement.finished_at = _now()
+            meta = {
+                "token": measurement.token,
+                "name": measurement.name,
+                "testbed_id": self.testbed_id,
+                "voltage_mv": measurement.voltage_mv,
+                "sample_rate_hz": sample_rate_hz,
+                "elapsed_s": elapsed,
+                "started_at": measurement.started_at,
+                "finished_at": measurement.finished_at,
+                "backend": getattr(self.backend, "name", "unknown"),
+                "summary": summary,
+                "capture": capture_meta,
+                "logic": {"channels": DIGITAL_CHANNELS},
+            }
+            meta_bytes = json.dumps(meta, indent=2, sort_keys=True).encode("utf-8")
+            if (
+                measurement.artifact_quota_bytes is not None
+                and raw_bytes_written + logic_bytes_written + len(meta_bytes)
+                > measurement.artifact_quota_bytes
+            ):
+                raise Ppk2TooLarge(
+                    f'PPK2 artifact storage for testbed "{self.testbed_id}" '
+                    "exceeded its quota while writing capture metadata"
+                )
+            meta_fd = open_no_redirect(meta_path, open_flags, mode=0o600)
+            created_paths.append(meta_path)
+            with _fdopen_safe(meta_fd, "wb") as handle:
+                handle.write(meta_bytes)
+            measurement.artifact_paths.update(artifact_paths)
+            return summary, artifacts, capture_meta
+        except BaseException:
+            if raw_fh is not None:
+                try:
+                    raw_fh.close()
+                except OSError:
+                    pass
+            if logic_fh is not None:
+                try:
+                    logic_fh.close()
+                except OSError:
+                    pass
+            for path in created_paths:
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+            measurement.artifact_paths.clear()
+            raise
+
     def _finish_capture(self, measurement: Ppk2Measurement) -> None:
+        spooler = measurement.spooler
         try:
             try:
                 capture = self.backend.stop_capture()
@@ -1011,34 +1460,69 @@ class Ppk2Service:
                 raise
             if measurement.watchdog_error is not None:
                 raise measurement.watchdog_error
-            summary = summarize(
-                capture,
-                name=measurement.name,
-                voltage_mv=measurement.voltage_mv,
-            )
-            measurement.finished_at = _now()
-            artifacts = self._write_artifacts(measurement, capture, summary)
+            if spooler is not None:
+                summary, artifacts, capture_meta = (
+                    self._finish_spooled_capture(measurement, capture, spooler)
+                )
+            else:
+                summary = summarize(
+                    capture,
+                    name=measurement.name,
+                    voltage_mv=measurement.voltage_mv,
+                )
+                measurement.finished_at = _now()
+                artifacts = self._write_artifacts(measurement, capture, summary)
+                capture_meta = dict(capture.meta)
+            if spooler is not None:
+                spooler.cleanup()
+                measurement.spooler = None
+                spooler = None
             with self._lock:
-                measurement.capture_meta = dict(capture.meta)
+                measurement.capture_meta = capture_meta
                 measurement.summary = summary
                 measurement.artifacts = artifacts
                 measurement.state = "done"
                 self._settle_locked(measurement)
         except Ppk2Error as exc:
+            if spooler is not None:
+                spooler.cleanup()
+                measurement.spooler = None
+                spooler = None
+                self._remove_empty_capture_dir(measurement.directory)
+            sanitized = _redact_token_text(str(exc), measurement.token)
+            if sanitized != str(exc):
+                if isinstance(exc, Ppk2CaptureFailed):
+                    exc = Ppk2CaptureFailed(
+                        sanitized,
+                        details=exc.details,
+                        link_lost=exc.link_lost,
+                    )
+                else:
+                    exc = type(exc)(sanitized)
             with self._lock:
                 measurement.error = exc
                 measurement.state = "failed"
                 measurement.finished_at = _now()
                 self._settle_locked(measurement)
         except Exception as exc:  # noqa: BLE001 - a failed capture is an answer
+            if spooler is not None:
+                spooler.cleanup()
+                measurement.spooler = None
+                spooler = None
+                self._remove_empty_capture_dir(measurement.directory)
             with self._lock:
                 measurement.error = Ppk2CaptureFailed(
-                    f"decoding the capture failed: {exc}"
+                    _redact_token_text(
+                        f"decoding the capture failed: {exc}", measurement.token
+                    )
                 )
                 measurement.state = "failed"
                 measurement.finished_at = _now()
                 self._settle_locked(measurement)
         finally:
+            if spooler is not None:
+                spooler.cleanup()
+                measurement.spooler = None
             measurement.done.set()
 
     def _auto_stop(self, token: str) -> None:
@@ -1163,33 +1647,6 @@ class Ppk2Service:
         # The root is private (mode 0o700) because it holds one lab machine's
         # captures; ``makedirs`` applies the mode to the leaf only, so the root
         # is created on its own before the per-capture directory.
-        os.makedirs(self._root, mode=0o700, exist_ok=True)
-        os.makedirs(directory, mode=0o700, exist_ok=True)
-        measurement.directory = directory
-        artifacts: Dict[str, Dict[str, Any]] = {}
-        if measurement.retain_samples:
-            path = os.path.join(directory, "raw.f32")
-            samples = np.asarray(capture.samples, dtype="<f4")
-            samples.tofile(path)
-            measurement.artifact_paths["raw"] = path
-            artifacts["raw"] = {
-                "name": "raw",
-                "size": int(samples.size * SAMPLE_BYTES),
-                "dtype": "float32",
-                "order": "little",
-            }
-            if capture.logic is not None:
-                logic_path = os.path.join(directory, "logic.u8")
-                logic = np.asarray(capture.logic, dtype=np.uint8)
-                logic.tofile(logic_path)
-                measurement.artifact_paths["logic"] = logic_path
-                artifacts["logic"] = {
-                    "name": "logic",
-                    "size": int(logic.size),
-                    "dtype": "uint8",
-                    "order": "irrelevant",
-                    "channels": DIGITAL_CHANNELS,
-                }
         meta = {
             "token": measurement.token,
             "name": measurement.name,
@@ -1208,11 +1665,73 @@ class Ppk2Service:
                 else {"channels": 0}
             ),
         }
-        with open(os.path.join(directory, "meta.json"), "w", encoding="utf-8") as handle:
-            json.dump(meta, handle, indent=2, sort_keys=True)
+        meta_bytes = json.dumps(meta, indent=2, sort_keys=True).encode("utf-8")
+        samples = (
+            np.asarray(capture.samples, dtype="<f4")
+            if measurement.retain_samples
+            else None
+        )
+        logic = (
+            np.asarray(capture.logic, dtype=np.uint8)
+            if (measurement.retain_samples and capture.logic is not None)
+            else None
+        )
+        raw_bytes_need = int(samples.size * SAMPLE_BYTES) if samples is not None else 0
+        logic_bytes_need = int(logic.size) if logic is not None else 0
+        if (
+            measurement.artifact_quota_bytes is not None
+            and raw_bytes_need + logic_bytes_need + len(meta_bytes)
+            > measurement.artifact_quota_bytes
+        ):
+            raise Ppk2TooLarge(
+                f'PPK2 artifact storage for testbed "{self.testbed_id}" '
+                "exceeded its quota while writing capture artifacts"
+            )
+        os.makedirs(self._root, mode=0o700, exist_ok=True)
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+        measurement.directory = directory
+        artifacts: Dict[str, Dict[str, Any]] = {}
+        created_paths: List[str] = []
+        try:
+            if samples is not None:
+                path = os.path.join(directory, "raw.f32")
+                samples.tofile(path)
+                created_paths.append(path)
+                measurement.artifact_paths["raw"] = path
+                artifacts["raw"] = {
+                    "name": "raw",
+                    "size": raw_bytes_need,
+                    "dtype": "float32",
+                    "order": "little",
+                }
+                if logic is not None:
+                    logic_path = os.path.join(directory, "logic.u8")
+                    logic.tofile(logic_path)
+                    created_paths.append(logic_path)
+                    measurement.artifact_paths["logic"] = logic_path
+                    artifacts["logic"] = {
+                        "name": "logic",
+                        "size": logic_bytes_need,
+                        "dtype": "uint8",
+                        "order": "irrelevant",
+                        "channels": DIGITAL_CHANNELS,
+                    }
+            meta_path = os.path.join(directory, "meta.json")
+            with open(meta_path, "wb") as handle:
+                created_paths.append(meta_path)
+                handle.write(meta_bytes)
+        except BaseException:
+            for p in created_paths:
+                try:
+                    os.unlink(p)
+                except OSError:
+                    pass
+            measurement.artifact_paths.clear()
+            self._remove_empty_capture_dir(directory)
+            raise
         return artifacts
 
-    def _cleanup_artifacts(self) -> None:
+    def _cleanup_artifacts(self, *, reserve_bytes: int = 0) -> None:
         """Remove this testbed's expired capture directories.
 
         Maintenance only: a failure to scan or delete is logged and never
@@ -1222,7 +1741,7 @@ class Ppk2Service:
         PPK2 root, so a stray entry cannot lead the cleanup elsewhere.
         """
         try:
-            self._cleanup_artifacts_impl()
+            self._cleanup_artifacts_impl(reserve_bytes=reserve_bytes)
         except Exception:  # noqa: BLE001 - maintenance must not break release
             logger.warning(
                 'testbed "%s": cleaning PPK2 artifacts failed',
@@ -1230,18 +1749,115 @@ class Ppk2Service:
                 exc_info=True,
             )
 
-    def _cleanup_artifacts_impl(self) -> None:
+    def _artifact_usage_bytes_locked(self) -> int:
+        """Total size of this testbed's artifact directories. Caller holds ``_lock``."""
+        testbed_dir = _testbed_dir_name(self.testbed_id)
+        redirect = _redirected_chain(
+            self._chain_base,
+            self._chain_prefix + ("ppk2", testbed_dir),
+        )
+        if redirect is not None:
+            return 0
+        ppk2_path = os.path.join(self._root, "ppk2")
+        ppk2_root = os.path.realpath(ppk2_path)
+        root = os.path.realpath(os.path.join(ppk2_path, testbed_dir))
+        if not _is_within(ppk2_root, root) or not os.path.isdir(root):
+            return 0
+        total = 0
+        try:
+            with os.scandir(root) as scan:
+                entries = list(scan)
+        except FileNotFoundError:
+            return 0
+        except OSError as exc:
+            raise Ppk2CaptureFailed(
+                f'cannot scan PPK2 artifacts for testbed "{self.testbed_id}": '
+                f"{exc}"
+            ) from exc
+        for entry in entries:
+            try:
+                if _is_redirect(entry.path):
+                    continue
+                if entry.is_file(follow_symlinks=False):
+                    total += int(entry.stat(follow_symlinks=False).st_size)
+                    continue
+                if not entry.is_dir(follow_symlinks=False):
+                    continue
+                path = os.path.realpath(entry.path)
+                if not _is_within(root, path):
+                    continue
+                total += _dir_size_bytes(path)
+            except OSError:
+                continue
+        return total
+
+    def _safe_remove_artifact_dir(
+        self,
+        *,
+        testbed_dir: str,
+        root: str,
+        entry_name: str,
+        raw_path: str,
+    ) -> bool:
+        """Remove one artifact directory after re-checking ownership and redirects."""
+        with self._lock:
+            if entry_name in self._measurements:
+                return False
+        redirect = _redirected_chain(
+            self._chain_base,
+            self._chain_prefix + ("ppk2", testbed_dir, entry_name),
+        )
+        if redirect is not None or _is_redirect(raw_path):
+            logger.warning(
+                'testbed "%s": skipping redirected PPK2 artifact path: %s',
+                self.testbed_id,
+                _redact_entry_path(root, entry_name),
+            )
+            return False
+        real_base_root = os.path.realpath(self._root)
+        ppk2_path = os.path.join(self._root, "ppk2")
+        ppk2_root = os.path.realpath(ppk2_path)
+        if not _same_path(ppk2_root, os.path.join(real_base_root, "ppk2")):
+            return False
+        cur_root = os.path.realpath(os.path.join(ppk2_path, testbed_dir))
+        if not _same_path(cur_root, root):
+            return False
+        real_entry = os.path.realpath(raw_path)
+        if not _is_within(root, real_entry) or not _same_path(
+            real_entry, os.path.join(root, entry_name)
+        ):
+            logger.warning(
+                'testbed "%s": skipping PPK2 artifact path outside %s: %s',
+                self.testbed_id,
+                root,
+                _redact_entry_path(root, entry_name),
+            )
+            return False
+        shutil.rmtree(raw_path)
+        return True
+
+    def _cleanup_artifacts_impl(self, *, reserve_bytes: int = 0) -> None:
         days = self.options.retention_days if self.options is not None else 0
-        if days <= 0:
+        max_artifact_bytes = (
+            self.options.max_artifact_mb * 1024 * 1024
+            if self.options is not None
+            else 0
+        )
+        quota_target = (
+            max(0, max_artifact_bytes - max(0, int(reserve_bytes)))
+            if max_artifact_bytes > 0
+            else 0
+        )
+        if days <= 0 and max_artifact_bytes <= 0:
             return
+        testbed_dir = _testbed_dir_name(self.testbed_id)
         ppk2_path = os.path.join(self._root, "ppk2")
         # Deleting through a redirect would remove a directory outside the
         # artifact root, so a redirected chain is left alone and reported. The
         # realpath check below still guards the entries themselves.
         redirect = _redirected_chain(
             self._chain_base,
-            self._chain_prefix
-            + ("ppk2", _testbed_dir_name(self.testbed_id)),
+            self._chain_prefix + ("ppk2", testbed_dir),
         )
         if redirect is not None:
             logger.warning(
@@ -1251,15 +1867,25 @@ class Ppk2Service:
                 redirect,
             )
             return
+        real_base_root = os.path.realpath(self._root)
         ppk2_root = os.path.realpath(ppk2_path)
-        root = os.path.realpath(
-            os.path.join(ppk2_root, _testbed_dir_name(self.testbed_id))
-        )
-        if not _is_within(ppk2_root, root) or not os.path.isdir(root):
+        if not _same_path(ppk2_root, os.path.join(real_base_root, "ppk2")):
+            logger.warning(
+                'testbed "%s": skipping PPK2 artifact cleanup: ppk2 root '
+                "resolved unexpectedly",
+                self.testbed_id,
+            )
+            return
+        root = os.path.realpath(os.path.join(ppk2_root, testbed_dir))
+        if (
+            not _is_within(ppk2_root, root)
+            or not _same_path(root, os.path.join(ppk2_root, testbed_dir))
+            or not os.path.isdir(root)
+        ):
             return
         with self._lock:
             active = {measurement.token for measurement in self._measurements.values()}
-        cutoff = time.time() - days * 86400
+        cutoff = time.time() - days * 86400 if days > 0 else None
         try:
             with os.scandir(root) as scan:
                 entries = list(scan)
@@ -1271,39 +1897,100 @@ class Ppk2Service:
                 exc_info=True,
             )
             return
+        survivors: List[Tuple[float, str, str, int]] = []
+        active_bytes = 0
         for entry in entries:
             try:
-                if entry.name in active:
+                if _is_redirect(entry.path):
+                    logger.warning(
+                        'testbed "%s": skipping redirected PPK2 artifact path: %s',
+                        self.testbed_id,
+                        _redact_entry_path(root, entry.name),
+                    )
+                    continue
+                if entry.is_file(follow_symlinks=False):
+                    if max_artifact_bytes > 0:
+                        active_bytes += int(
+                            entry.stat(follow_symlinks=False).st_size
+                        )
                     continue
                 if not entry.is_dir(follow_symlinks=False):
                     continue
                 path = os.path.realpath(entry.path)
-                if not _is_within(ppk2_root, path):
+                if not _is_within(root, path) or not _same_path(
+                    path, os.path.join(root, entry.name)
+                ):
                     logger.warning(
                         'testbed "%s": skipping PPK2 artifact path outside %s: %s',
                         self.testbed_id,
-                        ppk2_root,
-                        entry.path,
+                        root,
+                        _redact_entry_path(root, entry.name),
                     )
                     continue
-                if entry.stat(follow_symlinks=False).st_mtime < cutoff:
-                    shutil.rmtree(path)
-            except OSError:
+                if entry.name in active:
+                    if max_artifact_bytes > 0:
+                        active_bytes += _dir_size_bytes(path)
+                    continue
+                mtime = entry.stat(follow_symlinks=False).st_mtime
+                if cutoff is not None and mtime < cutoff:
+                    removed = self._safe_remove_artifact_dir(
+                        testbed_dir=testbed_dir,
+                        root=root,
+                        entry_name=entry.name,
+                        raw_path=entry.path,
+                    )
+                    if not removed and max_artifact_bytes > 0:
+                        active_bytes += _dir_size_bytes(path)
+                elif max_artifact_bytes > 0:
+                    survivors.append(
+                        (mtime, entry.name, entry.path, _dir_size_bytes(path))
+                    )
+            except OSError as exc:
                 logger.warning(
-                    'testbed "%s": removing PPK2 artifact %s failed',
+                    'testbed "%s": removing PPK2 artifact %s failed: %s',
                     self.testbed_id,
-                    entry.path,
-                    exc_info=True,
+                    _redact_entry_path(root, entry.name),
+                    _redact_token_text(str(exc), entry.name),
                 )
-            except Exception:  # noqa: BLE001 - one bad entry, not the cleanup
+            except Exception as exc:  # noqa: BLE001 - one bad entry, not the cleanup
                 logger.warning(
-                    'testbed "%s": cleaning PPK2 artifact %s failed',
+                    'testbed "%s": cleaning PPK2 artifact %s failed: %s',
                     self.testbed_id,
-                    entry.path,
-                    exc_info=True,
+                    _redact_entry_path(root, entry.name),
+                    _redact_token_text(str(exc), entry.name),
                 )
+        if max_artifact_bytes > 0:
+            total_bytes = active_bytes + sum(size for _, _, _, size in survivors)
+            if total_bytes > quota_target:
+                survivors.sort(key=lambda item: (item[0], item[1]))
+                for _, entry_name, raw_path, size in survivors:
+                    if total_bytes <= quota_target:
+                        break
+                    try:
+                        if self._safe_remove_artifact_dir(
+                            testbed_dir=testbed_dir,
+                            root=root,
+                            entry_name=entry_name,
+                            raw_path=raw_path,
+                        ):
+                            total_bytes -= size
+                    except OSError as exc:
+                        logger.warning(
+                            'testbed "%s": evicting PPK2 artifact %s failed: %s',
+                            self.testbed_id,
+                            _redact_entry_path(root, entry_name),
+                            _redact_token_text(str(exc), entry_name),
+                        )
+                if total_bytes > max_artifact_bytes:
+                    logger.warning(
+                        'testbed "%s": PPK2 artifacts remain over quota '
+                        "(%d > %d bytes) because active captures fill it",
+                        self.testbed_id,
+                        total_bytes,
+                        max_artifact_bytes,
+                    )
 
-    def _call(self, function, *args):
+    def _call(self, function, *args, **kwargs):
         """Run one backend command, translating its exception family.
 
         A backend adapter may raise its own errors for device faults; they are
@@ -1312,7 +1999,7 @@ class Ppk2Service:
         command goes through discovery again instead of reusing a dead handle.
         """
         try:
-            return function(*args)
+            return function(*args, **kwargs)
         except Ppk2WriteFailed:
             # A timed-out or short write does not prove the port is gone:
             # keep the handle open so the next command can retry on it.
@@ -1327,57 +2014,60 @@ class Ppk2Service:
             raise Ppk2Unavailable(str(exc)) from exc
 
 
-def summarize(
-    capture: Capture,
+def _expected_samples(elapsed_s: float, sample_rate_hz: int) -> int:
+    try:
+        return int(round(elapsed_s * sample_rate_hz))
+    except OverflowError as exc:
+        raise Ppk2CaptureFailed(
+            f"elapsed_s {elapsed_s!r} is out of range"
+        ) from exc
+
+
+def _raise_summarize_value_error(
+    exc: ValueError,
+    *,
+    sample_count: int,
+    expected: int,
+    elapsed: float,
+) -> None:
+    msg = str(exc)
+    if "zero samples" in msg:
+        raise Ppk2CaptureFailed(
+            "the PPK2 returned no samples",
+            details={"samples": 0, "expected_samples": expected},
+        ) from exc
+    if "ratio mismatch" in msg:
+        raise Ppk2CaptureFailed(
+            f"the PPK2 returned {sample_count} samples in {elapsed:.2f} s, "
+            f"expected about {expected}: samples were dropped or duplicated",
+            details={
+                "samples": sample_count,
+                "expected_samples": expected,
+                "elapsed_s": elapsed,
+            },
+        ) from exc
+    if "non-finite" in msg:
+        raise Ppk2CaptureFailed(
+            "the decoded samples are not finite; the calibration reported by "
+            "the device is unusable",
+            details={"samples": sample_count},
+        ) from exc
+    raise Ppk2CaptureFailed(msg) from exc
+
+
+def _build_summary(
+    core: Dict[str, Any],
     *,
     name: str,
     voltage_mv: int,
+    expected: int,
+    dropped: Optional[bool],
 ) -> Dict[str, Any]:
-    """Every number a suite asserts on, from one float32 series."""
-    elapsed = max(0.0, float(capture.elapsed_s))
-    expected = int(round(elapsed * capture.sample_rate_hz))
-    try:
-        core = summarize_samples_core(
-            capture.samples,
-            capture.sample_rate_hz,
-            voltage_mv=int(voltage_mv),
-            elapsed_s=elapsed,
-            check_ratio=True,
-            percentiles=(50, 99),
-        )
-    except ValueError as exc:
-        msg = str(exc)
-        if "zero samples" in msg:
-            raise Ppk2CaptureFailed(
-                "the PPK2 returned no samples",
-                details={"samples": 0, "expected_samples": expected},
-            ) from exc
-        if "ratio mismatch" in msg:
-            count = int(getattr(capture.samples, "size", len(capture.samples)))
-            raise Ppk2CaptureFailed(
-                f"the PPK2 returned {count} samples in {elapsed:.2f} s, expected "
-                f"about {expected}: samples were dropped or duplicated",
-                details={
-                    "samples": count,
-                    "expected_samples": expected,
-                    "elapsed_s": elapsed,
-                },
-            ) from exc
-        if "non-finite" in msg:
-            count = int(getattr(capture.samples, "size", len(capture.samples)))
-            raise Ppk2CaptureFailed(
-                "the decoded samples are not finite; the calibration reported by "
-                "the device is unusable",
-                details={"samples": count},
-            ) from exc
-        raise Ppk2CaptureFailed(msg) from exc
-
     pct = core["percentiles"]
-    dropped = capture.dropped
     return {
         "name": name,
         "voltage_mv": int(voltage_mv),
-        "sample_rate_hz": int(capture.sample_rate_hz),
+        "sample_rate_hz": int(core["sample_rate_hz"]),
         "samples": core["samples"],
         "expected_samples": expected,
         "elapsed_s": core["elapsed_s"],
@@ -1395,6 +2085,38 @@ def summarize(
         "charge_uah": core["charge_uah"],
         "energy_uwh": core["energy_uwh"],
     }
+
+
+def summarize(
+    capture: Capture,
+    *,
+    name: str,
+    voltage_mv: int,
+) -> Dict[str, Any]:
+    """Every number a suite asserts on, from one float32 series."""
+    elapsed = max(0.0, float(capture.elapsed_s))
+    expected = _expected_samples(elapsed, capture.sample_rate_hz)
+    try:
+        core = summarize_samples_core(
+            capture.samples,
+            capture.sample_rate_hz,
+            voltage_mv=int(voltage_mv),
+            elapsed_s=elapsed,
+            check_ratio=True,
+            percentiles=(50, 99),
+        )
+    except ValueError as exc:
+        count = int(getattr(capture.samples, "size", len(capture.samples)))
+        _raise_summarize_value_error(
+            exc, sample_count=count, expected=expected, elapsed=elapsed
+        )
+    return _build_summary(
+        core,
+        name=name,
+        voltage_mv=voltage_mv,
+        expected=expected,
+        dropped=capture.dropped,
+    )
 
 
 # -- construction ------------------------------------------------------------

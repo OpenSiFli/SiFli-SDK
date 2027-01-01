@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import os
 import struct
+import subprocess
 import unittest
 from unittest import mock
 
@@ -19,6 +20,22 @@ from lab.instruments.ppk2.spool import ChunkSpooler
 from lab.instruments.ppk2.spool import SpoolError
 from lab.instruments.ppk2.spool import StreamingStats
 from lab.instruments.ppk2.spool import summarize_samples_core
+
+
+def _make_dir_link(target: str, link: str, test_case: unittest.TestCase) -> None:
+    try:
+        os.symlink(target, link, target_is_directory=True)
+        return
+    except (OSError, NotImplementedError):
+        if os.name != "nt":
+            raise
+    result = subprocess.run(
+        ["cmd", "/c", "mklink", "/J", link, target],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        test_case.skipTest(f"cannot create directory redirect: {result.stderr}")
 
 
 def _make_raw_frames(
@@ -156,6 +173,38 @@ class TestChunkSpooler(InstrumentTestCase):
             ChunkSpooler(spool_root, spool_root)
         with self.assertRaises(SpoolError):
             ChunkSpooler(spool_root, os.path.join(self.root, "outside"))
+
+    def test_scoped_base_allows_ancestor_redirect_and_rejects_child(self):
+        real_parent = os.path.join(self.root, "real_parent")
+        os.makedirs(real_parent)
+        alias = os.path.join(self.root, "alias_parent")
+        _make_dir_link(real_parent, alias, self)
+        base = os.path.join(alias, "artifacts")
+        spool_root = os.path.join(base, "ppk2")
+        spool_dir = os.path.join(spool_root, "tok", "spool")
+
+        spooler = ChunkSpooler(
+            spool_root,
+            spool_dir,
+            base=base,
+            check_ancestors=False,
+        )
+        self.assertTrue(os.path.isdir(spool_dir))
+        spooler.cleanup()
+        self.assertFalse(os.path.exists(spool_dir))
+
+        # Redirect directly at ``base`` itself is still rejected.
+        outside = os.path.join(self.root, "outside_base")
+        os.makedirs(outside)
+        linked_base = os.path.join(self.root, "linked_base")
+        _make_dir_link(outside, linked_base, self)
+        with self.assertRaises(SpoolError):
+            ChunkSpooler(
+                os.path.join(linked_base, "ppk2"),
+                os.path.join(linked_base, "ppk2", "tok", "spool"),
+                base=linked_base,
+                check_ancestors=False,
+            )
 
 
 class TestStreamingStats(unittest.TestCase):

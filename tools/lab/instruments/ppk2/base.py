@@ -67,10 +67,16 @@ VOLTAGE_STEP_S = 0.05
 
 #: Capture and artifact defaults.
 DEFAULT_MAX_CAPTURE_S = 30
-#: Ceiling on a bench's ``max_capture_s``: a 120 s capture is about 12M
-#: samples, roughly 72 MB of samples and logic bytes before decoding.
-MAX_CAPTURE_S = 120
+#: Ceiling on a bench's ``max_capture_s``: a 3600 s capture is ~360M samples
+#: (~1.44 GB raw frames), spooled to disk in chunks instead of buffered in RAM.
+MAX_CAPTURE_S = 3600
 DEFAULT_RETENTION_DAYS = 7
+DEFAULT_MAX_SPOOL_MB = 512
+MIN_MAX_SPOOL_MB = 16
+MAX_MAX_SPOOL_MB = 4096
+DEFAULT_MAX_ARTIFACT_MB = 2048
+MIN_MAX_ARTIFACT_MB = 32
+MAX_MAX_ARTIFACT_MB = 65536
 
 #: The options a ``ppk2:`` block may carry.
 PPK2_OPTION_KEYS = (
@@ -79,6 +85,8 @@ PPK2_OPTION_KEYS = (
     "backend",
     "max_capture_s",
     "retention_days",
+    "max_spool_mb",
+    "max_artifact_mb",
 )
 
 
@@ -96,6 +104,8 @@ class Ppk2Options:
     backend: str = "auto"
     max_capture_s: int = DEFAULT_MAX_CAPTURE_S
     retention_days: int = DEFAULT_RETENTION_DAYS
+    max_spool_mb: int = DEFAULT_MAX_SPOOL_MB
+    max_artifact_mb: int = DEFAULT_MAX_ARTIFACT_MB
 
 
 def parse_ppk2_options(value: Any, where: str = '"ppk2"') -> Ppk2Options:
@@ -162,12 +172,37 @@ def parse_ppk2_options(value: Any, where: str = '"ppk2"') -> Ppk2Options:
     ):
         raise ConfigError(f"{where}.retention_days must be a positive integer")
 
+    max_spool_mb = value.get("max_spool_mb", DEFAULT_MAX_SPOOL_MB)
+    if (
+        isinstance(max_spool_mb, bool)
+        or not isinstance(max_spool_mb, int)
+        or not MIN_MAX_SPOOL_MB <= max_spool_mb <= MAX_MAX_SPOOL_MB
+    ):
+        raise ConfigError(
+            f"{where}.max_spool_mb must be an integer between "
+            f"{MIN_MAX_SPOOL_MB} and {MAX_MAX_SPOOL_MB}, not {max_spool_mb!r}"
+        )
+
+    max_artifact_mb = value.get("max_artifact_mb", DEFAULT_MAX_ARTIFACT_MB)
+    if (
+        isinstance(max_artifact_mb, bool)
+        or not isinstance(max_artifact_mb, int)
+        or not MIN_MAX_ARTIFACT_MB <= max_artifact_mb <= MAX_MAX_ARTIFACT_MB
+    ):
+        raise ConfigError(
+            f"{where}.max_artifact_mb must be an integer between "
+            f"{MIN_MAX_ARTIFACT_MB} and {MAX_MAX_ARTIFACT_MB}, not "
+            f"{max_artifact_mb!r}"
+        )
+
     return Ppk2Options(
         port=port,
         voltage_mv=voltage_mv,
         backend=backend,
         max_capture_s=max_capture_s,
         retention_days=retention_days,
+        max_spool_mb=max_spool_mb,
+        max_artifact_mb=max_artifact_mb,
     )
 
 

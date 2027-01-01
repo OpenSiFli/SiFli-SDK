@@ -88,13 +88,16 @@ def check_no_redirect_chain(
     path: str,
     *,
     base: Optional[str] = None,
+    check_ancestors: bool = True,
     error_cls: Type[Exception] = SpoolError,
     is_redirect_fn: Optional[Callable[[str], bool]] = None,
 ) -> None:
     """Reject symlinks/reparse points along ``path`` and all existing ancestors.
 
     Only macOS top-level system aliases (``/tmp``, ``/var``, ``/etc`` pointing
-    to ``/private/*``) are exempted.
+    to ``/private/*``) are exempted. When ``base`` is provided and
+    ``check_ancestors`` is ``False``, checking starts at ``base`` itself and
+    walks down to ``path`` without flagging symlinks above ``base``.
     """
     check_redir = is_redirect_fn or (lambda p: is_redirect(p, error_cls=error_cls))
     norm = os.path.normpath(os.path.abspath(path))
@@ -117,9 +120,14 @@ def check_no_redirect_chain(
                 )
         return
     base_norm = os.path.normpath(os.path.abspath(base))
-    check_no_redirect_chain(
-        base_norm, base=None, error_cls=error_cls, is_redirect_fn=check_redir
-    )
+    if check_ancestors:
+        check_no_redirect_chain(
+            base_norm, base=None, error_cls=error_cls, is_redirect_fn=check_redir
+        )
+    elif os.path.lexists(base_norm) and check_redir(base_norm):
+        raise error_cls(
+            f"refusing to use redirected path (symlink/reparse point): {base_norm}"
+        )
     try:
         rel = os.path.relpath(norm, base_norm)
     except ValueError:
@@ -175,17 +183,26 @@ def ensure_safe_dir(
     *,
     mode: int = 0o700,
     base: Optional[str] = None,
+    check_ancestors: bool = True,
     error_cls: Type[Exception] = SpoolError,
     is_redirect_fn: Optional[Callable[[str], bool]] = None,
 ) -> str:
     reject_windows_unc_or_device(path)
     norm = os.path.normpath(os.path.abspath(path))
     check_no_redirect_chain(
-        norm, base=base, error_cls=error_cls, is_redirect_fn=is_redirect_fn
+        norm,
+        base=base,
+        check_ancestors=check_ancestors,
+        error_cls=error_cls,
+        is_redirect_fn=is_redirect_fn,
     )
     os.makedirs(norm, mode=mode, exist_ok=True)
     check_no_redirect_chain(
-        norm, base=base, error_cls=error_cls, is_redirect_fn=is_redirect_fn
+        norm,
+        base=base,
+        check_ancestors=check_ancestors,
+        error_cls=error_cls,
+        is_redirect_fn=is_redirect_fn,
     )
     if os.name != "nt" and mode == 0o700:
         st = os.lstat(norm)
@@ -248,8 +265,17 @@ class ChunkSpooler:
         flush_bytes: int = DEFAULT_CHUNK_FLUSH_BYTES,
         max_total_bytes: int = MAX_SPOOL_BYTES,
         queue_max: int = _SPOOL_QUEUE_MAX,
+        base: Optional[str] = None,
+        check_ancestors: bool = True,
     ) -> None:
-        self.spool_root = ensure_safe_dir(spool_root, mode=0o700)
+        self._base = base
+        self._check_ancestors = bool(check_ancestors)
+        self.spool_root = ensure_safe_dir(
+            spool_root,
+            mode=0o700,
+            base=base,
+            check_ancestors=self._check_ancestors,
+        )
         real_root = os.path.realpath(self.spool_root)
         norm_dir = os.path.normpath(os.path.abspath(spool_dir))
         real_dir = os.path.realpath(norm_dir)
@@ -266,7 +292,10 @@ class ChunkSpooler:
             )
         self._real_root = real_root
         self.spool_dir = ensure_safe_dir(
-            norm_dir, mode=0o700, base=self.spool_root
+            norm_dir,
+            mode=0o700,
+            base=self.spool_root,
+            check_ancestors=self._check_ancestors,
         )
         self.flush_bytes = max(1, int(flush_bytes))
         self.max_total_bytes = max(1, int(max_total_bytes))
@@ -546,7 +575,11 @@ class ChunkSpooler:
         if self._writer.is_alive():
             return
         try:
-            check_no_redirect_chain(self.spool_dir, base=self.spool_root)
+            check_no_redirect_chain(
+                self.spool_dir,
+                base=self.spool_root if self._base is None else self._base,
+                check_ancestors=self._check_ancestors,
+            )
             real_root = os.path.realpath(self.spool_root)
             real_dir = os.path.realpath(self.spool_dir)
             if (
