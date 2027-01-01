@@ -765,6 +765,102 @@ class TestStreamingTrigger(InstrumentTestCase):
         self.assertTrue(os.path.isfile(res["exported"]["raw"]))
         self.assertEqual(len(stop_calls), 1)
 
+    def test_auto_stopped_recording_participates_in_idle_shutdown(self):
+        raw = _make_raw_frames(200, adc=250)
+        backend = FakeDaemonBackend(stream_bytes=raw, chunk_size=128)
+        stopped_ev = threading.Event()
+        orig_stop = backend.stop_capture
+
+        def _spy_stop():
+            try:
+                return orig_stop()
+            finally:
+                stopped_ev.set()
+
+        daemon = _PpkDaemon(
+            backend,
+            session_id="ppk-idle1",
+            token="tok_idle",
+            session_dir=self.root,
+            idle_timeout_s=1.0,
+            on_exit="power-off",
+        )
+        daemon.handle("on", {})
+        with mock.patch.object(backend, "stop_capture", side_effect=_spy_stop):
+            daemon.handle("start", {"name": "idle_cap", "max_seconds": 0.05})
+            spool_dir = daemon._recording["spooler"].spool_dir
+            with daemon._state_lock:
+                # Simulate a long capture whose last RPC predates idle_timeout_s.
+                daemon._last_activity -= 10.0
+            self.assertTrue(
+                stopped_ev.wait(timeout=1.0),
+                "max_seconds timer did not auto-stop backend",
+            )
+            with daemon._action_lock:
+                pass
+        rec_status = daemon.status()["recording"]
+        self.assertTrue(rec_status["auto_stopped"])
+        recorded_elapsed = daemon._recording["elapsed_s"]
+        self.assertIsNotNone(recorded_elapsed)
+        self.assertEqual(rec_status["elapsed_s"], recorded_elapsed)
+        # Advance started_mono backwards; elapsed_s must stay frozen at recorded value.
+        with daemon._state_lock:
+            daemon._recording["started_mono"] -= 5.0
+        self.assertEqual(daemon.status()["recording"]["elapsed_s"], recorded_elapsed)
+        # Auto-stop refreshed _last_activity so a caller still has an idle window.
+        self.assertFalse(daemon.check_idle_expired())
+        with daemon._state_lock:
+            daemon._last_activity -= daemon.idle_timeout_s + 0.5
+        self.assertTrue(daemon.check_idle_expired())
+        self.assertTrue(daemon.close_if_idle())
+        self.assertTrue(daemon._closed)
+        self.assertFalse(daemon._powered)
+        self.assertFalse(os.path.exists(spool_dir))
+
+    def test_auto_stop_error_refreshes_idle_and_allows_close(self):
+        raw = _make_raw_frames(200, adc=250)
+        backend = FakeDaemonBackend(stream_bytes=raw, chunk_size=128)
+        stopped_ev = threading.Event()
+
+        def _failing_stop():
+            try:
+                raise RuntimeError("simulated stop failure")
+            finally:
+                stopped_ev.set()
+
+        daemon = _PpkDaemon(
+            backend,
+            session_id="ppk-idle2",
+            token="tok_idle2",
+            session_dir=self.root,
+            idle_timeout_s=1.0,
+            on_exit="power-off",
+        )
+        daemon.handle("on", {})
+        with mock.patch.object(backend, "stop_capture", side_effect=_failing_stop):
+            daemon.handle("start", {"name": "err_cap", "max_seconds": 0.05})
+            spool_dir = daemon._recording["spooler"].spool_dir
+            with daemon._state_lock:
+                daemon._last_activity -= 10.0
+            self.assertTrue(
+                stopped_ev.wait(timeout=1.0),
+                "max_seconds timer did not fire",
+            )
+            with daemon._action_lock:
+                pass
+        rec_status = daemon.status()["recording"]
+        self.assertTrue(rec_status["auto_stopped"])
+        self.assertIsNotNone(daemon._recording["auto_stop_error"])
+        self.assertEqual(rec_status["elapsed_s"], daemon._recording["elapsed_s"])
+        self.assertFalse(daemon.check_idle_expired())
+        with daemon._state_lock:
+            daemon._last_activity -= daemon.idle_timeout_s + 0.5
+        self.assertTrue(daemon.check_idle_expired())
+        self.assertTrue(daemon.close_if_idle())
+        self.assertTrue(daemon._closed)
+        self.assertFalse(daemon._powered)
+        self.assertFalse(os.path.exists(spool_dir))
+
 
 if __name__ == "__main__":
     unittest.main()

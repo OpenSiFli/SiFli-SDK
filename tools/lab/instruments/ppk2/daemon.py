@@ -1099,7 +1099,12 @@ class _PpkDaemon:
             idle_used = max(0.0, time.monotonic() - self._last_activity)
             rec = None
             if self._recording is not None:
-                elapsed = max(0.0, time.monotonic() - self._recording["started_mono"])
+                recorded_elapsed = self._recording.get("elapsed_s")
+                elapsed = (
+                    float(recorded_elapsed)
+                    if recorded_elapsed is not None
+                    else max(0.0, time.monotonic() - self._recording["started_mono"])
+                )
                 rec = {
                     "name": self._recording["name"],
                     "started_at": self._recording["started_at"],
@@ -1107,6 +1112,7 @@ class _PpkDaemon:
                     "max_seconds": self._recording["max_seconds"],
                     "mark_count": len(self._recording["marks"]),
                     "chunk_count": self._recording["spooler"].chunk_count(),
+                    "auto_stopped": bool(self._recording.get("auto_stopped")),
                 }
             return {
                 "session_id": self.session_id,
@@ -1130,7 +1136,9 @@ class _PpkDaemon:
 
     def check_idle_expired(self) -> bool:
         with self._state_lock:
-            if self._closed or self._recording is not None:
+            if self._closed:
+                return False
+            if self._recording is not None and not self._recording.get("auto_stopped"):
                 return False
             return (time.monotonic() - self._last_activity) >= self.idle_timeout_s
 
@@ -1463,6 +1471,8 @@ class _PpkDaemon:
                         rec["stopped_cap"] = cap
                         rec["elapsed_s"] = elapsed
                         rec["auto_stopped"] = True
+                        # Grant a full idle window after auto-stop to run stop.
+                        self._last_activity = time.monotonic()
                 except Exception as exc:  # noqa: BLE001 - surfaced by stop
                     if getattr(exc, "link_lost", False):
                         with self._state_lock:
@@ -1473,6 +1483,7 @@ class _PpkDaemon:
                             0.0, time.monotonic() - rec["started_mono"]
                         )
                         rec["auto_stopped"] = True
+                        self._last_activity = time.monotonic()
 
         timer = threading.Timer(max_seconds, _auto_stop)
         timer.daemon = True
