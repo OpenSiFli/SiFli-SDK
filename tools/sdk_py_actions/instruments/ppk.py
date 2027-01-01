@@ -874,7 +874,7 @@ class LocalPpkBackend:
     def status(
         self, port: str = "auto", *, session_id: Optional[str] = None
     ) -> Dict[str, Any]:
-        rec = self._resolve_active(session_id)
+        rec = self._resolve_active(session_id, port=port)
         if rec is not None:
             st = self._daemon_request(rec, "status")
             st["mode"] = "local-session"

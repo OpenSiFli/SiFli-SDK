@@ -1361,6 +1361,34 @@ class TestPpkP0P1Commands(PpkTestCase):
         self.assertIsInstance(res.exception, FatalError)
         self.assertEqual(res.exception.exit_code, 2)
 
+    def test_status_filters_active_session_by_explicit_port(self):
+        rec_com7 = {
+            "session_id": "ppk-com7",
+            "origin": "explicit",
+            "port": "COM7",
+            "host": "127.0.0.1",
+            "tcp_port": 1,
+            "token": "tok7",
+        }
+        opened_ports = []
+
+        def _build(port, _mv=None):
+            opened_ports.append(port)
+            fake = FakePpk2Backend(samples=[10.0, 10.0])
+            fake._port = port
+            return fake
+
+        local = ppk_impl.LocalPpkBackend(_build, session_dir=os.path.join(self.root, "status_port_sess"), use_daemon=True)
+        with mock.patch("lab.instruments.ppk2.daemon.list_sessions", return_value=[rec_com7]), \
+             mock.patch("lab.instruments.ppk2.daemon.resolve_session", return_value=rec_com7), \
+             mock.patch.object(local, "_daemon_request", return_value={"session_id": "ppk-com7", "port": "COM7"}):
+            st_match = local.status(port="COM7")
+            st_other = local.status(port="COM9")
+        self.assertEqual(st_match["mode"], "local-session")
+        self.assertEqual(st_match["session_id"], "ppk-com7")
+        self.assertEqual(st_other["mode"], "local")
+        self.assertEqual(opened_ports, ["COM9"])
+
 
 if __name__ == "__main__":
     unittest.main()
