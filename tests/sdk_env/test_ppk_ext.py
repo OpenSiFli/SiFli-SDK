@@ -721,7 +721,7 @@ sys.path.insert(0, {str(TOOLS_DIR)!r})
 class Blocker:
     def find_spec(self, name, path=None, target=None):
         top = name.split(".", 1)[0]
-        if top in ("numpy", "serial"):
+        if top in ("numpy", "serial", "PIL"):
             raise ModuleNotFoundError(f"blocked {{top}}", name=top)
         return None
 
@@ -730,6 +730,7 @@ import sdk_py_actions.ppk_ext as mod
 assert mod.EXTENSION_ID == "ppk"
 assert "numpy" not in sys.modules
 assert "serial" not in sys.modules
+assert "PIL" not in sys.modules
 print("ok")
 """
         completed = subprocess.run(
@@ -741,6 +742,599 @@ print("ok")
         )
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertEqual(completed.stdout.strip(), "ok")
+
+
+class TestPpkP0P1Commands(PpkTestCase):
+    def setUp(self):
+        super().setUp()
+        self.sess_dir = os.path.join(self.root, "sessions")
+        self.rem_state = os.path.join(self.root, "remote-captures.json")
+        p1 = mock.patch.dict(
+            os.environ,
+            {
+                "SIFLI_PPK_SESSION_DIR": self.sess_dir,
+                "SIFLI_PPK_REMOTE_STATE": self.rem_state,
+            },
+        )
+        p1.start()
+        self.addCleanup(p1.stop)
+
+    def test_option_a_implicit_on_and_off_and_explicit_session(self):
+        calls = []
+
+        def fake_spawn(**kwargs):
+            calls.append(("spawn", kwargs))
+            return {
+                "session_id": "ppk-imp1",
+                "origin": kwargs.get("origin"),
+                "on_exit": kwargs.get("on_exit"),
+                "powered": bool(kwargs.get("power_on")),
+                "voltage_mv": kwargs.get("voltage_mv"),
+                "port": "COM3",
+            }
+
+        def fake_req(record, op, **args):
+            calls.append(("req", record["session_id"], op, args))
+            if op == "close":
+                return {"closed": True, "session_id": record["session_id"], "powered": False}
+            return {"session_id": record["session_id"], "powered": False, "voltage_mv": 3300}
+
+        local = ppk_impl.LocalPpkBackend(session_dir=self.sess_dir, use_daemon=True)
+        with mock.patch("sdk_py_actions.instruments.ppk.LocalPpkBackend", return_value=local), \
+             mock.patch("lab.instruments.ppk2.daemon.spawn_daemon", side_effect=fake_spawn), \
+             mock.patch("lab.instruments.ppk2.daemon.resolve_session", return_value=None), \
+             mock.patch("lab.instruments.ppk2.daemon.PpkDaemonClient.request") as m_req:
+            res = self.runner.invoke(
+                self.cli, ["ppk", "on", "--voltage", "3800", "--json"], obj=make_sdk_ctx()
+            )
+        self.assertEqual(res.exit_code, 0, res.output)
+        payload = json.loads(res.output)
+        self.assertEqual(payload["origin"], "implicit")
+        self.assertEqual(payload["mode"], "local-session")
+        self.assertEqual(calls[0][1]["voltage_mv"], 3800)
+        self.assertTrue(calls[0][1]["power_on"])
+        m_req.assert_not_called()
+
+        # Implicit session closed automatically on `ppk off`.
+        rec_imp = {"session_id": "ppk-imp1", "origin": "implicit", "host": "127.0.0.1", "tcp_port": 1, "token": "t"}
+        with mock.patch("sdk_py_actions.instruments.ppk.LocalPpkBackend", return_value=local), \
+             mock.patch("lab.instruments.ppk2.daemon.resolve_session", return_value=rec_imp), \
+             mock.patch.object(local, "_daemon_request", side_effect=fake_req):
+            res_off = self.runner.invoke(self.cli, ["ppk", "off", "--json"], obj=make_sdk_ctx())
+        self.assertEqual(res_off.exit_code, 0, res_off.output)
+        self.assertEqual(calls[-1][2], "close")
+
+        # Explicit session stays open on `ppk off` unless --close is passed.
+        rec_exp = {"session_id": "ppk-exp1", "origin": "explicit", "host": "127.0.0.1", "tcp_port": 1, "token": "t"}
+        with mock.patch("sdk_py_actions.instruments.ppk.LocalPpkBackend", return_value=local), \
+             mock.patch("lab.instruments.ppk2.daemon.resolve_session", return_value=rec_exp), \
+             mock.patch.object(local, "_daemon_request", side_effect=fake_req):
+            res_off2 = self.runner.invoke(self.cli, ["ppk", "off", "--json"], obj=make_sdk_ctx())
+            res_off3 = self.runner.invoke(self.cli, ["ppk", "off", "--close", "--json"], obj=make_sdk_ctx())
+        self.assertEqual(res_off2.exit_code, 0, res_off2.output)
+        self.assertEqual(calls[-2][2], "off")
+        self.assertEqual(res_off3.exit_code, 0, res_off3.output)
+        self.assertEqual(calls[-1][2], "close")
+
+    def test_start_mark_stop_save_dir_uses_start_name(self):
+        rec = {"session_id": "ppk-exp1", "origin": "explicit", "host": "127.0.0.1", "tcp_port": 1, "token": "t"}
+        seen = []
+        started = {}
+
+        def fake_req(_rec, op, **args):
+            seen.append((op, args))
+            if op == "start":
+                started["name"] = args["name"]
+                return {"recording": True, "name": args["name"], "max_seconds": args["max_seconds"]}
+            if op == "mark":
+                return {"name": args["name"], "time_s": 1.25}
+            chosen_name = started["name"]
+            return {
+                "name": chosen_name,
+                "samples": 4,
+                "sample_rate_hz": 100_000,
+                "duration_s": 0.00004,
+                "mean_ua": 10.0,
+                "min_ua": 10.0,
+                "max_ua": 10.0,
+                "p50_ua": 10.0,
+                "p99_ua": 10.0,
+                "rms_ua": 10.0,
+                "charge_uah": 0.0,
+                "exported": {"ppk2": os.path.join(args["save_dir"], f"{chosen_name}.ppk2")},
+            }
+
+        save_dir = os.path.join(self.root, "out_dir")
+        local = ppk_impl.LocalPpkBackend(session_dir=self.sess_dir, use_daemon=True)
+        with mock.patch("sdk_py_actions.instruments.ppk.LocalPpkBackend", return_value=local), \
+             mock.patch("lab.instruments.ppk2.daemon.resolve_session", return_value=rec), \
+             mock.patch.object(local, "_daemon_request", side_effect=fake_req):
+            r1 = self.runner.invoke(self.cli, ["ppk", "start", "--name", "gpio_adv", "--json"], obj=make_sdk_ctx())
+            r2 = self.runner.invoke(self.cli, ["ppk", "mark", "--name", "connected", "--json"], obj=make_sdk_ctx())
+            r3 = self.runner.invoke(self.cli, ["ppk", "stop", "--save", save_dir, "--raw", "--json"], obj=make_sdk_ctx())
+        self.assertEqual(r1.exit_code, 0, r1.output)
+        self.assertEqual(r2.exit_code, 0, r2.output)
+        self.assertEqual(r3.exit_code, 0, r3.output)
+        self.assertEqual(seen[0][1]["name"], "gpio_adv")
+        self.assertNotIn("name", seen[2][1])
+        self.assertEqual(seen[2][1]["save_dir"], os.path.abspath(save_dir))
+        self.assertIn("raw", seen[2][1]["formats"])
+        self.assertEqual(json.loads(r3.output)["name"], "gpio_adv")
+
+    def test_active_session_measure_explicit_exports(self):
+        rec = {"session_id": "ppk-exp1", "origin": "explicit", "host": "127.0.0.1", "tcp_port": 1, "token": "t"}
+        csv_dst = os.path.join(self.root, "exp.csv")
+        ppk2_dst = os.path.join(self.root, "exp.ppk2")
+        raw_dst = os.path.join(self.root, "exp.raw")
+        seen = []
+
+        def fake_req(_rec, op, **args):
+            seen.append((op, args))
+            sd = args["save_dir"]
+            exported = {}
+            for fmt in args["formats"]:
+                p = os.path.join(sd, f"{args['name']}.{fmt}")
+                with open(p, "wb") as handle:
+                    handle.write(f"data-{fmt}".encode("utf-8"))
+                exported[fmt] = p
+            return {
+                "name": args["name"],
+                "samples": 4,
+                "sample_rate_hz": 100_000,
+                "duration_s": 0.00004,
+                "mean_ua": 10.0,
+                "min_ua": 10.0,
+                "max_ua": 10.0,
+                "p50_ua": 10.0,
+                "p99_ua": 10.0,
+                "rms_ua": 10.0,
+                "charge_uah": 0.0,
+                "exported": exported,
+            }
+
+        def fail_direct(*_args, **_kwargs):
+            raise AssertionError("direct backend open must not be called with active session")
+
+        local = ppk_impl.LocalPpkBackend(fail_direct, session_dir=self.sess_dir, use_daemon=True)
+        with mock.patch("sdk_py_actions.instruments.ppk.LocalPpkBackend", return_value=local), \
+             mock.patch("lab.instruments.ppk2.daemon.resolve_session", return_value=rec), \
+             mock.patch.object(local, "_daemon_request", side_effect=fake_req):
+            res = self.runner.invoke(
+                self.cli,
+                [
+                    "ppk", "measure", "--name", "custom_m", "--seconds", "0.1",
+                    "--csv", csv_dst, "--ppk2", ppk2_dst, "--raw", raw_dst, "--json",
+                ],
+                obj=make_sdk_ctx(),
+            )
+        self.assertEqual(res.exit_code, 0, res.output)
+        payload = json.loads(res.output)
+        self.assertEqual(payload["mode"], "local-session")
+        self.assertEqual(payload["name"], "custom_m")
+        self.assertEqual(seen[0][0], "measure")
+        self.assertEqual(set(seen[0][1]["formats"]), {"csv", "ppk2", "raw"})
+        for fmt, dst in (("csv", csv_dst), ("ppk2", ppk2_dst), ("raw", raw_dst)):
+            self.assertEqual(payload["exported"][fmt], dst)
+            with open(dst, "r", encoding="utf-8") as handle:
+                self.assertEqual(handle.read(), f"data-{fmt}")
+
+    def test_session_open_list_status_close_cli(self):
+        rec = {
+            "session_id": "ppk-exp9",
+            "origin": "explicit",
+            "on_exit": "power-off",
+            "port": "COM9",
+            "serial_number": "SN9",
+            "pid": os.getpid(),
+            "alive": True,
+            "host": "127.0.0.1",
+            "tcp_port": 1,
+            "token": "secret",
+        }
+        rec_public = {k: v for k, v in rec.items() if k != "token"}
+        local = ppk_impl.LocalPpkBackend(session_dir=self.sess_dir, use_daemon=True)
+        with mock.patch("sdk_py_actions.instruments.ppk.LocalPpkBackend", return_value=local), \
+             mock.patch("lab.instruments.ppk2.daemon.spawn_daemon", return_value=rec), \
+             mock.patch("lab.instruments.ppk2.daemon.list_sessions", return_value=[rec_public]) as m_list, \
+             mock.patch("lab.instruments.ppk2.daemon.resolve_session", return_value=rec), \
+             mock.patch.object(local, "_daemon_request", side_effect=[
+                 {"session_id": "ppk-exp9", "origin": "explicit", "on_exit": "power-off", "port": "COM9", "powered": False},
+                 {"closed": True, "session_id": "ppk-exp9", "powered": False},
+             ]):
+            r_open = self.runner.invoke(self.cli, ["ppk", "session", "open", "--voltage", "3300", "--json"], obj=make_sdk_ctx())
+            r_list = self.runner.invoke(self.cli, ["ppk", "session", "list", "--json"], obj=make_sdk_ctx())
+            r_stat = self.runner.invoke(self.cli, ["ppk", "session", "status", "--json"], obj=make_sdk_ctx())
+            r_close = self.runner.invoke(self.cli, ["ppk", "session", "close", "--json"], obj=make_sdk_ctx())
+        self.assertEqual(r_open.exit_code, 0, r_open.output)
+        self.assertEqual(r_list.exit_code, 0, r_list.output)
+        m_list.assert_called_once_with(self.sess_dir, prune_stale=False)
+        self.assertEqual(json.loads(r_list.output)["sessions"][0]["session_id"], "ppk-exp9")
+        self.assertNotIn("token", json.loads(r_list.output)["sessions"][0])
+        self.assertEqual(r_stat.exit_code, 0, r_stat.output)
+        self.assertEqual(r_close.exit_code, 0, r_close.output)
+
+    def test_start_without_session_fails_clearly(self):
+        local = ppk_impl.LocalPpkBackend(session_dir=self.sess_dir, use_daemon=True)
+        with mock.patch("sdk_py_actions.instruments.ppk.LocalPpkBackend", return_value=local), \
+             mock.patch("lab.instruments.ppk2.daemon.resolve_session", return_value=None):
+            res = self.runner.invoke(self.cli, ["ppk", "start", "--name", "x"], obj=make_sdk_ctx())
+        self.assertIsInstance(res.exception, FatalError)
+        self.assertIn("no active PPK2 session", str(res.exception))
+
+    def test_offline_analyze_plot_and_compare_cli(self):
+        import numpy as np
+        from lab.instruments.ppk2.file import save_ppk2
+
+        ppk_a = os.path.join(self.root, "a.ppk2")
+        ppk_b = os.path.join(self.root, "b.ppk2")
+        samples_a = np.full(10_000, 10.0, dtype=np.float32)
+        samples_a[2000:2400] = 2000.0
+        samples_b = np.full(10_000, 20.0, dtype=np.float32)
+        save_ppk2(ppk_a, samples_a, 100_000)
+        save_ppk2(ppk_b, samples_b, 100_000)
+
+        events_csv = os.path.join(self.root, "events.csv")
+        res_a = self.runner.invoke(
+            self.cli,
+            ["ppk", "analyze", ppk_a, "--events", "--events-csv", events_csv, "--json"],
+            obj=make_sdk_ctx(),
+        )
+        self.assertEqual(res_a.exit_code, 0, res_a.output)
+        ana = json.loads(res_a.output)
+        self.assertFalse(ana["voltage_known"])
+        self.assertIsNone(ana["energy_uj"])
+        self.assertEqual(ana["event_count"], 1)
+        self.assertTrue(os.path.isfile(events_csv))
+
+        png_out = os.path.join(self.root, "a.png")
+        res_p = self.runner.invoke(
+            self.cli,
+            ["ppk", "plot", ppk_a, "--output", png_out, "--events", "--voltage", "3800", "--json"],
+            obj=make_sdk_ctx(),
+        )
+        self.assertEqual(res_p.exit_code, 0, res_p.output)
+        with open(png_out, "rb") as handle:
+            self.assertEqual(handle.read(8), b"\x89PNG\r\n\x1a\n")
+        from PIL import Image
+
+        with Image.open(png_out) as img:
+            self.assertEqual(img.size, (1400, 600))
+
+        cmp_csv = os.path.join(self.root, "cmp.csv")
+        res_c = self.runner.invoke(
+            self.cli,
+            ["ppk", "compare", ppk_a, ppk_b, "--output", cmp_csv, "--json"],
+            obj=make_sdk_ctx(),
+        )
+        self.assertEqual(res_c.exit_code, 0, res_c.output)
+        import csv
+
+        with open(cmp_csv, "r", encoding="utf-8", newline="") as handle:
+            rows = list(csv.reader(handle))
+        self.assertIn("label", rows[0])
+        self.assertIn("mean_ua", rows[0])
+        self.assertEqual(len(rows), 3)
+
+    def test_remote_start_mark_stop_and_offline_trigger(self):
+        save_dir = os.path.join(self.root, "rem_out")
+        with stub_ppk_agent() as (url, state):
+            r_start = self.runner.invoke(
+                self.cli,
+                ["ppk", "start", "--name", "rem_seg", "--agent-url", url, "--testbed-id", "tb_ppk", "--json"],
+                obj=make_sdk_ctx(),
+            )
+            self.assertEqual(r_start.exit_code, 0, r_start.output)
+            r_mark = self.runner.invoke(
+                self.cli,
+                ["ppk", "mark", "--name", "key2", "--agent-url", url, "--testbed-id", "tb_ppk", "--json"],
+                obj=make_sdk_ctx(),
+            )
+            self.assertEqual(r_mark.exit_code, 0, r_mark.output)
+            r_stop = self.runner.invoke(
+                self.cli,
+                ["ppk", "stop", "--save", save_dir, "--agent-url", url, "--testbed-id", "tb_ppk", "--json"],
+                obj=make_sdk_ctx(),
+            )
+            self.assertEqual(r_stop.exit_code, 0, r_stop.output)
+            stopped = json.loads(r_stop.output)
+            self.assertEqual(stopped["name"], "rem_seg")
+            self.assertEqual(stopped["marks"][0]["name"], "key2")
+            self.assertTrue(os.path.isfile(os.path.join(save_dir, "rem_seg.ppk2")))
+            self.assertTrue(os.path.isfile(os.path.join(save_dir, "rem_seg.json")))
+            self.assertTrue(os.path.isfile(os.path.join(save_dir, "rem_seg.csv")))
+
+            r_trig = self.runner.invoke(
+                self.cli,
+                [
+                    "ppk", "measure", "--agent-url", url, "--testbed-id", "tb_ppk",
+                    "--seconds", "0.1", "--trigger", "D0", "--edge", "falling", "--json",
+                ],
+                obj=make_sdk_ctx(),
+            )
+            self.assertEqual(r_trig.exit_code, 0, r_trig.output)
+            trig_out = json.loads(r_trig.output)
+            self.assertEqual(trig_out["trigger_mode"], "offline_window")
+
+    def test_remote_start_cleanup_and_stop_failure_recovery(self):
+        # 1. Corrupt non-dict state file must raise instead of overwriting.
+        with open(self.rem_state, "w", encoding="utf-8") as handle:
+            handle.write("[]")
+        with stub_ppk_agent() as (url, state):
+            with mock.patch.object(
+                ppk_impl.RemotePpkBackend, "_ppk", wraps=ppk_impl.RemotePpkBackend()._ppk
+            ):
+                r_bad_start = self.runner.invoke(
+                    self.cli,
+                    ["ppk", "start", "--name", "orphan", "--agent-url", url, "--testbed-id", "tb_ppk", "--json"],
+                    obj=make_sdk_ctx(),
+                )
+            self.assertIsInstance(r_bad_start.exception, FatalError)
+            self.assertEqual(r_bad_start.exception.exit_code, 2)
+            # Token must have been closed on local state failure.
+            self.assertTrue(
+                any(m == "POST" and p.endswith("/close") for m, p, _ in state["requests"]),
+                state["requests"],
+            )
+        os.remove(self.rem_state)
+
+        # 2. Export failure during remote stop must keep record and skip close(), then retry succeeds.
+        save_dir = os.path.join(self.root, "retry_out")
+        with stub_ppk_agent() as (url, state):
+            r_start = self.runner.invoke(
+                self.cli,
+                ["ppk", "start", "--name", "keep_me", "--agent-url", url, "--testbed-id", "tb_ppk", "--json"],
+                obj=make_sdk_ctx(),
+            )
+            self.assertEqual(r_start.exit_code, 0, r_start.output)
+            state["requests"].clear()
+            with mock.patch(
+                "lab.instruments.ppk2.daemon.export_capture_bundle",
+                side_effect=OSError("disk full"),
+            ):
+                r_fail = self.runner.invoke(
+                    self.cli,
+                    ["ppk", "stop", "--save", save_dir, "--agent-url", url, "--testbed-id", "tb_ppk", "--json"],
+                    obj=make_sdk_ctx(),
+                )
+            self.assertIsInstance(r_fail.exception, FatalError)
+            self.assertIn("kept", str(r_fail.exception))
+            self.assertFalse(
+                any(m == "POST" and p.endswith("/close") for m, p, _ in state["requests"]),
+                state["requests"],
+            )
+            self.assertTrue(os.path.isfile(self.rem_state))
+
+            # Retry with working export succeeds and cleans up state + remote token.
+            r_ok = self.runner.invoke(
+                self.cli,
+                ["ppk", "stop", "--save", save_dir, "--agent-url", url, "--testbed-id", "tb_ppk", "--json"],
+                obj=make_sdk_ctx(),
+            )
+            self.assertEqual(r_ok.exit_code, 0, r_ok.output)
+            self.assertTrue(
+                any(m == "POST" and p.endswith("/close") for m, p, _ in state["requests"]),
+                state["requests"],
+            )
+            with open(self.rem_state, "r", encoding="utf-8") as handle:
+                self.assertEqual(json.load(handle)["captures"], {})
+
+        # 3. 404 Ppk2NotFound (no .status attr) on stop must clear stale local record.
+        from lab.instruments.ppk2.client import Ppk2NotFound
+
+        with stub_ppk_agent() as (url, _state):
+            r_start2 = self.runner.invoke(
+                self.cli,
+                ["ppk", "start", "--name", "stale_seg", "--agent-url", url, "--testbed-id", "tb_ppk", "--json"],
+                obj=make_sdk_ctx(),
+            )
+            self.assertEqual(r_start2.exit_code, 0, r_start2.output)
+            with mock.patch(
+                "lab.instruments.ppk2.client.Ppk2._stop",
+                side_effect=Ppk2NotFound("POST /testbed/tb_ppk/ppk2/measure/tok_stale99/stop failed (404): token_not_found"),
+            ):
+                r_404 = self.runner.invoke(
+                    self.cli,
+                    ["ppk", "stop", "--agent-url", url, "--testbed-id", "tb_ppk", "--json"],
+                    obj=make_sdk_ctx(),
+                )
+            self.assertIsInstance(r_404.exception, FatalError)
+            self.assertEqual(r_404.exception.exit_code, 2)
+            self.assertNotIn("tok_stale99", str(r_404.exception))
+            with open(self.rem_state, "r", encoding="utf-8") as handle:
+                self.assertEqual(json.load(handle)["captures"], {})
+
+    def test_token_redaction_and_agent_url_sanitization(self):
+        raw_err = "POST /testbed/tb1/ppk2/measure/SECRET_TOK_1234/stop failed (500): token=abc999"
+        red = ppk_impl.redact_tokens(raw_err, ("EXTRA_SECRET",))
+        self.assertNotIn("SECRET_TOK_1234", red)
+        self.assertNotIn("abc999", red)
+        self.assertIn("/ppk2/measure/<redacted>/stop", red)
+
+        # _guard must redact before raising FatalError.
+        @ppk_ext._guard
+        def _boom():
+            raise ppk_impl.InstrumentCliError(
+                "GET /testbed/tb1/ppk2/measure/TOPSECRET987/artifact failed (404)"
+            )
+
+        with self.assertRaises(FatalError) as ctx:
+            _boom()
+        self.assertNotIn("TOPSECRET987", str(ctx.exception))
+        self.assertEqual(ctx.exception.exit_code, 2)
+
+        # client.py capture <token> phrasings must also be redacted, while normal prose stays intact.
+        for msg, secret in (
+            ('capture "tok_abc123" finished without a summary', "tok_abc123"),
+            ("capture tok_xyz999 is still stopping after 3 close attempts", "tok_xyz999"),
+            ("wait answer for capture raw_tok_77", "raw_tok_77"),
+        ):
+            self.assertNotIn(secret, ppk_impl.redact_tokens(msg), msg)
+        self.assertEqual(
+            ppk_impl.redact_tokens("capture duration exceeded limit"),
+            "capture duration exceeded limit",
+        )
+
+        self.assertEqual(
+            ppk_impl._sanitize_agent_url("HTTP://user:pass@LOCALHOST:8760/"),
+            "http://localhost:8760",
+        )
+        self.assertEqual(
+            ppk_impl._remote_key("HTTP://user:pass@127.0.0.1:8760/", "tb1"),
+            ppk_impl._remote_key("http://127.0.0.1:8760", "tb1"),
+        )
+
+    def test_error_translation_and_consistency_guards(self):
+        import numpy as np
+        from lab.instruments.ppk2.file import save_ppk2
+
+        ppk_a = os.path.join(self.root, "guard_a.ppk2")
+        raw_a = os.path.join(self.root, "guard_a.raw")
+        save_ppk2(ppk_a, np.full(1000, 10.0, dtype=np.float32), 100_000)
+        with open(raw_a, "wb") as handle:
+            handle.write(b"\x00" * 16)
+
+        # UsageError guards: skip-first+trigger, remote hysteresis, negative merge-gap, huge width, compare .raw.
+        for args in (
+            ["ppk", "measure", "--trigger", "D0", "--skip-first", "0.1"],
+            ["ppk", "measure", "--agent-url", "http://127.0.0.1:1", "--trigger-current-ua", "50", "--trigger-hysteresis-ua", "5"],
+            ["ppk", "probe", "--merge-gap-ms", "-1"],
+            ["ppk", "plot", ppk_a, "--output", os.path.join(self.root, "w.png"), "--width", "99999"],
+            ["ppk", "compare", ppk_a, raw_a],
+        ):
+            res = self.runner.invoke(self.cli, args, obj=make_sdk_ctx())
+            self.assertIsInstance(res.exception, UsageError, f"{args}: {res.exception!r}")
+
+        # plot inverted window must translate ValueError to FatalError exit_code=2 (not raw ValueError).
+        res_inv = self.runner.invoke(
+            self.cli,
+            ["ppk", "plot", ppk_a, "--output", os.path.join(self.root, "inv.png"), "--events", "--from", "10", "--to", "2"],
+            obj=make_sdk_ctx(),
+        )
+        self.assertIsInstance(res_inv.exception, FatalError)
+        self.assertEqual(res_inv.exception.exit_code, 2)
+
+        # format_compare prints "baseline" only for row 0; row 1 None prints "n/a".
+        cmp_text = ppk_impl.format_compare({
+            "rows": [
+                {"label": "first", "voltage_mv": 3300, "mean_ua": 10.0, "delta_ua_vs_first": None},
+                {"label": "second", "voltage_mv": 3300, "mean_ua": None, "delta_ua_vs_first": None},
+            ]
+        })
+        self.assertIn("baseline", cmp_text.splitlines()[0])
+        self.assertIn("n/a", cmp_text.splitlines()[1])
+        self.assertNotIn("baseline", cmp_text.splitlines()[1])
+
+        # format_analyze includes filtered summary when present.
+        ana_text = ppk_impl.format_analyze({
+            "source_path": "a.ppk2",
+            "source_format": "ppk2",
+            "sample_rate_hz": 100_000,
+            "from_s": 0.0,
+            "to_s": 1.0,
+            "valid_duration_s": 1.0,
+            "voltage_known": False,
+            "mean_ua": 50.0,
+            "min_ua": 10.0,
+            "max_ua": 2000.0,
+            "charge_uc": 50.0,
+            "charge_uah": 0.01,
+            "spike_count": 2,
+            "filtered": {"mean_ua": 12.0, "affected_samples": 2},
+        })
+        self.assertIn("filtered  : 12.00 uA (raw 50.00 uA, affected=2)", ana_text)
+
+    def test_p0_p1_option_guards(self):
+        save_dir = os.path.join(self.root, "s")
+        for args in (
+            ["ppk", "status", "--agent-url", "http://127.0.0.1:1", "--session", "ppk-1"],
+            ["ppk", "off", "--agent-url", "http://127.0.0.1:1", "--close"],
+            ["ppk", "stop", "--raw"],
+            ["ppk", "stop", "--formats", "csv"],
+            ["ppk", "measure", "--raw-export"],
+            ["ppk", "measure", "--formats", "csv"],
+            ["ppk", "session", "close", "--power-off", "--keep-power"],
+            ["ppk", "measure", "--save", save_dir, "--ppk2", "x.ppk2"],
+            ["ppk", "measure", "--trigger-current-ua", "100", "--trigger", "D0"],
+        ):
+            res = self.runner.invoke(self.cli, args, obj=make_sdk_ctx())
+            self.assertIsInstance(res.exception, UsageError, f"{args}: {res.exception!r}")
+
+        # _resolve_active must respect explicit --port and reject mismatched --session/--port.
+        sess_a = {"session_id": "ppk-portA", "port": "COM10"}
+        sess_b = {"session_id": "ppk-portB", "port": "COM12"}
+        local_daemon = ppk_impl.LocalPpkBackend(use_daemon=True, session_dir=self.root)
+        with mock.patch("lab.instruments.ppk2.daemon.list_sessions", return_value=[sess_a, sess_b]):
+            self.assertIsNone(local_daemon._resolve_active(None, port="COM11"))
+            self.assertEqual(local_daemon._resolve_active(None, port="COM10"), sess_a)
+            self.assertEqual(local_daemon._resolve_active(None, port="COM12"), sess_b)
+        with mock.patch("lab.instruments.ppk2.daemon.resolve_session", return_value=sess_a):
+            with self.assertRaises(UsageError):
+                local_daemon._resolve_active("ppk-portA", port="COM11")
+
+        # Remote settle sleep must execute inside lease_heartbeat.
+        hb_state = {"active": False, "slept_inside_hb": None}
+
+        @contextmanager
+        def _fake_hb(*_a, **_kw):
+            hb_state["active"] = True
+            try:
+                yield
+            finally:
+                hb_state["active"] = False
+
+        def _fake_sleep(_s):
+            hb_state["slept_inside_hb"] = hb_state["active"]
+
+        with stub_ppk_agent() as (url, _state):
+            with mock.patch.object(ppk_impl, "lease_heartbeat", _fake_hb), \
+                 mock.patch.object(ppk_impl.time, "sleep", side_effect=_fake_sleep):
+                ppk_impl.RemotePpkBackend().measure(
+                    url, platform=None, testbed_id="tb_ppk",
+                    seconds=0.1, settle_s=0.05,
+                )
+        self.assertIs(hb_state["slept_inside_hb"], True)
+
+        # Remote stop must not delete a newer capture record with a different token.
+        state_file = os.path.join(self.root, "remote_state.json")
+        with stub_ppk_agent() as (url, _state):
+            with mock.patch.dict(os.environ, {"SIFLI_PPK_REMOTE_STATE": state_file}):
+                remote = ppk_impl.RemotePpkBackend()
+                remote.start(url, platform=None, testbed_id="tb_ppk", name="cap1")
+                orig_wait = ppk_impl.RemotePpkBackend._ppk
+
+                class _SwappingPpk:
+                    def __init__(self, inner):
+                        self._inner = inner
+
+                    def __getattr__(self, item):
+                        return getattr(self._inner, item)
+
+                    def _stop(self, tok):
+                        # Simulate another process replacing the state record before stop finishes.
+                        data = json.loads(Path(state_file).read_text(encoding="utf-8"))
+                        for k in data["captures"]:
+                            data["captures"][k]["token"] = "tok_newer_other"
+                        Path(state_file).write_text(json.dumps(data), encoding="utf-8")
+                        return self._inner._stop(tok)
+
+                def _wrap_ppk(self_b, lab_client, tb_id):
+                    return _SwappingPpk(orig_wait(self_b, lab_client, tb_id))
+
+                with mock.patch.object(ppk_impl.RemotePpkBackend, "_ppk", _wrap_ppk):
+                    remote.stop(url, platform=None, testbed_id="tb_ppk")
+                data = json.loads(Path(state_file).read_text(encoding="utf-8"))
+                self.assertEqual(len(data["captures"]), 1)
+                only = next(iter(data["captures"].values()))
+                self.assertEqual(only["token"], "tok_newer_other")
+
+        fake = FakePpk2Backend(samples=[0.1, 0.1, 0.1, 0.1])
+        local = ppk_impl.LocalPpkBackend(lambda port, mv: fake, sleeper=lambda _s: None)
+        with mock.patch("sdk_py_actions.instruments.ppk.LocalPpkBackend", return_value=local):
+            res = self.runner.invoke(
+                self.cli, ["ppk", "probe", "--seconds", "0.1", "--min-ua", "2.0", "--strict"], obj=make_sdk_ctx()
+            )
+        self.assertIsInstance(res.exception, FatalError)
+        self.assertEqual(res.exception.exit_code, 2)
 
 
 if __name__ == "__main__":
