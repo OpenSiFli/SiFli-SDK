@@ -56,7 +56,9 @@ MAX_MARK_NOTE_LEN = 1024
 MAX_STATE_JSON_BYTES = 1 * 1024 * 1024
 MAX_PLOT_DIM = 8192
 
-_MEASURE_TOKEN_URL_RE = re.compile(r"(/ppk2/measure/)[^/?#\s'\"<>]+")
+_MEASURE_TOKEN_URL_RE = re.compile(
+    r"(/ppk2/measure/)(?!start(?=[/?#\s'\"<>]|$))[^/?#\s'\"<>]+"
+)
 _TOKEN_KV_RE = re.compile(
     r"(\btoken\s*[:=]\s*['\"]?|\btoken\s+['\"])([A-Za-z0-9._-]+)", re.IGNORECASE
 )
@@ -1985,21 +1987,35 @@ class RemotePpkBackend:
         testbed_id: Optional[str] = None,
         *,
         name: str = "measure",
-        max_seconds: float = DEFAULT_MAX_RECORD_S,
+        max_seconds: Optional[float] = None,
         ttl: int = DEFAULT_TTL,
         accept_firmware_change: bool = False,
         allow_remote: bool = False,
         warn: Optional[Callable[[str], None]] = None,
     ) -> Dict[str, Any]:
         safe_name = _validate_name(name)
-        _validate_positive(max_seconds, "--max-seconds")
+        if max_seconds is not None:
+            _validate_positive(max_seconds, "--max-seconds")
         _dc, target, lab_client = self._lease(
             agent_url, platform, testbed_id,
             ttl=ttl, accept_firmware_change=accept_firmware_change,
             allow_remote=allow_remote, warn=warn,
         )
         ppk = self._ppk(lab_client, target.testbed_id)
-        payload = ppk._start(safe_name, max_seconds, True)
+        if max_seconds is not None:
+            effective_max = float(max_seconds)
+        else:
+            caps = ppk.capabilities()
+            bench_cap = getattr(caps, "max_capture_s", None)
+            if (
+                isinstance(bench_cap, (int, float))
+                and not isinstance(bench_cap, bool)
+                and bench_cap > 0
+            ):
+                effective_max = min(float(DEFAULT_MAX_RECORD_S), float(bench_cap))
+            else:
+                effective_max = float(DEFAULT_MAX_RECORD_S)
+        payload = ppk._start(safe_name, effective_max, True)
         token = str(payload["token"])
         ppk._track(token)
         clean_url = _sanitize_agent_url(agent_url)
@@ -2012,7 +2028,7 @@ class RemotePpkBackend:
             "name": safe_name,
             "started_at": _utc_now(),
             "started_epoch_s": time.time(),
-            "max_seconds": float(max_seconds),
+            "max_seconds": effective_max,
             "marks": [],
         }
         try:
@@ -2038,7 +2054,7 @@ class RemotePpkBackend:
             "testbed_id": target.testbed_id,
             "recording": True,
             "name": safe_name,
-            "max_seconds": float(max_seconds),
+            "max_seconds": effective_max,
             "started_at": record["started_at"],
         }
 

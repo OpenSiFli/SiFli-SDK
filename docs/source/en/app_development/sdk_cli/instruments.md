@@ -165,8 +165,9 @@ sdk.py ppk session close --power-off
 ```
 
 - `start --name NAME` sets the output file stem (default `measure`);
-  `--max-seconds` caps recording duration (default `600`). In local mode,
-  `start` requires an active session (`session open` or `ppk on`).
+  `--max-seconds` caps recording duration (default `600` locally, or the
+  bench's `max_capture_s` capped at `600` remotely). In local mode, `start`
+  requires an active session (`session open` or `ppk on`).
 - `mark` requires `--name LABEL` and accepts optional `--note TEXT`.
 - `stop` stops sampling **without changing DUT power**. When `--save DIR` is
   passed, it exports to `DIR` using the name recorded at `start`

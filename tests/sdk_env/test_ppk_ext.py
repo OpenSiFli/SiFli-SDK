@@ -1024,6 +1024,10 @@ class TestPpkP0P1Commands(PpkTestCase):
                 obj=make_sdk_ctx(),
             )
             self.assertEqual(r_start.exit_code, 0, r_start.output)
+            # Omitted --max-seconds adopts stub bench max_capture_s (60 s).
+            self.assertEqual(json.loads(r_start.output)["max_seconds"], 60.0)
+            start_reqs = [b for m, p, b in state["requests"] if m == "POST" and p.endswith("/measure/start")]
+            self.assertEqual(start_reqs[-1]["seconds"], 60.0)
             r_mark = self.runner.invoke(
                 self.cli,
                 ["ppk", "mark", "--name", "key2", "--agent-url", url, "--testbed-id", "tb_ppk", "--json"],
@@ -1054,6 +1058,17 @@ class TestPpkP0P1Commands(PpkTestCase):
             self.assertEqual(r_trig.exit_code, 0, r_trig.output)
             trig_out = json.loads(r_trig.output)
             self.assertEqual(trig_out["trigger_mode"], "offline_window")
+
+            # Explicit --max-seconds overrides the bench default cap query value.
+            r_start_exp = self.runner.invoke(
+                self.cli,
+                ["ppk", "start", "--name", "rem_exp", "--max-seconds", "12", "--agent-url", url, "--testbed-id", "tb_ppk", "--json"],
+                obj=make_sdk_ctx(),
+            )
+            self.assertEqual(r_start_exp.exit_code, 0, r_start_exp.output)
+            self.assertEqual(json.loads(r_start_exp.output)["max_seconds"], 12.0)
+            start_reqs = [b for m, p, b in state["requests"] if m == "POST" and p.endswith("/measure/start")]
+            self.assertEqual(start_reqs[-1]["seconds"], 12.0)
 
     def test_remote_start_cleanup_and_stop_failure_recovery(self):
         # 1. Corrupt non-dict state file must raise instead of overwriting.
@@ -1173,6 +1188,16 @@ class TestPpkP0P1Commands(PpkTestCase):
             ppk_impl.redact_tokens("capture duration exceeded limit"),
             "capture duration exceeded limit",
         )
+        # Preserve literal /ppk2/measure/start route while still redacting tokens starting with "start".
+        self.assertEqual(
+            ppk_impl.redact_tokens("POST /testbed/tb1/ppk2/measure/start failed (400)"),
+            "POST /testbed/tb1/ppk2/measure/start failed (400)",
+        )
+        red_start_tok = ppk_impl.redact_tokens(
+            "POST /testbed/tb1/ppk2/measure/start_tok_99/stop failed (500)"
+        )
+        self.assertNotIn("start_tok_99", red_start_tok)
+        self.assertIn("/ppk2/measure/<redacted>/stop", red_start_tok)
 
         self.assertEqual(
             ppk_impl._sanitize_agent_url("HTTP://user:pass@LOCALHOST:8760/"),

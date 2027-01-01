@@ -631,7 +631,7 @@ def measure_callback(
 def start_callback(
     _sdk_ctx: SdkContext,
     name: str = "measure",
-    max_seconds: float = ppk_impl.DEFAULT_MAX_RECORD_S,
+    max_seconds: Optional[float] = None,
     session: Optional[str] = None,
     json_output: bool = False,
     agent_url: Optional[str] = None,
@@ -663,13 +663,18 @@ def start_callback(
             warn=_warn,
         )
     else:
+        local_max = (
+            max_seconds
+            if max_seconds is not None
+            else ppk_impl.DEFAULT_MAX_RECORD_S
+        )
         payload = ppk_impl.LocalPpkBackend().start(
-            name=name, max_seconds=max_seconds, session_id=session
+            name=name, max_seconds=local_max, session_id=session
         )
     if json_output:
         _print_json(payload)
     else:
-        click.echo(f"PPK2 recording started: {payload['name']} (max {max_seconds:g} s)")
+        click.echo(f"PPK2 recording started: {payload['name']} (max {payload['max_seconds']:g} s)")
 
 
 @_guard
@@ -1204,7 +1209,7 @@ def register(registry: CommandRegistry) -> None:
         help="Start a manual segmented capture; --name sets the saved file stem.",
         options=[
             {"names": ["--name"], "help": "Capture label and output file stem (default: measure).", "type": str, "default": "measure"},
-            {"names": ["--max-seconds"], "help": "Safety cap in seconds (default 600).", "type": float, "default": ppk_impl.DEFAULT_MAX_RECORD_S},
+            {"names": ["--max-seconds"], "help": "Safety cap in seconds (default 600 locally, or bench max_capture_s remotely).", "type": float, "default": None},
         ]
         + _REMOTE_SESSION_OPTIONS,
     )
