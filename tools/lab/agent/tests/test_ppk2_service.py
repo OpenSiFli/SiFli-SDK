@@ -2594,6 +2594,41 @@ class TestSpooledCaptureAndQuotas(ServiceTestCase):
         self.assertFalse(os.path.exists(os.path.join(self.artifact_root(), tok, "raw.f32")))
         self.assertFalse(os.path.exists(os.path.join(self.artifact_root(), tok, "meta.json")))
 
+    def test_non_spool_write_artifacts_cleans_partial_file_on_tofile_error(self):
+        orig_asarray = np.asarray
+
+        class _PartialLogic:
+            size = 4
+
+            def tofile(self, target):
+                with open(target, "wb") as handle:
+                    handle.write(b"\x01\x02")
+                raise OSError("simulated disk full")
+
+        def _fake_asarray(arr, dtype=None, *args, **kwargs):
+            if dtype == np.uint8:
+                return _PartialLogic()
+            return orig_asarray(arr, dtype=dtype, *args, **kwargs)
+
+        backend = FakeBackend(
+            samples=np.array([10.0, 20.0, 30.0, 40.0], dtype=np.float32),
+            logic=np.array([0, 1, 0, 1], dtype=np.uint8),
+            elapsed_s=4.0 / SAMPLE_RATE_HZ,
+        )
+        service = self.make_service(backend)
+        service.claim()
+        started = service.start_capture("partial-logic", retain_samples=True)
+        tok = started["token"]
+        with mock.patch("numpy.asarray", side_effect=_fake_asarray):
+            service.stop_capture(tok)
+            with self.assertRaisesRegex(Ppk2CaptureFailed, "simulated disk full"):
+                service.wait_capture(tok, timeout=5.0)
+        cap_dir = os.path.join(self.artifact_root(), tok)
+        self.assertFalse(os.path.exists(os.path.join(cap_dir, "raw.f32")))
+        self.assertFalse(os.path.exists(os.path.join(cap_dir, "logic.u8")))
+        self.assertFalse(os.path.exists(cap_dir))
+        self.assertIsNone(service._measurements[tok].directory)
+
 
 if __name__ == "__main__":
     unittest.main()

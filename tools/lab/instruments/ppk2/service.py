@@ -1644,9 +1644,6 @@ class Ppk2Service:
             )
         import numpy as np
 
-        # The root is private (mode 0o700) because it holds one lab machine's
-        # captures; ``makedirs`` applies the mode to the leaf only, so the root
-        # is created on its own before the per-capture directory.
         meta = {
             "token": measurement.token,
             "name": measurement.name,
@@ -1687,16 +1684,18 @@ class Ppk2Service:
                 f'PPK2 artifact storage for testbed "{self.testbed_id}" '
                 "exceeded its quota while writing capture artifacts"
             )
+        # The root is private (mode 0o700) because it holds one lab machine's
+        # captures; ``makedirs`` applies the mode to the leaf only, so the root
+        # is created on its own before the per-capture directory.
         os.makedirs(self._root, mode=0o700, exist_ok=True)
         os.makedirs(directory, mode=0o700, exist_ok=True)
-        measurement.directory = directory
         artifacts: Dict[str, Dict[str, Any]] = {}
         created_paths: List[str] = []
         try:
             if samples is not None:
                 path = os.path.join(directory, "raw.f32")
-                samples.tofile(path)
                 created_paths.append(path)
+                samples.tofile(path)
                 measurement.artifact_paths["raw"] = path
                 artifacts["raw"] = {
                     "name": "raw",
@@ -1706,8 +1705,8 @@ class Ppk2Service:
                 }
                 if logic is not None:
                     logic_path = os.path.join(directory, "logic.u8")
-                    logic.tofile(logic_path)
                     created_paths.append(logic_path)
+                    logic.tofile(logic_path)
                     measurement.artifact_paths["logic"] = logic_path
                     artifacts["logic"] = {
                         "name": "logic",
@@ -1717,8 +1716,8 @@ class Ppk2Service:
                         "channels": DIGITAL_CHANNELS,
                     }
             meta_path = os.path.join(directory, "meta.json")
+            created_paths.append(meta_path)
             with open(meta_path, "wb") as handle:
-                created_paths.append(meta_path)
                 handle.write(meta_bytes)
         except BaseException:
             for p in created_paths:
@@ -1729,6 +1728,7 @@ class Ppk2Service:
             measurement.artifact_paths.clear()
             self._remove_empty_capture_dir(directory)
             raise
+        measurement.directory = directory
         return artifacts
 
     def _cleanup_artifacts(self, *, reserve_bytes: int = 0) -> None:
