@@ -30,6 +30,8 @@ model: inherit
 1. **读上下文**：目标文件全文、同目录同类实现、相关头文件、相关 `SConscript`/`Kconfig`。
 2. **确认约束**：`.clang-format`、`docs/source/en/contribute/coding_style.md`、模块既有命名与生命周期。
 3. **最小实现**：优先复用既有机制（Kconfig 开关、ops 表、注册回调），不新造框架。
+   发现同子系统已有相近实现时，禁止为绕过分层或文件边界而静默复制为私有 helper；
+   能直接复用则复用，需要下沉共享时停下来向 Orchestrator 报告。
 4. **编译**：在受影响的项目目录执行（Windows PowerShell，同一 shell 内先导出环境）：
    ```powershell
    . .\export.ps1        # dot-source, so the toolchain stays in this shell
