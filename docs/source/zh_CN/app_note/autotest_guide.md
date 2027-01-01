@@ -1114,11 +1114,25 @@ connections:
     ppk2:
       port: COM7                # 只接一台 PPK2 时可用 auto
       voltage_mv: 3300          # 必填：这块板的电池电压，800-5000
-      max_capture_s: 30
-      retention_days: 7
+      max_capture_s: 30         # 可选：1-3600（默认 30）
+      retention_days: 7         # 可选：正整数（默认 7）
+      max_spool_mb: 512         # 可选：16-4096（默认 512）
+      max_artifact_mb: 2048     # 可选：32-65536（默认 2048）
 ```
 
 `ppk2:` 块写在 testbed 上、缺 `voltage_mv`、电压越界、或出现未知键，都会在加载 binding 时被拒绝。
+
+后端支持分块流式采集时，Lab Agent 会把 100 kHz 原始帧异步落盘到该 token 私有的临时 `spool/`
+目录（受 `max_spool_mb` 限制，默认 512 MB，约对应 400 KB/s 下 22.4 分钟；如需跑满 3600 s
+请相应调高该值），停采时逐块解码并顺序写出 `raw.f32`/`logic.u8`，在发布终态前自动清理
+`spool/`。不支持分块回调或无可用校准信息（`current_calibration()`）的后端回退到内存路径，上限仍为
+120 s。每个 testbed 的产物总大小受 `max_artifact_mb`（默认 2048 MB）限制：超限时按 `mtime`
+对非活跃产物执行 LRU 淘汰并保留活跃（未关闭）的 token；若活跃产物已占满配额则拒绝新采集并
+返回 `Ppk2TooLarge`（`retain_samples=True` 时临时 spool 上限还会按 `1.25x` 膨胀系数钳制在剩余
+产物配额内）。摘要分位数在 2,000,000 样本
+（100 kHz 下 20 s）以内精确计算；更长采集自动切换至确定性 32,768 桶有符号对数直方图
+（约 256 KB 内存，`|x| >= 10 uA` 时相对误差 `< 0.05%`）。落盘的 `raw.f32`、`logic.u8` 与
+`.ppk2` 仍保持 100 kHz 无损数据。
 
 **套件。** 先声明 fixture，再把要测的动作包在一次采集里；数字在块结束后读：
 

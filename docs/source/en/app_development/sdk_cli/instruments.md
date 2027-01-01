@@ -166,7 +166,12 @@ sdk.py ppk session close --power-off
 
 - `start --name NAME` sets the output file stem (default `measure`);
   `--max-seconds` caps recording duration (default `600` locally, or the
-  bench's `max_capture_s` capped at `600` remotely). In local mode, `start`
+  bench's `max_capture_s` capped at `600` when omitted remotely; the bench
+  ceiling is `3600` s with chunked disk spooling and
+  `max_spool_mb`/`max_artifact_mb` quotas). For both local and remote
+  summaries, quantiles switch to a signed log histogram (`< 0.05%` relative
+  error for `|x| >= 10 uA`) above 2,000,000 samples without affecting
+  lossless 100 kHz raw/logic/`.ppk2` exports. In local mode, `start`
   requires an active session (`session open` or `ppk on`).
 - `mark` requires `--name LABEL` and accepts optional `--note TEXT`.
 - `stop` stops sampling **without changing DUT power**. When `--save DIR` is

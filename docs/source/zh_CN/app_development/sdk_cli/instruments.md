@@ -155,8 +155,12 @@ sdk.py ppk session close --power-off
 ```
 
 - `start --name NAME` 指定输出文件名前缀（默认 `measure`）；`--max-seconds`
-  设置安全上限（本地默认 `600`，远程默认取机台 `max_capture_s` 且不超过
-  `600`）。本地模式下需先有活动会话（`session open` 或 `ppk on`）。
+  设置安全上限（本地默认 `600`，远程省略时默认取机台 `max_capture_s`
+  且不超过 `600`；机台侧 `max_capture_s` 上限为 `3600` s，配合分块异步
+  落盘及 `max_spool_mb`/`max_artifact_mb` 配额）。本地与远程摘要统计在
+  超过 2,000,000 样本时，分位数均自动切换至有符号对数直方图（`|x| >= 10 uA`
+  时相对误差 `< 0.05%`），100 kHz 原始/`logic`/`.ppk2` 导出保持无损。
+  本地模式下需先有活动会话（`session open` 或 `ppk on`）。
 - `mark` 必填 `--name LABEL`，可选 `--note TEXT`。
 - `stop` 仅停止采样、**不改变供电状态**。传入 `--save DIR` 时使用 `start`
   指定的名称导出到 `DIR`（默认 `<name>.ppk2`、`<name>.json`、`<name>.csv`，

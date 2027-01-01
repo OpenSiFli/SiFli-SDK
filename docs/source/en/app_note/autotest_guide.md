@@ -1197,12 +1197,29 @@ connections:
     ppk2:
       port: COM7                # or auto when exactly one PPK2 is attached
       voltage_mv: 3300          # required: the board's battery voltage, 800-5000
-      max_capture_s: 30
-      retention_days: 7
+      max_capture_s: 30         # optional: 1-3600 (default 30)
+      retention_days: 7         # optional: positive integer (default 7)
+      max_spool_mb: 512         # optional: 16-4096 (default 512)
+      max_artifact_mb: 2048     # optional: 32-65536 (default 2048)
 ```
 
 A `ppk2:` block at testbed level, a missing `voltage_mv`, an out-of-range voltage or an
 unknown key is refused when the binding loads.
+
+When the backend supports chunked streaming, the Lab Agent spools raw 100 kHz frames to a
+temporary per-token `spool/` directory (bounded by `max_spool_mb`, default 512 MB, or
+about 22.4 minutes at 400 KB/s; raise it for full 3600 s captures), decodes and writes
+`raw.f32`/`logic.u8` sequentially, and deletes `spool/` before marking the capture done or
+failed. Backends without chunk-streaming or calibration support (`current_calibration()`)
+stay on the in-memory path capped at 120 s. Per-testbed artifacts are capped by
+`max_artifact_mb` (default 2048 MB): inactive captures are LRU-evicted by `mtime`, active
+(unclosed) capture tokens are preserved, and new captures fail with `Ppk2TooLarge` when
+active artifacts fill the quota (when `retain_samples=True`, the spool budget is also
+clamped to fit the remaining artifact quota at `1.25x` expansion).
+Summary quantiles are exact up to 2,000,000 samples (20 s at 100 kHz); longer captures
+switch to a deterministic 32,768-bin signed log histogram (~256 KB RAM, `< 0.05%` relative
+error for `|x| >= 10 uA`). Saved `raw.f32`, `logic.u8`, and `.ppk2` files stay lossless
+at 100 kHz.
 
 **The suite.** Declare the fixture, then arm a capture around the action to measure. The
 numbers are read after the block:
